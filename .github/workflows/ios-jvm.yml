@@ -1,0 +1,121 @@
+# Builds and caches the embedded Java VM for Readify iOS extension sources:
+# Eclipse OpenJ9 + OMR and the OpenJDK 21 class library (interpreter only) packaged by Oneechan runtime.
+name: iOS JVM
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "ios/Vendor/oneechan-runtime"
+      - ".github/workflows/ios-jvm.yml"
+      - ".github/scripts/ios-jvm-*.sh"
+      - ".github/scripts/ios-embedded-jvm-key.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-jvm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  jvm:
+    name: Embedded JVM (OpenJ9 for iOS)
+    runs-on: macos-26
+    timeout-minutes: 345
+    env:
+      RUNTIME: ios/Vendor/oneechan-runtime
+      JOBS: "4"
+      IOS_MIN: "16.0"
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Report machine & toolchain
+        run: |
+          xcodes=$(ls -d /Applications/Xcode*.app 2>/dev/null | xargs -n1 basename | tr '\n' ' ')
+          selected=$(xcodebuild -version | tr '\n' ' ')
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          cpus=$(sysctl -n hw.ncpu)
+          memory=$(( $(sysctl -n hw.memsize) / 1073741824 ))
+          free=$(df -h "$GITHUB_WORKSPACE" | awk 'NR==2 {print $4}')
+          tools="cmake $(cmake --version 2>/dev/null | head -1 | awk '{print $3}'); autoconf $(autoconf --version 2>/dev/null | head -1 | awk '{print $NF}'); python3 $(python3 --version 2>&1 | awk '{print $2}')"
+          echo "::notice title=Machine::Xcode installed: ${xcodes}; selected: ${selected}; iOS SDK ${sdk}; ${cpus} CPUs, ${memory} GB memory, ${free} free; ${tools}"
+
+      - name: Compute cache key
+        id: key
+        run: |
+          key=$(.github/scripts/ios-embedded-jvm-key.sh)
+          echo "key=${key}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached embedded JVM package
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.RUNTIME }}/build/embedded
+          key: ${{ steps.key.outputs.key }}
+
+      - name: Set up JDK 21 (extension host Gradle build)
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install build tools
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: brew install autoconf cmake || true
+
+      - name: Fetch OpenJ9 & OpenJDK sources
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: .github/scripts/ios-jvm-step.sh fetch ./fetch-openj9.sh
+
+      - name: Build OpenJ9 for macOS (jlinks the iOS image)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: .github/scripts/ios-jvm-step.sh build-macos ./build-openj9-macos.sh
+
+      - name: Build OpenJ9 for iOS Simulator
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: .github/scripts/ios-jvm-step.sh build-iossim ./build-openj9-ios.sh iphonesimulator
+
+      - name: Build OpenJ9 for iOS Devices
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: .github/scripts/ios-jvm-step.sh build-ios ./build-openj9-ios.sh iphoneos
+
+      - name: Package embedded runtime & extension host
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: .github/scripts/ios-jvm-step.sh package ./package.sh
+
+      - name: Prepare static archives & xcconfig for Readify
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: .github/scripts/ios-jvm-step.sh prepare "$GITHUB_WORKSPACE/.github/scripts/ios-jvm-prepare.sh"
+
+      - name: Save embedded JVM package to cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.RUNTIME }}/build/embedded
+          key: ${{ steps.key.outputs.key }}
+
+      - name: Smoke-test embedded VM in iOS Simulator
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          runtime=$(xcrun simctl list runtimes -j | python3 -I -c 'import json, sys
+          r = [x for x in json.load(sys.stdin)["runtimes"] if x["platform"] == "iOS" and x["isAvailable"]]
+          r.sort(key=lambda x: [int(n) for n in x["version"].split(".")])
+          print(r[-1]["identifier"])')
+          xcrun simctl create OpenJ9-iPhone17 "iPhone 17" "$runtime" || xcrun simctl create OpenJ9-iPhone17 "iPhone 16" "$runtime"
+          .github/scripts/ios-jvm-step.sh smoke-vm ./smoke-openj9-ios.sh iphonesimulator vm "$GITHUB_WORKSPACE/$RUNTIME/build/embedded/jre"
+
+      - name: Report embedded JVM package size
+        run: |
+          cd "$RUNTIME/build/embedded"
+          sizes=$(du -sh * | tr '\t' ' ' | tr '\n' ';')
+          echo "::notice title=Package::${sizes} total $(du -sh . | cut -f1)"
