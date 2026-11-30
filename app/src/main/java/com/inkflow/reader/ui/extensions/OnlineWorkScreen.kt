@@ -54,6 +54,7 @@ fun OnlineWorkScreen(
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var cloudflareUrl by remember { mutableStateOf<String?>(null) }
+    var cloudflareUa by remember { mutableStateOf<String?>(null) }
     var activeWebViewUrl by remember { mutableStateOf<String?>(null) }
     var downloadingChapterUrl by remember { mutableStateOf<String?>(null) }
     var downloadProgressText by remember { mutableStateOf<String?>(null) }
@@ -71,6 +72,7 @@ fun OnlineWorkScreen(
             isLoading = true
             errorMessage = null
             cloudflareUrl = null
+            cloudflareUa = null
             val res = runCatching {
                 source.getMangaUpdate(
                     manga = work.toSManga(),
@@ -88,7 +90,10 @@ fun OnlineWorkScreen(
                 onFailure = { err ->
                     val cf = (err as? CloudflareProtectedException)
                         ?: (err.cause as? CloudflareProtectedException)
-                    if (cf != null) cloudflareUrl = cf.url
+                    if (cf != null) {
+                        cloudflareUrl = cf.url
+                        cloudflareUa = cf.userAgent
+                    }
                     errorMessage = err.message ?: "更新作品資訊失敗"
                 }
             )
@@ -451,9 +456,15 @@ fun OnlineWorkScreen(
     }
 
     activeWebViewUrl?.let { url ->
+        val fallbackUa = remember(work.sourceId, cloudflareUa) {
+            cloudflareUa
+                ?: (extensionManager.findSourceById(work.sourceId) as? HttpSource)
+                    ?.let { runCatching { it.headers["User-Agent"] }.getOrNull() }
+        }
         SourceWebViewDialog(
             initialUrl = url,
             title = work.title,
+            userAgentOverride = fallbackUa,
             onDismissAndReload = {
                 activeWebViewUrl = null
                 refreshFromSource()

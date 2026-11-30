@@ -32,24 +32,3 @@ class UncaughtExceptionInterceptor : Interceptor {
         }
     }
 }
-
-class CloudflareDetectInterceptor : Interceptor {
-    override fun intercept(chain: Interceptor.Chain): Response {
-        val response = chain.proceed(chain.request())
-        val server = response.header("Server")?.lowercase().orEmpty()
-        if ((response.code == 403 || response.code == 503) && server.contains("cloudflare")) {
-            val snippet = runCatching { response.peekBody(65536).string() }.getOrDefault("")
-            if (snippet.contains("challenge-error-title") ||
-                snippet.contains("challenge-error-text") ||
-                snippet.contains("cf-chl-") ||
-                snippet.contains("Just a moment")
-            ) {
-                val targetUrl = response.request.url.toString()
-                val code = response.code
-                response.close()
-                throw eu.kanade.tachiyomi.network.CloudflareProtectedException(targetUrl, code)
-            }
-        }
-        return response
-    }
-}
