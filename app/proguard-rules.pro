@@ -11,10 +11,18 @@
 # Preserve Tachiyomi / Mihon Extension API classes for dynamic APK classloading
 -keep class eu.kanade.tachiyomi.** { *; }
 -keep class uy.kohesive.injekt.** { *; }
+-keep class org.koin.** { *; }
 -keep class okhttp3.** { *; }
+-keep class com.squareup.zstd.** { *; }
 -keep class okio.** { *; }
 -keep class rx.** { *; }
 -keep class org.jsoup.** { *; }
 -keep class androidx.preference.** { *; }
+-keep class com.google.android.material.** { *; }
 -keep class app.cash.quickjs.** { *; }
+-keep class kotlin.reflect.** { *; }
+-keep class kotlinx.coroutines.** { *; }
+-keep class kotlinx.serialization.** { *; }
+-keep class nl.adaptivity.xmlutil.** { *; }
 -dontwarn rx.**
+-dontwarn com.google.android.material.**
