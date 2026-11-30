@@ -89,17 +89,24 @@ class CloudSyncManager(private val repository: AppRepository) {
                 onProgress("正在連線 ${config.activeProvider.label} 並檢查同步目錄…")
                 client.ensureRootFolder().getOrThrow()
 
-                // Ensure all local books have a contentHash computed before matching
+                // Ensure all local file books have a contentHash computed before matching (ONLINE books sync via onlineWorks)
                 onProgress("正在掃描本機書架與計算書籍指紋…")
-                val localBooks = repository.loadBooks().map { book ->
-                    val f = File(book.localPath)
-                    if (book.contentHash.isBlank() && f.exists()) {
-                        book.copy(
-                            contentHash = repository.computeFastFingerprint(f),
-                            fileSizeBytes = if (book.fileSizeBytes > 0L) book.fileSizeBytes else f.length()
-                        )
-                    } else book
-                }.toMutableList()
+                val localBooks = repository.loadBooks()
+                    .filter { it.format != BookFormat.ONLINE }
+                    .map { book ->
+                        val f = File(book.localPath)
+                        if (book.contentHash.isBlank() && f.exists()) {
+                            book.copy(
+                                contentHash = repository.computeFastFingerprint(f),
+                                fileSizeBytes = if (book.fileSizeBytes > 0L) book.fileSizeBytes else f.length()
+                            )
+                        } else book
+                    }.toMutableList()
+
+                val onlineRepo = com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(repository.getContext())
+                val extManager = com.inkflow.reader.extensions.ExtensionManager.getInstance(repository.getContext())
+                val localOnlineWorks = onlineRepo.getAllWorks()
+                val localDeletedOnlineKeys = onlineRepo.getDeletedWorkKeys()
 
                 val localBookmarks = repository.loadAllBookmarksPublic()
                 val localDeletedBookmarks = repository.loadDeletedBookmarkIds()
@@ -112,9 +119,11 @@ class CloudSyncManager(private val repository: AppRepository) {
                     runCatching { JSONObject(String(bytes, Charsets.UTF_8)) }.getOrNull()
                 }
 
-                val remoteBooks = parseRemoteBooks(remoteJson)
+                val remoteBooks = parseRemoteBooks(remoteJson).filter { it.format != BookFormat.ONLINE }
                 val remoteBookmarks = parseRemoteBookmarks(remoteJson)
                 val remoteDeletedBookmarks = parseRemoteStringSet(remoteJson, "deletedBookmarkIds")
+                val remoteOnlineWorks = parseRemoteOnlineWorks(remoteJson)
+                val remoteDeletedOnlineKeys = parseRemoteStringSet(remoteJson, "deletedOnlineWorkKeys")
                 val remoteSettingsUpdatedAt = remoteJson?.optLong("settingsUpdatedAtMs", 0L) ?: 0L
                 val remoteSettingsObj = remoteJson?.optJSONObject("settings")
 
@@ -278,18 +287,40 @@ class CloudSyncManager(private val repository: AppRepository) {
                 settingsSynced = true
             }
 
-            // Step E: Persist merged state locally
+            // Step E: Merge Online Extension Works & Per-Chapter Progress
+            val (mergedOnlineWorks, mergedDeletedOnlineKeys) = mergeOnlineWorks(
+                localWorks = localOnlineWorks,
+                remoteWorks = remoteOnlineWorks,
+                localDeleted = localDeletedOnlineKeys,
+                remoteDeleted = remoteDeletedOnlineKeys
+            )
+            for (ow in mergedOnlineWorks) {
+                if (ow.inShelf && !ow.thumbnailUrl.isNullOrBlank()) {
+                    val coverFile = File(repository.getCoversDir(), "${ow.bookId}.img")
+                    if (!coverFile.exists() || coverFile.length() == 0L) {
+                        val bytes = extManager.fetchImageBytesForUrl(ow.sourceId, ow.thumbnailUrl)
+                        if (bytes != null && bytes.isNotEmpty()) {
+                            runCatching { coverFile.writeBytes(bytes) }
+                        }
+                    }
+                }
+            }
+
+            // Step F: Persist merged state locally
             repository.saveBooks(mergedBooks)
+            onlineRepo.replaceSyncedState(mergedOnlineWorks, mergedDeletedOnlineKeys, repository)
             repository.saveAllBookmarksPublic(mergedBookmarks)
             repository.saveDeletedBookmarkIds(mergedDeletedBookmarks)
 
-            // Step F: Upload merged sync_state.json to cloud
+            // Step G: Upload merged sync_state.json to cloud
             onProgress("正在上傳合併後的雲端同步紀錄…")
             val allRemoteRecords = mergedBooks.map { toRemoteBookRecord(it) } + preservedRemoteOnlyRecords
             val statePayload = buildSyncStateJson(
                 books = allRemoteRecords,
                 bookmarks = mergedBookmarks,
                 deletedBookmarkIds = mergedDeletedBookmarks,
+                onlineWorks = mergedOnlineWorks,
+                deletedOnlineWorkKeys = mergedDeletedOnlineKeys,
                 settings = if (config.syncReaderSettings) effectiveSettings else null,
                 settingsUpdatedAtMs = effectiveSettingsUpdatedAt
             )
@@ -303,7 +334,7 @@ class CloudSyncManager(private val repository: AppRepository) {
                 provider = config.activeProvider,
                 uploadedBooks = uploadedBooks,
                 downloadedBooks = downloadedBooks,
-                mergedBooksCount = mergedBooks.size,
+                mergedBooksCount = mergedBooks.size + mergedOnlineWorks.count { it.inShelf },
                 mergedBookmarksCount = mergedBookmarks.size,
                 settingsSynced = settingsSynced || config.syncReaderSettings,
                 errors = errors
@@ -473,10 +504,175 @@ class CloudSyncManager(private val repository: AppRepository) {
         return set
     }
 
+    private fun mergeOnlineWorks(
+        localWorks: List<com.inkflow.reader.extensions.OnlineWorkRecord>,
+        remoteWorks: List<com.inkflow.reader.extensions.OnlineWorkRecord>,
+        localDeleted: Set<String>,
+        remoteDeleted: Set<String>
+    ): Pair<List<com.inkflow.reader.extensions.OnlineWorkRecord>, Set<String>> {
+        val localByKey = localWorks.associateBy { it.syncKey }
+        val remoteByKey = remoteWorks.associateBy { it.syncKey }
+        val allKeys = (localByKey.keys + remoteByKey.keys).toSortedSet()
+        val mergedDeleted = (localDeleted + remoteDeleted).toMutableSet()
+        val mergedList = mutableListOf<com.inkflow.reader.extensions.OnlineWorkRecord>()
+
+        for (key in allKeys) {
+            val l = localByKey[key]
+            val r = remoteByKey[key]
+            val merged = when {
+                l != null && r != null -> {
+                    val preferRemoteMeta = r.lastUpdate > l.lastUpdate
+                    val preferRemoteShelf = r.lastReadTime > l.lastReadTime
+                    val allChUrls = (l.chapterProgress.keys + r.chapterProgress.keys)
+                    val mergedProg = LinkedHashMap<String, com.inkflow.reader.extensions.OnlineChapterProgress>()
+                    for (chUrl in allChUrls) {
+                        val lp = l.chapterProgress[chUrl]
+                        val rp = r.chapterProgress[chUrl]
+                        mergedProg[chUrl] = when {
+                            lp != null && rp != null -> {
+                                if (rp.lastReadTime > lp.lastReadTime) rp
+                                else if (lp.lastReadTime > rp.lastReadTime) lp
+                                else lp.copy(
+                                    read = lp.read || rp.read,
+                                    lastPageRead = maxOf(lp.lastPageRead, rp.lastPageRead),
+                                    pagesLeft = minOf(lp.pagesLeft, rp.pagesLeft)
+                                )
+                            }
+                            lp != null -> lp
+                            else -> rp!!
+                        }
+                    }
+                    val chosenChapters = when {
+                        preferRemoteMeta && r.chapters.isNotEmpty() -> r.chapters
+                        l.chapters.isNotEmpty() -> l.chapters
+                        else -> r.chapters
+                    }
+                    val inShelf = if (preferRemoteShelf) r.inShelf else l.inShelf
+                    if (inShelf) mergedDeleted.remove(key)
+                    com.inkflow.reader.extensions.OnlineWorkRecord(
+                        sourceId = l.sourceId,
+                        sourceName = (if (preferRemoteMeta) r.sourceName else l.sourceName).ifBlank { r.sourceName.ifBlank { l.sourceName } },
+                        workUrl = l.workUrl,
+                        title = (if (preferRemoteMeta) r.title else l.title).ifBlank { r.title.ifBlank { l.title } },
+                        author = (if (preferRemoteMeta) r.author else l.author) ?: l.author ?: r.author,
+                        artist = (if (preferRemoteMeta) r.artist else l.artist) ?: l.artist ?: r.artist,
+                        description = (if (preferRemoteMeta) r.description else l.description) ?: l.description ?: r.description,
+                        genre = (if (preferRemoteMeta) r.genre else l.genre) ?: l.genre ?: r.genre,
+                        status = if (preferRemoteMeta && r.status != 0) r.status else if (l.status != 0) l.status else r.status,
+                        thumbnailUrl = (if (preferRemoteMeta) r.thumbnailUrl else l.thumbnailUrl) ?: l.thumbnailUrl ?: r.thumbnailUrl,
+                        initialized = l.initialized || r.initialized,
+                        updateStrategy = if (preferRemoteMeta) r.updateStrategy else l.updateStrategy,
+                        memoJson = if (preferRemoteMeta && r.memoJson != "{}") r.memoJson else l.memoJson,
+                        inShelf = inShelf,
+                        tags = repository.sanitizeTags(if (preferRemoteShelf) r.tags else l.tags),
+                        isMarkedRead = if (preferRemoteShelf) r.isMarkedRead else l.isMarkedRead,
+                        addedTime = minOf(l.addedTime, r.addedTime),
+                        lastReadTime = maxOf(l.lastReadTime, r.lastReadTime),
+                        lastUpdate = maxOf(l.lastUpdate, r.lastUpdate),
+                        chapters = chosenChapters,
+                        chapterProgress = mergedProg
+                    )
+                }
+                l != null -> {
+                    val shelf = if (key in remoteDeleted && key !in localDeleted) false else l.inShelf
+                    if (shelf) mergedDeleted.remove(key)
+                    l.copy(inShelf = shelf)
+                }
+                else -> {
+                    val rw = r!!
+                    val shelf = if (key in localDeleted) false else rw.inShelf
+                    if (shelf) mergedDeleted.remove(key)
+                    rw.copy(inShelf = shelf)
+                }
+            }
+            mergedList.add(merged)
+        }
+        return mergedList to mergedDeleted
+    }
+
+    private fun parseRemoteOnlineWorks(root: JSONObject?): List<com.inkflow.reader.extensions.OnlineWorkRecord> {
+        val arr = root?.optJSONArray("onlineWorks") ?: return emptyList()
+        val list = mutableListOf<com.inkflow.reader.extensions.OnlineWorkRecord>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val sourceId = obj.optString("sourceId").trim()
+            val workUrl = obj.optString("workUrl").trim()
+            if (sourceId.isBlank() || workUrl.isBlank()) continue
+
+            val chaptersArr = obj.optJSONArray("chapters")
+            val chapters = if (chaptersArr != null) {
+                (0 until chaptersArr.length()).mapNotNull { idx ->
+                    val cObj = chaptersArr.optJSONObject(idx) ?: return@mapNotNull null
+                    val cUrl = cObj.optString("url").trim()
+                    if (cUrl.isBlank()) return@mapNotNull null
+                    com.inkflow.reader.extensions.OnlineChapterRecord(
+                        url = cUrl,
+                        name = cObj.optString("name", cUrl),
+                        dateUpload = cObj.optLong("dateUpload", 0L),
+                        chapterNumber = cObj.optDouble("chapterNumber", -1.0).toFloat(),
+                        scanlator = cObj.optString("scanlator").takeIf { it.isNotBlank() },
+                        memoJson = cObj.optString("memoJson", "{}")
+                    )
+                }
+            } else emptyList()
+
+            val progArr = obj.optJSONArray("chapterProgress")
+            val progMap = LinkedHashMap<String, com.inkflow.reader.extensions.OnlineChapterProgress>()
+            if (progArr != null) {
+                for (idx in 0 until progArr.length()) {
+                    val pObj = progArr.optJSONObject(idx) ?: continue
+                    val chUrl = pObj.optString("chapterUrl").trim()
+                    if (chUrl.isBlank()) continue
+                    progMap[chUrl] = com.inkflow.reader.extensions.OnlineChapterProgress(
+                        chapterUrl = chUrl,
+                        read = pObj.optBoolean("read", false),
+                        lastPageRead = pObj.optInt("lastPageRead", 0).coerceAtLeast(0),
+                        pagesLeft = pObj.optInt("pagesLeft", 0).coerceAtLeast(0),
+                        lastReadTime = pObj.optLong("lastReadTime", 0L)
+                    )
+                }
+            }
+
+            val tagsArr = obj.optJSONArray("tags")
+            val tags = if (tagsArr != null) {
+                repository.sanitizeTags((0 until tagsArr.length()).map { tagsArr.optString(it) })
+            } else emptyList()
+
+            list.add(
+                com.inkflow.reader.extensions.OnlineWorkRecord(
+                    sourceId = sourceId,
+                    sourceName = obj.optString("sourceName", sourceId),
+                    workUrl = workUrl,
+                    title = obj.optString("title", workUrl),
+                    author = obj.optString("author").takeIf { it.isNotBlank() },
+                    artist = obj.optString("artist").takeIf { it.isNotBlank() },
+                    description = obj.optString("description").takeIf { it.isNotBlank() },
+                    genre = obj.optString("genre").takeIf { it.isNotBlank() },
+                    status = obj.optInt("status", 0),
+                    thumbnailUrl = obj.optString("thumbnailUrl").takeIf { it.isNotBlank() },
+                    initialized = obj.optBoolean("initialized", false),
+                    updateStrategy = obj.optString("updateStrategy", "ALWAYS_UPDATE"),
+                    memoJson = obj.optString("memoJson", "{}"),
+                    inShelf = obj.optBoolean("inShelf", false),
+                    tags = tags,
+                    isMarkedRead = obj.optBoolean("isMarkedRead", false),
+                    addedTime = obj.optLong("addedTime", System.currentTimeMillis()),
+                    lastReadTime = obj.optLong("lastReadTime", 0L),
+                    lastUpdate = obj.optLong("lastUpdate", 0L),
+                    chapters = chapters,
+                    chapterProgress = progMap
+                )
+            )
+        }
+        return list
+    }
+
     private fun buildSyncStateJson(
         books: List<RemoteBookRecord>,
         bookmarks: List<BookmarkItem>,
         deletedBookmarkIds: Set<String>,
+        onlineWorks: List<com.inkflow.reader.extensions.OnlineWorkRecord>,
+        deletedOnlineWorkKeys: Set<String>,
         settings: ReaderSettings?,
         settingsUpdatedAtMs: Long
     ): JSONObject {
@@ -521,12 +717,66 @@ class CloudSyncManager(private val repository: AppRepository) {
         val delArr = JSONArray()
         deletedBookmarkIds.forEach { delArr.put(it) }
 
+        val onlineArr = JSONArray()
+        onlineWorks.forEach { w ->
+            onlineArr.put(JSONObject().apply {
+                put("syncKey", w.syncKey)
+                put("sourceId", w.sourceId)
+                put("sourceName", w.sourceName)
+                put("workUrl", w.workUrl)
+                put("title", w.title)
+                put("author", w.author ?: "")
+                put("artist", w.artist ?: "")
+                put("description", w.description ?: "")
+                put("genre", w.genre ?: "")
+                put("status", w.status)
+                put("thumbnailUrl", w.thumbnailUrl ?: "")
+                put("initialized", w.initialized)
+                put("updateStrategy", w.updateStrategy)
+                put("memoJson", w.memoJson)
+                put("inShelf", w.inShelf)
+                put("tags", JSONArray().apply { repository.sanitizeTags(w.tags).forEach { put(it) } })
+                put("isMarkedRead", w.isMarkedRead)
+                put("addedTime", w.addedTime)
+                put("lastReadTime", w.lastReadTime)
+                put("lastUpdate", w.lastUpdate)
+                put("chapters", JSONArray().apply {
+                    w.chapters.forEach { ch ->
+                        put(JSONObject().apply {
+                            put("url", ch.url)
+                            put("name", ch.name)
+                            put("dateUpload", ch.dateUpload)
+                            put("chapterNumber", ch.chapterNumber.toDouble())
+                            put("scanlator", ch.scanlator ?: "")
+                            put("memoJson", ch.memoJson)
+                        })
+                    }
+                })
+                put("chapterProgress", JSONArray().apply {
+                    w.chapterProgress.values.forEach { p ->
+                        put(JSONObject().apply {
+                            put("chapterUrl", p.chapterUrl)
+                            put("read", p.read)
+                            put("lastPageRead", p.lastPageRead)
+                            put("pagesLeft", p.pagesLeft)
+                            put("lastReadTime", p.lastReadTime)
+                        })
+                    }
+                })
+            })
+        }
+
+        val delOnlineArr = JSONArray()
+        deletedOnlineWorkKeys.forEach { delOnlineArr.put(it) }
+
         return JSONObject().apply {
             put("schemaVersion", 1)
             put("updatedAtMs", System.currentTimeMillis())
             put("books", booksArr)
             put("bookmarks", bmArr)
             put("deletedBookmarkIds", delArr)
+            put("onlineWorks", onlineArr)
+            put("deletedOnlineWorkKeys", delOnlineArr)
             put("settingsUpdatedAtMs", settingsUpdatedAtMs)
             if (settings != null) {
                 put("settings", repository.serializePortableSettings(settings))

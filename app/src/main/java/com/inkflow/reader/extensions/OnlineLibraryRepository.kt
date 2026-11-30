@@ -1,0 +1,356 @@
+package com.inkflow.reader.extensions
+
+import android.content.Context
+import com.inkflow.reader.data.AppRepository
+import com.inkflow.reader.model.BookContentType
+import com.inkflow.reader.model.BookFormat
+import com.inkflow.reader.model.BookItem
+import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
+
+@Serializable
+private data class OnlineLibraryDiskState(
+    val works: List<OnlineWorkRecord> = emptyList(),
+    val deletedWorkKeys: Set<String> = emptySet(),
+)
+
+class OnlineLibraryRepository private constructor(private val appContext: Context) {
+
+    companion object {
+        private val lock = Any()
+
+        @Volatile
+        private var instance: OnlineLibraryRepository? = null
+
+        fun getInstance(context: Context): OnlineLibraryRepository {
+            return instance ?: synchronized(this) {
+                instance ?: OnlineLibraryRepository(context.applicationContext).also { instance = it }
+            }
+        }
+    }
+
+    private val json: Json by lazy { Injekt.get() }
+    private val stateFile = File(appContext.filesDir, "online_library.json")
+
+    private val _worksFlow = MutableStateFlow<Map<String, OnlineWorkRecord>>(emptyMap())
+    val worksFlow: StateFlow<Map<String, OnlineWorkRecord>> = _worksFlow.asStateFlow()
+
+    private var deletedWorkKeys: Set<String> = emptySet()
+
+    init {
+        loadFromDisk()
+    }
+
+    private fun loadFromDisk() = synchronized(lock) {
+        if (!stateFile.exists()) return
+        runCatching {
+            val decoded = json.decodeFromString<OnlineLibraryDiskState>(stateFile.readText())
+            _worksFlow.value = decoded.works.associateBy { it.workKey }
+            deletedWorkKeys = decoded.deletedWorkKeys
+        }
+    }
+
+    private fun saveToDiskLocked() {
+        runCatching {
+            val payload = OnlineLibraryDiskState(
+                works = _worksFlow.value.values.sortedBy { it.workKey },
+                deletedWorkKeys = deletedWorkKeys,
+            )
+            stateFile.writeText(json.encodeToString(payload))
+        }
+    }
+
+    fun getAllWorks(): List<OnlineWorkRecord> = synchronized(lock) {
+        _worksFlow.value.values.toList()
+    }
+
+    fun getDeletedWorkKeys(): Set<String> = synchronized(lock) {
+        deletedWorkKeys
+    }
+
+    fun getWork(workKey: String): OnlineWorkRecord? = synchronized(lock) {
+        _worksFlow.value[workKey]
+    }
+
+    fun getWorkByBookId(bookId: String): OnlineWorkRecord? = synchronized(lock) {
+        _worksFlow.value.values.firstOrNull { it.bookId == bookId }
+    }
+
+    fun upsertWork(work: OnlineWorkRecord, appRepository: AppRepository? = null): OnlineWorkRecord = synchronized(lock) {
+        val nextMap = _worksFlow.value.toMutableMap()
+        nextMap[work.workKey] = work
+        if (work.inShelf) {
+            deletedWorkKeys = deletedWorkKeys - work.syncKey
+        }
+        _worksFlow.value = nextMap
+        saveToDiskLocked()
+        if (appRepository != null) {
+            syncToBookshelf(work, appRepository)
+        }
+        work
+    }
+
+    fun setInShelf(
+        work: OnlineWorkRecord,
+        inShelf: Boolean,
+        tags: List<String> = work.tags,
+        coverBytes: ByteArray? = null,
+        appRepository: AppRepository,
+    ): OnlineWorkRecord = synchronized(lock) {
+        val now = System.currentTimeMillis()
+        val updated = work.copy(
+            inShelf = inShelf,
+            tags = appRepository.sanitizeTags(tags),
+            addedTime = if (inShelf && !work.inShelf) now else work.addedTime,
+            lastReadTime = maxOf(work.lastReadTime, now),
+        )
+        val nextMap = _worksFlow.value.toMutableMap()
+        nextMap[updated.workKey] = updated
+        if (inShelf) {
+            deletedWorkKeys = deletedWorkKeys - updated.syncKey
+        } else {
+            deletedWorkKeys = deletedWorkKeys + updated.syncKey
+        }
+        _worksFlow.value = nextMap
+        saveToDiskLocked()
+
+        if (inShelf && coverBytes != null && coverBytes.isNotEmpty()) {
+            runCatching {
+                File(appRepository.getCoversDir(), "${updated.bookId}.img").writeBytes(coverBytes)
+            }
+        }
+        syncToBookshelf(updated, appRepository)
+        updated
+    }
+
+    fun saveChapterProgress(
+        workKey: String,
+        chapterUrl: String,
+        pageIndex: Int,
+        pageCount: Int,
+        appRepository: AppRepository,
+    ): OnlineWorkRecord? = synchronized(lock) {
+        val existing = _worksFlow.value[workKey] ?: return null
+        val now = System.currentTimeMillis()
+        val prev = existing.chapterProgress[chapterUrl]
+        val isCompleted = (prev?.read == true) || (pageCount > 0 && pageIndex >= pageCount - 1)
+        val nextProgress = OnlineChapterProgress(
+            chapterUrl = chapterUrl,
+            read = isCompleted,
+            lastPageRead = pageIndex.coerceAtLeast(0),
+            pagesLeft = if (isCompleted) 0 else (pageCount - pageIndex - 1).coerceAtLeast(0),
+            lastReadTime = now,
+        )
+        val newMap = existing.chapterProgress.toMutableMap()
+        newMap[chapterUrl] = nextProgress
+        val chapterIdx = existing.chapters.indexOfFirst { it.url == chapterUrl }.coerceAtLeast(0)
+        val updated = existing.copy(
+            chapterProgress = newMap,
+            lastReadTime = now,
+            isMarkedRead = existing.chapters.isNotEmpty() && existing.chapters.all { newMap[it.url]?.read == true },
+        )
+        val all = _worksFlow.value.toMutableMap()
+        all[workKey] = updated
+        _worksFlow.value = all
+        saveToDiskLocked()
+        syncToBookshelf(updated, appRepository, lastChapterIndexOverride = chapterIdx, lastPageOverride = pageIndex)
+        updated
+    }
+
+    fun setChapterReadStatus(
+        workKey: String,
+        chapterUrl: String,
+        read: Boolean,
+        appRepository: AppRepository,
+    ): OnlineWorkRecord? = synchronized(lock) {
+        val existing = _worksFlow.value[workKey] ?: return null
+        val now = System.currentTimeMillis()
+        val prev = existing.chapterProgress[chapterUrl]
+        val nextProgress = OnlineChapterProgress(
+            chapterUrl = chapterUrl,
+            read = read,
+            lastPageRead = if (read) (prev?.lastPageRead ?: 0) else 0,
+            pagesLeft = 0,
+            lastReadTime = now,
+        )
+        val newMap = existing.chapterProgress.toMutableMap()
+        newMap[chapterUrl] = nextProgress
+        val updated = existing.copy(
+            chapterProgress = newMap,
+            lastReadTime = now,
+            isMarkedRead = read && existing.chapters.isNotEmpty() && existing.chapters.all { newMap[it.url]?.read == true },
+        )
+        val all = _worksFlow.value.toMutableMap()
+        all[workKey] = updated
+        _worksFlow.value = all
+        saveToDiskLocked()
+        syncToBookshelf(updated, appRepository)
+        updated
+    }
+
+    fun handleShelfBooksDeleted(deletedBookIds: Set<String>) = synchronized(lock) {
+        if (deletedBookIds.isEmpty()) return
+        var changed = false
+        val nextMap = _worksFlow.value.mapValues { (_, work) ->
+            if (work.bookId in deletedBookIds && work.inShelf) {
+                changed = true
+                deletedWorkKeys = deletedWorkKeys + work.syncKey
+                work.copy(inShelf = false, lastReadTime = System.currentTimeMillis())
+            } else {
+                work
+            }
+        }
+        if (changed) {
+            _worksFlow.value = nextMap
+            saveToDiskLocked()
+        }
+    }
+
+    fun handleShelfBookTagsUpdated(bookIds: Set<String>, appRepository: AppRepository) = synchronized(lock) {
+        if (bookIds.isEmpty()) return
+        val shelfById = appRepository.loadBooks().associateBy { it.id }
+        var changed = false
+        val nextMap = _worksFlow.value.mapValues { (_, work) ->
+            val shelfBook = shelfById[work.bookId]
+            if (work.bookId in bookIds && shelfBook != null && shelfBook.tags != work.tags) {
+                changed = true
+                work.copy(tags = shelfBook.tags, lastReadTime = System.currentTimeMillis())
+            } else {
+                work
+            }
+        }
+        if (changed) {
+            _worksFlow.value = nextMap
+            saveToDiskLocked()
+        }
+    }
+
+    fun handleShelfBookReadStatusUpdated(bookIds: Set<String>, isRead: Boolean) = synchronized(lock) {
+        if (bookIds.isEmpty()) return
+        val now = System.currentTimeMillis()
+        var changed = false
+        val nextMap = _worksFlow.value.mapValues { (_, work) ->
+            if (work.bookId in bookIds) {
+                changed = true
+                val newProg = if (isRead) {
+                    work.chapters.associate { ch ->
+                        ch.url to OnlineChapterProgress(
+                            chapterUrl = ch.url,
+                            read = true,
+                            lastPageRead = work.chapterProgress[ch.url]?.lastPageRead ?: 0,
+                            pagesLeft = 0,
+                            lastReadTime = now,
+                        )
+                    }
+                } else {
+                    emptyMap()
+                }
+                work.copy(
+                    isMarkedRead = isRead,
+                    chapterProgress = newProg,
+                    lastReadTime = now,
+                )
+            } else {
+                work
+            }
+        }
+        if (changed) {
+            _worksFlow.value = nextMap
+            saveToDiskLocked()
+        }
+    }
+
+    fun replaceSyncedState(
+        mergedWorks: List<OnlineWorkRecord>,
+        mergedDeletedSyncKeys: Set<String>,
+        appRepository: AppRepository,
+    ) = synchronized(lock) {
+        _worksFlow.value = mergedWorks.associateBy { it.workKey }
+        deletedWorkKeys = mergedDeletedSyncKeys
+        saveToDiskLocked()
+        reconcileAllWithBookshelf(appRepository)
+    }
+
+    fun reconcileAllWithBookshelf(appRepository: AppRepository) = synchronized(lock) {
+        val currentBooks = appRepository.loadBooks()
+        val nonOnlineBooks = currentBooks.filter { it.format != BookFormat.ONLINE }
+        val existingOnlineById = currentBooks.filter { it.format == BookFormat.ONLINE }.associateBy { it.id }
+
+        val onlineShelfBooks = _worksFlow.value.values
+            .filter { it.inShelf }
+            .map { work -> buildBookItemForOnlineWork(work, existingOnlineById[work.bookId], appRepository) }
+
+        appRepository.saveBooks(onlineShelfBooks + nonOnlineBooks)
+    }
+
+    private fun syncToBookshelf(
+        work: OnlineWorkRecord,
+        appRepository: AppRepository,
+        lastChapterIndexOverride: Int? = null,
+        lastPageOverride: Int? = null,
+    ) {
+        val current = appRepository.loadBooks().toMutableList()
+        val idx = current.indexOfFirst { it.id == work.bookId }
+        if (!work.inShelf) {
+            if (idx >= 0) {
+                current.removeAt(idx)
+                appRepository.saveBooks(current)
+            }
+            return
+        }
+        val existing = current.getOrNull(idx)
+        val built = buildBookItemForOnlineWork(work, existing, appRepository, lastChapterIndexOverride, lastPageOverride)
+        if (idx >= 0) {
+            current[idx] = built
+        } else {
+            current.add(0, built)
+        }
+        appRepository.saveBooks(current)
+    }
+
+    private fun buildBookItemForOnlineWork(
+        work: OnlineWorkRecord,
+        existing: BookItem?,
+        appRepository: AppRepository,
+        lastChapterIndexOverride: Int? = null,
+        lastPageOverride: Int? = null,
+    ): BookItem {
+        val coverFile = File(appRepository.getCoversDir(), "${work.bookId}.img")
+        val resolvedCover = when {
+            coverFile.exists() && coverFile.length() > 0L -> coverFile.absolutePath
+            !existing?.coverPath.isNullOrBlank() && File(existing!!.coverPath!!).exists() -> existing.coverPath
+            else -> null
+        }
+        val prog = work.computedReadingProgress
+        val anyStarted = prog > 0f || work.chapterProgress.values.any { it.read || it.lastPageRead > 0 }
+        val authorText = work.author?.takeIf { it.isNotBlank() } ?: work.sourceName
+        return BookItem(
+            id = work.bookId,
+            title = work.title,
+            author = authorText,
+            format = BookFormat.ONLINE,
+            contentType = BookContentType.COMIC,
+            localPath = work.workKey,
+            coverPath = resolvedCover,
+            tags = appRepository.sanitizeTags(work.tags),
+            lastChapterIndex = lastChapterIndexOverride ?: existing?.lastChapterIndex ?: 0,
+            lastCharOffset = 0,
+            lastPageIndex = lastPageOverride ?: existing?.lastPageIndex ?: 0,
+            lastReadTime = if (work.lastReadTime > 0L) work.lastReadTime else (existing?.lastReadTime ?: work.addedTime),
+            addedTime = work.addedTime,
+            sourceFileName = work.syncKey,
+            fileSizeBytes = 0L,
+            contentHash = work.bookId,
+            readingProgress = prog,
+            isRead = work.isMarkedRead || prog >= 0.99f,
+            hasStartedReading = anyStarted,
+        )
+    }
+}

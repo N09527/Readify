@@ -27,6 +27,7 @@ struct BookshelfScreen: View {
     let onCoverSizeChange: (ShelfCoverSize) -> Void
     let onToggleEInkMode: () -> Void
     let onOpenCloudSync: () -> Void
+    let onOpenExtensions: () -> Void
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -467,29 +468,30 @@ struct BookshelfScreen: View {
                 ? "\(filteredBooks.count)/\(books.count) 本"
                 : "\(books.count) 本"
             let arrow = sortAscending ? "↑" : "↓"
-            let btnW: CGFloat = horizontalSizeClass == .regular ? 36 : 31
+            let btnW: CGFloat = horizontalSizeClass == .regular ? 36 : 28
             let btnH: CGFloat = 35
-            let iconPt: CGFloat = horizontalSizeClass == .regular ? 16 : 15
+            let iconPt: CGFloat = horizontalSizeClass == .regular ? 16 : 14
 
-            HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .center, spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Readify 書架")
                         .font(.title3.weight(.bold))
                         .foregroundStyle(fgColor)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
+                        .fixedSize(horizontal: true, vertical: false)
 
                     Text("\(countText) · \(sortField.label)\(arrow)\(eInkMode ? " · 電子紙" : "")")
                         .font(.caption)
                         .foregroundStyle(fgColor.opacity(0.65))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                        .minimumScaleFactor(0.75)
                 }
                 .layoutPriority(1)
 
                 Spacer(minLength: 4)
 
-                HStack(spacing: horizontalSizeClass == .regular ? 3 : 1) {
+                HStack(spacing: horizontalSizeClass == .regular ? 3 : 0) {
                     Button {
                         if isSearchActive {
                             isSearchActive = false
@@ -556,6 +558,14 @@ struct BookshelfScreen: View {
                         }
                     }
 
+                    Button(action: onOpenExtensions) {
+                        Image(systemName: "puzzlepiece.extension")
+                            .font(.system(size: iconPt, weight: .medium))
+                            .foregroundStyle(fgColor)
+                            .frame(width: btnW, height: btnH)
+                    }
+                    .accessibilityLabel("擴充來源")
+
                     Button(action: onOpenCloudSync) {
                         Image(systemName: "arrow.triangle.2.circlepath.icloud")
                             .font(.system(size: iconPt, weight: .medium))
@@ -615,7 +625,7 @@ struct BookshelfScreen: View {
                             .frame(width: btnW, height: btnH)
                     }
                 }
-                .padding(.horizontal, 5)
+                .padding(.horizontal, 4)
                 .padding(.vertical, 2)
                 .background(
                     eInkMode
@@ -755,93 +765,120 @@ struct BookshelfScreen: View {
 
     private var importMethodSheet: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("支援 TXT、EPUB（文字與漫畫）、PDF、CBZ、CBR（RAR4/RAR5）、ZIP、MOBI、AZW3")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("支援 TXT、EPUB（文字與漫畫）、PDF、CBZ、CBR（RAR4/RAR5）、ZIP、MOBI、AZW3，以及 Tachiyomi / Mihon 相容擴充來源")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
 
-                Button {
-                    showImportSheet = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        onImportFilesClick()
-                    }
-                } label: {
-                    HStack(spacing: 14) {
-                        Image(systemName: "doc.badge.plus")
-                            .font(.title2)
-                            .foregroundStyle(Color.accentColor)
-                            .frame(width: 34)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("選擇檔案匯入（支援單選 / 多選）")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                            Text("從「檔案」App、iCloud Drive 或外接隨身碟一次選取多本電子書")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                    Button {
+                        showImportSheet = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            onOpenExtensions()
                         }
-                        Spacer()
-                    }
-                    .padding(14)
-                    .background(Color(uiColor: .secondarySystemFill))
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    showImportSheet = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        onImportFolderClick()
-                    }
-                } label: {
-                    HStack(spacing: 14) {
-                        Image(systemName: "folder.badge.plus")
-                            .font(.title2)
-                            .foregroundStyle(Color.accentColor)
-                            .frame(width: 34)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("選擇整個資料夾匯入")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                            Text("自動遞迴掃描資料夾與子資料夾內所有支援格式，並自動略過重複書籍")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                    } label: {
+                        HStack(spacing: 14) {
+                            Image(systemName: "puzzlepiece.extension.fill")
+                                .font(.title2)
+                                .foregroundStyle(Color.accentColor)
+                                .frame(width: 34)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("從擴充來源新增線上作品")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text("管理來源套件庫、安裝擴充套件、瀏覽與收藏線上漫畫作品並支援離線下載")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
                         }
-                        Spacer()
+                        .padding(14)
+                        .background(Color(uiColor: .secondarySystemFill))
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
-                    .padding(14)
-                    .background(Color(uiColor: .secondarySystemFill))
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                }
-                .buttonStyle(.plain)
+                    .buttonStyle(.plain)
 
-                Button {
-                    showImportSheet = false
-                    onScanFilesAppClick()
-                } label: {
-                    HStack(spacing: 14) {
-                        Image(systemName: "arrow.triangle.2.circlepath.doc.on.clipboard")
-                            .font(.title2)
-                            .foregroundStyle(Color.accentColor)
-                            .frame(width: 34)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("掃描「檔案 → Readify」資料夾")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                            Text("透過 Mac Finder 檔案共享或「檔案」App 放入 Readify 根目錄的書籍可一鍵匯入")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                    Button {
+                        showImportSheet = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            onImportFilesClick()
                         }
-                        Spacer()
+                    } label: {
+                        HStack(spacing: 14) {
+                            Image(systemName: "doc.badge.plus")
+                                .font(.title2)
+                                .foregroundStyle(Color.accentColor)
+                                .frame(width: 34)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("選擇檔案匯入（支援單選 / 多選）")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text("從「檔案」App、iCloud Drive 或外接隨身碟一次選取多本電子書")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                        .padding(14)
+                        .background(Color(uiColor: .secondarySystemFill))
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
-                    .padding(14)
-                    .background(Color(uiColor: .secondarySystemFill))
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                }
-                .buttonStyle(.plain)
+                    .buttonStyle(.plain)
 
-                Spacer()
+                    Button {
+                        showImportSheet = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            onImportFolderClick()
+                        }
+                    } label: {
+                        HStack(spacing: 14) {
+                            Image(systemName: "folder.badge.plus")
+                                .font(.title2)
+                                .foregroundStyle(Color.accentColor)
+                                .frame(width: 34)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("選擇整個資料夾匯入")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text("自動遞迴掃描資料夾與子資料夾內所有支援格式，並自動略過重複書籍")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                        .padding(14)
+                        .background(Color(uiColor: .secondarySystemFill))
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        showImportSheet = false
+                        onScanFilesAppClick()
+                    } label: {
+                        HStack(spacing: 14) {
+                            Image(systemName: "arrow.triangle.2.circlepath.doc.on.clipboard")
+                                .font(.title2)
+                                .foregroundStyle(Color.accentColor)
+                                .frame(width: 34)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("掃描「檔案 → Readify」資料夾")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text("透過 Mac Finder 檔案共享或「檔案」App 放入 Readify 根目錄的書籍可一鍵匯入")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                        .padding(14)
+                        .background(Color(uiColor: .secondarySystemFill))
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(20)
             }
-            .padding(20)
             .navigationTitle("匯入電子書 / 漫畫")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

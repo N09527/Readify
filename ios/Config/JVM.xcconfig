@@ -1,0 +1,6 @@
+// Links the prebuilt static OpenJ9 JVM when restored by .github/workflows/ios-jvm.yml.
+// Builds without the prebuilt VM compile cleanly with BM_HAS_JVM unset.
+#include? "../Vendor/oneechan-runtime/build/embedded/jvm.xcconfig"
+#include? "../Vendor/oneechan-runtime/build/embedded/readify-jvm.xcconfig"
+OTHER_LDFLAGS = $(inherited) $(JVM_LDFLAGS)
+GCC_PREPROCESSOR_DEFINITIONS = $(inherited) $(BM_JVM_DEFINITIONS)

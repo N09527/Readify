@@ -89,6 +89,13 @@ object BookParser {
                 )
             }
             BookFormat.MOBI, BookFormat.AZW3 -> MobiAzw3Parser.parseMetadataAndCover(file, fallbackTitle)
+            BookFormat.ONLINE -> ParsedBook(
+                title = fallbackTitle,
+                author = "線上來源",
+                chapters = emptyList(),
+                coverBytes = null,
+                contentType = BookContentType.COMIC
+            )
         }
     }
 
@@ -98,7 +105,7 @@ object BookParser {
             BookFormat.EPUB -> parseEpub(file, fallbackTitle)
             BookFormat.PDF -> PdfTextReflowParser.extractReflowChapters(file, fallbackTitle)
             BookFormat.MOBI, BookFormat.AZW3 -> MobiAzw3Parser.parseFullBook(file, fallbackTitle)
-            BookFormat.CBZ, BookFormat.CBR, BookFormat.ZIP -> ParsedBook(
+            BookFormat.CBZ, BookFormat.CBR, BookFormat.ZIP, BookFormat.ONLINE -> ParsedBook(
                 title = fallbackTitle,
                 author = "漫畫壓縮檔",
                 chapters = emptyList(),

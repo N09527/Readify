@@ -10,7 +10,13 @@
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
 
+    <!-- Allows discovering system-installed Tachiyomi/Mihon extension packages on Android 11+ -->
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+
     <application
+        android:name=".ReadifyApplication"
         android:allowBackup="true"
         android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"
@@ -37,6 +43,15 @@
                 <data
                     android:scheme="com.inkflow.reader"
                     android:host="oauth" />
+            </intent-filter>
+
+            <!-- Deep link for one-tap adding Tachiyomi / Mihon extension repositories -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="tachiyomi" android:host="add-repo" />
+                <data android:scheme="mihon" android:host="add-repo" />
             </intent-filter>
         </activity>
     </application>

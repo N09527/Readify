@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "發佈版本號標籤（例如 v1.1.7 或 v1.2.0）"
+        description: "發佈版本號標籤（例如 v1.2.0）"
         required: true
-        default: "v1.1.7"
+        default: "v1.2.0"
       prerelease:
         description: "標記為預覽版（Pre-release）"
         required: false
@@ -34,11 +34,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
       - name: Accept Android SDK licenses
         run: |
@@ -46,13 +46,25 @@ jobs:
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
           fi
 
-      - name: Set up Gradle 8.11.1
+      - name: Set up Gradle 8.14.4
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.11.1"
+          gradle-version: "8.14.4"
 
       - name: Build Debug APK
-        run: gradle :app:assembleDebug --no-daemon
+        run: |
+          set -o pipefail
+          gradle :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee gradle-build.log
+
+      - name: Report Gradle errors as annotations
+        if: failure()
+        run: |
+          if [ -f gradle-build.log ]; then
+            grep -E '^e: |FAILURE:|What went wrong:|^\* |Execution failed for task' gradle-build.log | head -n 20 | while IFS= read -r line; do
+              clean=$(echo "$line" | tr -d '\r')
+              echo "::error title=Android Release Build::${clean}"
+            done
+          fi
 
       - name: Prepare Android APK asset
         env:
@@ -61,7 +73,7 @@ jobs:
           TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
           APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
           if [ ! -f "$APK_PATH" ]; then
-            echo "Error: APK not found at $APK_PATH"
+            echo "::error title=APK Missing::APK not found at $APK_PATH"
             exit 1
           fi
           mkdir -p "$GITHUB_WORKSPACE/dist"
@@ -76,7 +88,7 @@ jobs:
           if-no-files-found: error
 
   reuse-ios:
-    name: Check Prebuilt iOS IPA
+    name: Check Prebuilt iOS IPA (with ExtensionRuntime)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -88,7 +100,7 @@ jobs:
         with:
           fetch-depth: 50
 
-      - name: Reuse matching iOS IPA artifact if available
+      - name: Reuse matching iOS IPA artifact if available and verified
         id: reuse
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -110,12 +122,16 @@ jobs:
               echo "Found matching prebuilt iOS run $RUN_ID ($RUN_SHA), downloading artifact..."
               rm -rf /tmp/prebuilt-ipa
               if gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n Readify-unsigned-ipa -D /tmp/prebuilt-ipa; then
-                if [ -f "/tmp/prebuilt-ipa/Readify-unsigned.ipa" ]; then
+                if [ -f "/tmp/prebuilt-ipa/Readify-unsigned.ipa" ] && \
+                   unzip -l "/tmp/prebuilt-ipa/Readify-unsigned.ipa" | grep -q "Payload/Readify.app/ExtensionRuntime/host/oneechan-host.jar"; then
                   mkdir -p "$GITHUB_WORKSPACE/dist"
                   cp "/tmp/prebuilt-ipa/Readify-unsigned.ipa" "$GITHUB_WORKSPACE/dist/Readify-${TAG}-ios-unsigned.ipa"
                   ls -lh "$GITHUB_WORKSPACE/dist/"
+                  echo "::notice title=Reused Verified IPA::Reused Readify-unsigned.ipa with ExtensionRuntime from run ${RUN_ID}"
                   REUSED="true"
                   break
+                else
+                  echo "Candidate IPA did not contain ExtensionRuntime/host/oneechan-host.jar, skipping reuse."
                 fi
               fi
             fi
@@ -135,24 +151,44 @@ jobs:
     name: Build Universal iOS/iPadOS Unsigned IPA
     needs: reuse-ios
     if: needs.reuse-ios.outputs.reused != 'true'
-    runs-on: macos-latest
-    timeout-minutes: 30
+    runs-on: macos-26
+    timeout-minutes: 35
+    env:
+      IOS_MIN: "16.0"
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Select latest Xcode & Install XcodeGen
+      - name: Install XcodeGen & Report Toolchain
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |
-          LATEST_XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -n 1 || true)
-          if [ -n "$LATEST_XCODE" ]; then
-            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
-          fi
           if ! command -v xcodegen >/dev/null 2>&1; then
             brew install xcodegen
           fi
           xcodegen --version
           xcodebuild -version
+
+      - name: Compute embedded JVM cache key
+        id: jvm_key
+        run: |
+          key=$(.github/scripts/ios-embedded-jvm-key.sh)
+          echo "key=${key}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached embedded OpenJ9 JVM & Oneechan host
+        uses: actions/cache/restore@v4
+        with:
+          path: ios/Vendor/oneechan-runtime/build/embedded
+          key: ${{ steps.jvm_key.outputs.key }}
+
+      - name: Verify embedded JVM cache restored
+        run: |
+          if [ ! -f ios/Vendor/oneechan-runtime/build/embedded/readify-jvm.xcconfig ]; then
+            echo "::error title=Embedded JVM Missing::Embedded JVM cache not found for ${{ steps.jvm_key.outputs.key }}. Run iOS JVM workflow on main first."
+            exit 1
+          fi
+          echo "::notice title=Embedded JVM::Restored ($(du -sh ios/Vendor/oneechan-runtime/build/embedded | cut -f1))"
 
       - name: Generate Xcode project
         working-directory: ios
@@ -177,6 +213,7 @@ jobs:
       - name: Build Release .app (Unsigned)
         working-directory: ios
         run: |
+          set -o pipefail
           xcodebuild build \
             -project Readify.xcodeproj \
             -scheme Readify \
@@ -186,9 +223,19 @@ jobs:
             -clonedSourcePackagesDirPath "$PWD/build/SourcePackages" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
+            CODE_SIGN_IDENTITY="" 2>&1 | tee "$PWD/xcodebuild.log"
 
-      - name: Package iOS Unsigned IPA asset
+      - name: Report Xcode compile errors as annotations
+        if: failure()
+        run: |
+          if [ -f ios/xcodebuild.log ]; then
+            grep -E ': error:|fatal error:|Undefined symbols|ld: |Command PhaseScriptExecution failed' ios/xcodebuild.log | head -n 20 | while IFS= read -r line; do
+              clean=$(echo "$line" | tr -d '\r')
+              echo "::error title=iOS Release Build::${clean}"
+            done
+          fi
+
+      - name: Verify ExtensionRuntime & Package iOS Unsigned IPA asset
         working-directory: ios
         env:
           INPUT_TAG: ${{ inputs.tag_name }}
@@ -196,9 +243,19 @@ jobs:
           TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
           APP_PATH="$PWD/build/DerivedData/Build/Products/Release-iphoneos/Readify.app"
           if [ ! -d "$APP_PATH" ]; then
-            echo "Error: Readify.app not found at $APP_PATH"
+            echo "::error title=App Bundle::Readify.app not found at $APP_PATH"
             exit 1
           fi
+          for req in ExtensionRuntime/jre/lib/modules \
+                     ExtensionRuntime/jre/lib/oneechan-jvm.options \
+                     ExtensionRuntime/host/oneechan-host.jar \
+                     ExtensionRuntime/licenses/openjdk/LICENSE \
+                     ExtensionRuntime/licenses/host/index.tsv; do
+            if [ ! -e "$APP_PATH/$req" ]; then
+              echo "::error title=ExtensionRuntime Missing::Missing $req inside Readify.app"
+              exit 1
+            fi
+          done
           rm -rf "$PWD/build/ipa" "$GITHUB_WORKSPACE/dist"
           mkdir -p "$PWD/build/ipa/Payload" "$GITHUB_WORKSPACE/dist"
           cp -R "$APP_PATH" "$PWD/build/ipa/Payload/Readify.app"
@@ -216,15 +273,45 @@ jobs:
           path: dist/*.ipa
           if-no-files-found: error
 
+  ios-runtime-sources:
+    name: Package iOS Extension Runtime Source Code
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Package OpenJDK / OpenJ9 / OMR / Oneechan-Runtime sources
+        env:
+          INPUT_TAG: ${{ inputs.tag_name }}
+        run: |
+          TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          .github/scripts/ios-runtime-sources.sh "$TAG" "$GITHUB_WORKSPACE/dist-sources"
+          ls -lh "$GITHUB_WORKSPACE/dist-sources/"
+
+      - name: Upload iOS runtime source archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-ios-runtime-sources
+          path: |
+            dist-sources/*.tar.xz
+            dist-sources/*.txt
+          if-no-files-found: error
+
   publish-release:
     name: Publish GitHub Release
     needs:
       - build-android
       - reuse-ios
       - build-ios
+      - ios-runtime-sources
     if: >-
       always() &&
       needs.build-android.result == 'success' &&
+      needs.ios-runtime-sources.result == 'success' &&
       (needs.reuse-ios.outputs.reused == 'true' || needs.build-ios.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -233,7 +320,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download built APK & IPA artifacts
+      - name: Download built APK, IPA & Runtime Source artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -248,10 +335,17 @@ jobs:
           TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
           ls -lh release-assets/
 
-          NOTES_HEADER=$(cat <<EOF
-          ### 雙平台安裝檔說明
-          - **Android 版 (\`Readify-${TAG}-android-debug.apk\`)**：適用於 Android 13～16（API 33–36），可直接安裝或覆蓋更新。
-          - **iOS / iPadOS 版 (\`Readify-${TAG}-ios-unsigned.ipa\`)**：適用於 iPhone 與 iPad（iOS / iPadOS 16.0+），未簽名通用安裝包，請使用 **Sideloadly / SideStore / AltStore** 搭配一般免費 Apple ID 簽名側載安裝（詳見 \`ios/README.md\`）。
+          NOTES_HEADER=$(cat <<'EOF' | sed "s/__TAG__/${TAG}/g"
+          ### ✨ 新增「擴充來源（Extension Sources）」雙平台完整支援
+          - **管理與安裝擴充來源**：Android 與 iOS 雙平台皆支援新增 Tachiyomi / Mihon 相容擴充套件庫（`index.min.json`、`tachiyomi://add-repo`、`mihon://add-repo`）及匯入本機擴充 `.apk` / `.jar` 檔案。
+          - **探索、搜尋與線上閱讀**：支援各來源「熱門 / 最新更新 / 關鍵字搜尋 / 篩選條件」、作品詳情、加入書架、章節進度記錄（翻頁與長條捲動雙模式），並將某章節一鍵離線下載為本機 CBZ 漫畫。
+          - **網站互動登入與驗證支援**：若來源網站需要登入或驗證，可開啟內建互動式瀏覽器完成操作並自動同步 Cookie。
+          - **跨平台雙向雲端同步**：線上收藏作品、標籤、已讀狀態與各章節閱讀頁數進度可透過 WebDAV / Google Drive / OneDrive 在 Android 與 iOS 裝置間自動同步（含開啟書本前與離開閱讀器後自動同步）。
+
+          ### 📦 雙平台安裝檔說明
+          - **Android 版 (`Readify-__TAG__-android-debug.apk`)**：適用於 Android 13～16（API 33–36），可直接安裝或覆蓋更新。
+          - **iOS / iPadOS 版 (`Readify-__TAG__-ios-unsigned.ipa`)**：適用於 iPhone 與 iPad（iOS / iPadOS 16.0+），內建嵌入式 OpenJ9 Java 執行環境與 Oneechan 擴充主機，請使用 **Sideloadly / SideStore / AltStore** 搭配一般免費 Apple ID 簽名側載安裝（詳見 `ios/README.md`）。
+          - **開源授權原始碼包 (`Readify-__TAG__-source-*.tar.xz` / `Readify-__TAG__-source-index.txt`)**：依 GPL-2.0 with Classpath Exception、Apache-2.0 與 MPL-2.0 隨附 iOS 嵌入式執行環境（OpenJDK 21、Eclipse OpenJ9、Eclipse OMR、Oneechan Runtime 與 Suwayomi-Server）對應版本完整原始碼。
           EOF
           )
 

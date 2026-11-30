@@ -32,6 +32,11 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.inkflow.reader.data.AppRepository
+import com.inkflow.reader.extensions.ExtensionManager
+import com.inkflow.reader.extensions.OnlineChapterRecord
+import com.inkflow.reader.extensions.OnlineKeys
+import com.inkflow.reader.extensions.OnlineLibraryRepository
+import com.inkflow.reader.extensions.OnlineWorkRecord
 import com.inkflow.reader.model.BatchImportResult
 import com.inkflow.reader.model.BookContentType
 import com.inkflow.reader.model.BookFormat
@@ -43,7 +48,12 @@ import com.inkflow.reader.ui.CloudSyncScreen
 import com.inkflow.reader.ui.ReaderScreen
 import com.inkflow.reader.ui.ReaderVolumeController
 import com.inkflow.reader.ui.VisualReaderScreen
+import com.inkflow.reader.ui.extensions.ExtensionsHubScreen
+import com.inkflow.reader.ui.extensions.OnlineReaderScreen
+import com.inkflow.reader.ui.extensions.OnlineWorkScreen
+import com.inkflow.reader.ui.extensions.SourceBrowseScreen
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import eu.kanade.tachiyomi.source.CatalogueSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -56,6 +66,7 @@ class MainActivity : ComponentActivity() {
     private val volumeController = ReaderVolumeController()
     private var isReaderActive = false
     private val fontScanVersion = mutableIntStateOf(0)
+    private val pendingAddRepoUrlState = mutableStateOf<String?>(null)
 
     override fun onResume() {
         super.onResume()
@@ -66,19 +77,34 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         intent.data?.let { uri ->
-            OAuthPkceHelper.handleRedirectUri(uri)
+            handleIncomingUri(uri)
         }
+    }
+
+    private fun handleIncomingUri(uri: Uri) {
+        val scheme = uri.scheme?.lowercase()
+        val host = uri.host?.lowercase()
+        if ((scheme == "tachiyomi" || scheme == "mihon") && host == "add-repo") {
+            val repoUrl = uri.getQueryParameter("url")
+            if (!repoUrl.isNullOrBlank()) {
+                pendingAddRepoUrlState.value = repoUrl
+            }
+            return
+        }
+        OAuthPkceHelper.handleRedirectUri(uri)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        intent?.data?.let { uri -> OAuthPkceHelper.handleRedirectUri(uri) }
+        intent?.data?.let { uri -> handleIncomingUri(uri) }
 
         runCatching { PDFBoxResourceLoader.init(applicationContext) }
 
         val repository = AppRepository(applicationContext)
+        val extensionManager = ExtensionManager.getInstance(applicationContext)
+        val onlineRepository = OnlineLibraryRepository.getInstance(applicationContext)
         val syncManager = CloudSyncManager(repository)
 
         setContent {
@@ -87,18 +113,39 @@ class MainActivity : ComponentActivity() {
             var settings by remember { mutableStateOf(repository.loadSettings()) }
             var activeBook by remember { mutableStateOf<BookItem?>(null) }
             var showCloudSync by remember { mutableStateOf(false) }
+
+            var showExtensionsHub by remember { mutableStateOf(false) }
+            var activeBrowseSource by remember { mutableStateOf<CatalogueSource?>(null) }
+            var activeOnlineWork by remember { mutableStateOf<OnlineWorkRecord?>(null) }
+            var activeOnlineReader by remember { mutableStateOf<Pair<OnlineWorkRecord, OnlineChapterRecord>?>(null) }
+
             var isOpeningBook by remember { mutableStateOf(false) }
             var isImporting by remember { mutableStateOf(false) }
             var importStatus by remember { mutableStateOf<String?>(null) }
 
+            val pendingRepoUrl = pendingAddRepoUrlState.value
+            LaunchedEffect(pendingRepoUrl) {
+                if (!pendingRepoUrl.isNullOrBlank()) {
+                    activeBook = null
+                    activeOnlineReader = null
+                    activeOnlineWork = null
+                    activeBrowseSource = null
+                    showCloudSync = false
+                    showExtensionsHub = true
+                }
+            }
+
             LaunchedEffect(Unit) {
+                extensionManager.reloadInstalledExtensions()
+                onlineRepository.reconcileAllWithBookshelf(repository)
+                books = repository.loadBooks()
                 if (repository.repairMissingMobiCovers()) {
                     books = repository.loadBooks()
                 }
             }
 
-            LaunchedEffect(activeBook, showCloudSync) {
-                isReaderActive = activeBook != null && !showCloudSync
+            LaunchedEffect(activeBook, activeOnlineReader, showCloudSync) {
+                isReaderActive = (activeBook != null || activeOnlineReader != null) && !showCloudSync
                 setImmersiveMode(isReaderActive)
             }
 
@@ -174,41 +221,61 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            val handleExitReader: () -> Unit = {
-                if (activeBook != null) {
-                    books = repository.loadBooks()
-                    activeBook = null
-                    val syncCfg = repository.loadCloudSyncConfig()
-                    if (syncCfg.shouldAutoSync) {
-                        scope.launch {
-                            if (!isImporting) {
-                                importStatus = "正在自動同步閱讀進度至雲端…"
-                            }
-                            val res = syncManager.syncNow(
-                                config = syncCfg,
-                                onConfigUpdated = {},
-                                onProgress = {}
+            fun triggerPostExitAutoSync() {
+                val syncCfg = repository.loadCloudSyncConfig()
+                if (syncCfg.shouldAutoSync) {
+                    scope.launch {
+                        if (!isImporting) {
+                            importStatus = "正在自動同步閱讀進度至雲端…"
+                        }
+                        val res = syncManager.syncNow(
+                            config = syncCfg,
+                            onConfigUpdated = {},
+                            onProgress = {}
+                        )
+                        books = repository.loadBooks()
+                        settings = repository.loadSettings()
+                        if (!isImporting) {
+                            val doneMsg = res.fold(
+                                onSuccess = { "已自動同步閱讀進度（${syncCfg.activeProvider.label}）" },
+                                onFailure = { "自動同步暫時略過：${it.message}" }
                             )
-                            books = repository.loadBooks()
-                            settings = repository.loadSettings()
-                            if (!isImporting) {
-                                val doneMsg = res.fold(
-                                    onSuccess = { "已自動同步閱讀進度（${syncCfg.activeProvider.label}）" },
-                                    onFailure = { "自動同步暫時略過：${it.message}" }
-                                )
-                                importStatus = doneMsg
-                                delay(3_500L)
-                                if (importStatus == doneMsg) {
-                                    importStatus = null
-                                }
+                            importStatus = doneMsg
+                            delay(3_500L)
+                            if (importStatus == doneMsg) {
+                                importStatus = null
                             }
                         }
                     }
                 }
             }
 
+            val handleExitReader: () -> Unit = {
+                if (activeBook != null) {
+                    books = repository.loadBooks()
+                    activeBook = null
+                    triggerPostExitAutoSync()
+                }
+            }
+
+            val handleExitOnlineReader: () -> Unit = {
+                val prevPair = activeOnlineReader
+                if (prevPair != null) {
+                    activeOnlineReader = null
+                    onlineRepository.getWork(prevPair.first.workKey)?.let { refreshed ->
+                        activeOnlineWork = refreshed
+                    }
+                    books = repository.loadBooks()
+                    triggerPostExitAutoSync()
+                }
+            }
+
             MaterialTheme(colorScheme = lightColorScheme()) {
-                val current = activeBook
+                val currentReaderPair = activeOnlineReader
+                val currentWorkDetail = activeOnlineWork
+                val currentBrowseSource = activeBrowseSource
+                val currentLocalBook = activeBook
+
                 when {
                     showCloudSync -> {
                         CloudSyncScreen(
@@ -226,7 +293,94 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    current == null -> {
+                    currentReaderPair != null -> {
+                        OnlineReaderScreen(
+                            work = currentReaderPair.first,
+                            initialChapter = currentReaderPair.second,
+                            appRepository = repository,
+                            extensionManager = extensionManager,
+                            onlineRepository = onlineRepository,
+                            settings = settings,
+                            volumeController = volumeController,
+                            onExitReader = handleExitOnlineReader,
+                        )
+                    }
+
+                    currentWorkDetail != null -> {
+                        OnlineWorkScreen(
+                            initialWork = currentWorkDetail,
+                            appRepository = repository,
+                            extensionManager = extensionManager,
+                            onlineRepository = onlineRepository,
+                            eInkMode = settings.eInkMode,
+                            onStartReadingChapter = { targetWork, targetChapter ->
+                                scope.launch {
+                                    val syncCfg = repository.loadCloudSyncConfig()
+                                    var effectiveWork = targetWork
+                                    if (syncCfg.shouldAutoSync) {
+                                        isOpeningBook = true
+                                        val syncJob = scope.async {
+                                            syncManager.syncNow(
+                                                config = syncCfg,
+                                                syncBookFilesOverride = false,
+                                                onConfigUpdated = {},
+                                                onProgress = {}
+                                            )
+                                        }
+                                        withTimeoutOrNull(8_000L) { syncJob.await() }
+                                        books = repository.loadBooks()
+                                        settings = repository.loadSettings()
+                                        effectiveWork = onlineRepository.getWork(targetWork.workKey) ?: targetWork
+                                        isOpeningBook = false
+                                    }
+                                    activeOnlineWork = effectiveWork
+                                    activeOnlineReader = effectiveWork to targetChapter
+                                }
+                            },
+                            onBookshelfChanged = {
+                                books = repository.loadBooks()
+                            },
+                            onBack = {
+                                books = repository.loadBooks()
+                                activeOnlineWork = null
+                            }
+                        )
+                    }
+
+                    currentBrowseSource != null -> {
+                        SourceBrowseScreen(
+                            source = currentBrowseSource,
+                            extensionManager = extensionManager,
+                            onlineRepository = onlineRepository,
+                            eInkMode = settings.eInkMode,
+                            onOpenWork = { work ->
+                                activeOnlineWork = work
+                            },
+                            onBack = {
+                                activeBrowseSource = null
+                            }
+                        )
+                    }
+
+                    showExtensionsHub -> {
+                        ExtensionsHubScreen(
+                            extensionManager = extensionManager,
+                            eInkMode = settings.eInkMode,
+                            initialRepoUrlToAdd = pendingRepoUrl,
+                            onConsumeInitialRepoUrl = {
+                                pendingAddRepoUrlState.value = null
+                            },
+                            onOpenSource = { src ->
+                                activeBrowseSource = src
+                            },
+                            onBack = {
+                                books = repository.loadBooks()
+                                showExtensionsHub = false
+                            }
+                        )
+                    }
+
+                    currentLocalBook == null -> {
                         BookshelfScreen(
                             books = books,
                             eInkMode = settings.eInkMode,
@@ -238,6 +392,7 @@ class MainActivity : ComponentActivity() {
                             onDismissStatus = { importStatus = null },
                             onImportFilesClick = { importFilesLauncher.launch(arrayOf("*/*")) },
                             onImportFolderClick = { importFolderLauncher.launch(null) },
+                            onOpenExtensions = { showExtensionsHub = true },
                             onOpenBook = { book ->
                                 if (!isOpeningBook) {
                                     scope.launch {
@@ -265,9 +420,28 @@ class MainActivity : ComponentActivity() {
                                                 ?: book
                                             isOpeningBook = false
                                         }
-                                        val resolved = repository.refreshContentTypeIfNeeded(targetBook)
-                                        if (resolved != targetBook) books = repository.loadBooks()
-                                        activeBook = resolved
+                                        if (targetBook.format == BookFormat.ONLINE) {
+                                            val resolvedOnline = onlineRepository.getWorkByBookId(targetBook.id)
+                                                ?: OnlineKeys.parseWorkKey(targetBook.localPath)?.let { (sid, wUrl) ->
+                                                    OnlineWorkRecord(
+                                                        sourceId = sid,
+                                                        sourceName = targetBook.author,
+                                                        workUrl = wUrl,
+                                                        title = targetBook.title,
+                                                        inShelf = true,
+                                                        tags = targetBook.tags,
+                                                        addedTime = targetBook.addedTime,
+                                                        lastReadTime = targetBook.lastReadTime,
+                                                    )
+                                                }
+                                            if (resolvedOnline != null) {
+                                                activeOnlineWork = resolvedOnline
+                                            }
+                                        } else {
+                                            val resolved = repository.refreshContentTypeIfNeeded(targetBook)
+                                            if (resolved != targetBook) books = repository.loadBooks()
+                                            activeBook = resolved
+                                        }
                                     }
                                 }
                             },
@@ -337,53 +511,19 @@ class MainActivity : ComponentActivity() {
                                 showCloudSync = true
                             }
                         )
-
-                        if (isOpeningBook) {
-                            Dialog(
-                                onDismissRequest = {},
-                                properties = DialogProperties(
-                                    dismissOnBackPress = false,
-                                    dismissOnClickOutside = false
-                                )
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (settings.eInkMode) Color.White else MaterialTheme.colorScheme.surface,
-                                    border = if (settings.eInkMode) BorderStroke(1.5.dp, Color.Black) else null,
-                                    tonalElevation = if (settings.eInkMode) 0.dp else 6.dp
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                                    ) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(24.dp),
-                                            strokeWidth = 2.6.dp,
-                                            color = if (settings.eInkMode) Color.Black else MaterialTheme.colorScheme.primary
-                                        )
-                                        Text(
-                                            text = "正在同步雲端最新閱讀進度…",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = if (settings.eInkMode) Color.Black else MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                }
-                            }
-                        }
                     }
 
                     else -> {
-                        val useVisualReader = when (current.contentType) {
+                        val useVisualReader = when (currentLocalBook.contentType) {
                             BookContentType.COMIC -> true
                             BookContentType.PDF -> !settings.pdfReflowMode
                             BookContentType.TEXT -> false
                         }
 
-                        key(current.id) {
+                        key(currentLocalBook.id) {
                             if (useVisualReader) {
                                 VisualReaderScreen(
-                                    book = current,
+                                    book = currentLocalBook,
                                     repository = repository,
                                     settings = settings,
                                     volumeController = volumeController,
@@ -391,7 +531,7 @@ class MainActivity : ComponentActivity() {
                                         settings = updated
                                         repository.saveSettings(updated)
                                     },
-                                    onSwitchToPdfReflow = if (current.format == BookFormat.PDF) {
+                                    onSwitchToPdfReflow = if (currentLocalBook.format == BookFormat.PDF) {
                                         {
                                             val updated = settings.copy(pdfReflowMode = true)
                                             settings = updated
@@ -402,7 +542,7 @@ class MainActivity : ComponentActivity() {
                                 )
                             } else {
                                 ReaderScreen(
-                                    book = current,
+                                    book = currentLocalBook,
                                     repository = repository,
                                     settings = settings,
                                     fontScanVersion = fontScanVersion.intValue,
@@ -413,7 +553,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onRequestAllFilesAccess = { openAllFilesAccessSettings() },
                                     onPickFontsFolder = { pickFontsFolderLauncher.launch(null) },
-                                    onSwitchBackToPdfOriginal = if (current.format == BookFormat.PDF) {
+                                    onSwitchBackToPdfOriginal = if (currentLocalBook.format == BookFormat.PDF) {
                                         {
                                             val updated = settings.copy(pdfReflowMode = false)
                                             settings = updated
@@ -421,6 +561,40 @@ class MainActivity : ComponentActivity() {
                                         }
                                     } else null,
                                     onExitReader = handleExitReader
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (isOpeningBook) {
+                    Dialog(
+                        onDismissRequest = {},
+                        properties = DialogProperties(
+                            dismissOnBackPress = false,
+                            dismissOnClickOutside = false
+                        )
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (settings.eInkMode) Color.White else MaterialTheme.colorScheme.surface,
+                            border = if (settings.eInkMode) BorderStroke(1.5.dp, Color.Black) else null,
+                            tonalElevation = if (settings.eInkMode) 0.dp else 6.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(24.dp),
+                                    strokeWidth = 2.6.dp,
+                                    color = if (settings.eInkMode) Color.Black else MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "正在同步雲端最新閱讀進度…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (settings.eInkMode) Color.Black else MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }

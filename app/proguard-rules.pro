@@ -7,3 +7,14 @@
 -dontwarn com.tom_roush.pdfbox.**
 -keep class net.sf.sevenzipjbinding.** { *; }
 -dontwarn net.sf.sevenzipjbinding.**
+
+# Preserve Tachiyomi / Mihon Extension API classes for dynamic APK classloading
+-keep class eu.kanade.tachiyomi.** { *; }
+-keep class uy.kohesive.injekt.** { *; }
+-keep class okhttp3.** { *; }
+-keep class okio.** { *; }
+-keep class rx.** { *; }
+-keep class org.jsoup.** { *; }
+-keep class androidx.preference.** { *; }
+-keep class app.cash.quickjs.** { *; }
+-dontwarn rx.**

@@ -74,6 +74,14 @@ enum BookParser {
             )
         case .MOBI, .AZW3:
             return MobiAzw3Parser.parseMetadataAndCover(fileURL: fileURL, fallbackTitle: fallbackTitle)
+        case .ONLINE:
+            return ParsedBook(
+                title: fallbackTitle,
+                author: "線上來源",
+                chapters: [],
+                coverBytes: nil,
+                contentType: .COMIC
+            )
         }
     }
 
@@ -87,7 +95,7 @@ enum BookParser {
             return PdfTextReflowParser.extractReflowChapters(fileURL: fileURL, fallbackTitle: fallbackTitle)
         case .MOBI, .AZW3:
             return MobiAzw3Parser.parseFullBook(fileURL: fileURL, fallbackTitle: fallbackTitle)
-        case .CBZ, .CBR, .ZIP:
+        case .CBZ, .CBR, .ZIP, .ONLINE:
             return ParsedBook(
                 title: fallbackTitle,
                 author: "漫畫壓縮檔",

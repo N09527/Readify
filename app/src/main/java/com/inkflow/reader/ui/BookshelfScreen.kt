@@ -60,6 +60,7 @@ fun BookshelfScreen(
     onDismissStatus: () -> Unit,
     onImportFilesClick: () -> Unit,
     onImportFolderClick: () -> Unit,
+    onOpenExtensions: () -> Unit,
     onOpenBook: (BookItem) -> Unit,
     onDeleteBook: (BookItem) -> Unit,
     onBatchDeleteBooks: (Set<String>) -> Unit,
@@ -357,6 +358,9 @@ fun BookshelfScreen(
                             ) {
                                 Icon(Icons.Default.CheckBox, contentDescription = "多選管理")
                             }
+                        }
+                        IconButton(onClick = onOpenExtensions, modifier = Modifier.size(38.dp)) {
+                            Icon(Icons.Default.Extension, contentDescription = "擴充來源")
                         }
                         IconButton(onClick = onOpenCloudSync, modifier = Modifier.size(38.dp)) {
                             Icon(Icons.Default.CloudSync, contentDescription = "雲端同步")
@@ -905,6 +909,36 @@ fun BookshelfScreen(
                             Text("選擇整個資料夾匯入", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
                             Text(
                                 "自動遞迴掃描資料夾與子資料夾內所有支援格式，並略過重複檔案",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                OutlinedCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            showImportSheet = false
+                            onOpenExtensions()
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.Extension,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("從擴充來源新增線上作品", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                            Text(
+                                "管理相容於 Tachiyomi / Mihon 的擴充儲存庫、瀏覽來源並加入書架",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
