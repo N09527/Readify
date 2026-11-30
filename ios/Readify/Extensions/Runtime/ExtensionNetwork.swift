@@ -37,6 +37,10 @@ final class ExtensionNetwork: NSObject, URLSessionTaskDelegate, @unchecked Senda
             answer(id, .failure(request.id, (error as? HostError) ?? ExtensionFetch.error(error, url: request.url)), nil)
             return
         }
+        ExtensionRuntime.shared.recordHostUserAgent(
+            host: urlRequest.url?.host,
+            userAgent: urlRequest.value(forHTTPHeaderField: "User-Agent")
+        )
         send(id, request, urlRequest)
     }
 

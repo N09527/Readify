@@ -100,6 +100,7 @@ struct SourceWebBrowserSheet: View {
     let onFinished: () -> Void
 
     @State private var webViewHolder = WebViewHolder()
+    @State private var hasCompletedDismissFlow = false
     @Environment(\.dismiss) private var dismiss
 
     final class WebViewHolder {
@@ -121,8 +122,13 @@ struct SourceWebBrowserSheet: View {
                     }
                     ToolbarItem(placement: .navigationBarTrailing) {
                         Button("完成") {
-                            Task {
-                                await syncCookiesToExtensionHost()
+                            hasCompletedDismissFlow = true
+                            let initialURL = target.url
+                            let wv = webViewHolder.webView
+                            Task { @MainActor in
+                                if let wv {
+                                    await Self.syncCookies(from: wv, initialURL: initialURL)
+                                }
                                 dismiss()
                                 onFinished()
                             }
@@ -131,17 +137,42 @@ struct SourceWebBrowserSheet: View {
                     }
                 }
         }
+        .onDisappear {
+            guard !hasCompletedDismissFlow else { return }
+            hasCompletedDismissFlow = true
+            let initialURL = target.url
+            let wv = webViewHolder.webView
+            let finishCallback = onFinished
+            Task { @MainActor in
+                if let wv {
+                    await Self.syncCookies(from: wv, initialURL: initialURL)
+                }
+                finishCallback()
+            }
+        }
     }
 
     @MainActor
-    private func syncCookiesToExtensionHost() async {
-        guard let wv = webViewHolder.webView else { return }
+    static func syncCookies(from wv: WKWebView, initialURL: URL) async {
+        let currentURL = wv.url
         let store = wv.configuration.websiteDataStore.httpCookieStore
         let allCookies = await store.allCookies().map(HostCookie.init)
-        guard let host = target.url.host else { return }
-        let matching = allCookies.filter { $0.applies(to: host) }
-        if !matching.isEmpty && ExtensionRuntime.shared.isRunning {
-            try? await ExtensionRuntime.shared.client.setCookies(matching, for: target.url.absoluteString)
+        guard !allCookies.isEmpty else { return }
+
+        try? await ExtensionRuntime.shared.start()
+        guard ExtensionRuntime.shared.isRunning else { return }
+
+        var candidateURLs: [URL] = [initialURL]
+        if let currentURL, currentURL.host?.lowercased() != initialURL.host?.lowercased() {
+            candidateURLs.append(currentURL)
+        }
+
+        for url in candidateURLs {
+            guard let host = url.host else { continue }
+            let matching = allCookies.filter { $0.applies(to: host) }
+            if !matching.isEmpty {
+                try? await ExtensionRuntime.shared.client.setCookies(matching, for: url.absoluteString)
+            }
         }
     }
 }
@@ -150,18 +181,39 @@ private struct InteractiveSourceWebView: UIViewRepresentable {
     let url: URL
     let holder: SourceWebBrowserSheet.WebViewHolder
 
+    func makeCoordinator() -> Coordinator {
+        Coordinator(initialURL: url)
+    }
+
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         let wv = WKWebView(frame: .zero, configuration: config)
-        wv.customUserAgent = ExtensionRuntime.shared.effectiveUserAgent
+        wv.customUserAgent = ExtensionRuntime.shared.userAgent(for: url)
         wv.allowsBackForwardNavigationGestures = true
+        wv.navigationDelegate = context.coordinator
         holder.webView = wv
         wv.load(URLRequest(url: url))
         return wv
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
+
+    @MainActor
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        let initialURL: URL
+
+        init(initialURL: URL) {
+            self.initialURL = initialURL
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            let targetURL = initialURL
+            Task { @MainActor in
+                await SourceWebBrowserSheet.syncCookies(from: webView, initialURL: targetURL)
+            }
+        }
+    }
 }
 
 // MARK: - Source Preferences Sheet

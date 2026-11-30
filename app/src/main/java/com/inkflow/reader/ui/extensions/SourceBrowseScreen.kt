@@ -54,11 +54,19 @@ fun SourceBrowseScreen(
 ) {
     val scope = rememberCoroutineScope()
     val onlineWorksMap by onlineRepository.worksFlow.collectAsState()
+    val installedExtensions by extensionManager.installedFlow.collectAsState()
+    val liveSource = remember(installedExtensions, source.id) {
+        installedExtensions.asSequence()
+            .flatMap { it.sources.asSequence() }
+            .filterIsInstance<CatalogueSource>()
+            .firstOrNull { it.id == source.id }
+            ?: source
+    }
 
     var mode by remember(source.id) { mutableStateOf(SourceBrowseMode.POPULAR) }
     var searchQuery by remember(source.id) { mutableStateOf("") }
-    var filters by remember(source.id) {
-        mutableStateOf(runCatching { source.getFilterList() }.getOrDefault(FilterList()))
+    var filters by remember(liveSource) {
+        mutableStateOf(runCatching { liveSource.getFilterList() }.getOrDefault(FilterList()))
     }
 
     var results by remember(source.id) { mutableStateOf<List<SManga>>(emptyList()) }
@@ -67,6 +75,7 @@ fun SourceBrowseScreen(
     var isLoading by remember(source.id) { mutableStateOf(false) }
     var errorMessage by remember(source.id) { mutableStateOf<String?>(null) }
     var cloudflareChallengeUrl by remember(source.id) { mutableStateOf<String?>(null) }
+    var cloudflareChallengeUa by remember(source.id) { mutableStateOf<String?>(null) }
 
     var showFilterSheet by remember { mutableStateOf(false) }
     var showPreferences by remember { mutableStateOf(false) }
@@ -81,13 +90,14 @@ fun SourceBrowseScreen(
             if (reset) {
                 errorMessage = null
                 cloudflareChallengeUrl = null
+                cloudflareChallengeUa = null
             }
             val targetPage = if (reset) 1 else currentPage + 1
             val outcome = runCatching {
                 when (mode) {
-                    SourceBrowseMode.POPULAR -> source.getPopularManga(targetPage)
-                    SourceBrowseMode.LATEST -> source.getLatestUpdates(targetPage)
-                    SourceBrowseMode.SEARCH -> source.getSearchManga(targetPage, searchQuery.trim(), filters)
+                    SourceBrowseMode.POPULAR -> liveSource.getPopularManga(targetPage)
+                    SourceBrowseMode.LATEST -> liveSource.getLatestUpdates(targetPage)
+                    SourceBrowseMode.SEARCH -> liveSource.getSearchManga(targetPage, searchQuery.trim(), filters)
                 }
             }
             outcome.fold(
@@ -98,14 +108,16 @@ fun SourceBrowseScreen(
                     hasNextPage = page.hasNextPage
                     errorMessage = null
                     cloudflareChallengeUrl = null
+                    cloudflareChallengeUa = null
                 },
                 onFailure = { err ->
                     val cf = (err as? CloudflareProtectedException)
                         ?: (err.cause as? CloudflareProtectedException)
                     if (cf != null) {
                         cloudflareChallengeUrl = cf.url
+                        cloudflareChallengeUa = cf.userAgent
                     } else if (err.message?.contains("403") == true || err.message?.contains("503") == true) {
-                        cloudflareChallengeUrl = (source as? HttpSource)?.getHomeUrl()?.takeIf { it.startsWith("http") }
+                        cloudflareChallengeUrl = (liveSource as? HttpSource)?.getHomeUrl()?.takeIf { it.startsWith("http") }
                     }
                     errorMessage = err.message ?: "載入失敗"
                 }
@@ -122,7 +134,7 @@ fun SourceBrowseScreen(
 
     val bgColor = if (eInkMode) Color.White else MaterialTheme.colorScheme.background
     val fgColor = if (eInkMode) Color.Black else MaterialTheme.colorScheme.onBackground
-    val homeUrl = remember(source) { (source as? HttpSource)?.getHomeUrl()?.takeIf { it.startsWith("http") } }
+    val homeUrl = remember(liveSource) { (liveSource as? HttpSource)?.getHomeUrl()?.takeIf { it.startsWith("http") } }
 
     Scaffold(
         containerColor = bgColor,
@@ -349,7 +361,7 @@ fun SourceBrowseScreen(
         SourceFilterBottomSheet(
             filters = filters,
             onReset = {
-                filters = runCatching { source.getFilterList() }.getOrDefault(FilterList())
+                filters = runCatching { liveSource.getFilterList() }.getOrDefault(FilterList())
             },
             onApply = {
                 showFilterSheet = false
@@ -360,19 +372,24 @@ fun SourceBrowseScreen(
         )
     }
 
-    if (showPreferences && source is ConfigurableSource) {
+    if (showPreferences && liveSource is ConfigurableSource) {
         SourcePreferencesDialog(
             extensionManager = extensionManager,
-            source = source,
+            source = liveSource,
             onDismiss = { showPreferences = false },
             onChanged = { loadPage(reset = true) },
         )
     }
 
     activeWebViewUrl?.let { url ->
+        val fallbackUa = remember(liveSource, cloudflareChallengeUa) {
+            cloudflareChallengeUa
+                ?: (liveSource as? HttpSource)?.let { runCatching { it.headers["User-Agent"] }.getOrNull() }
+        }
         SourceWebViewDialog(
             initialUrl = url,
-            title = source.name,
+            title = liveSource.name,
+            userAgentOverride = fallbackUa,
             onDismissAndReload = {
                 activeWebViewUrl = null
                 loadPage(reset = true)

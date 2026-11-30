@@ -166,10 +166,12 @@ fun DrawableIconView(
 fun SourceWebViewDialog(
     initialUrl: String,
     title: String,
+    userAgentOverride: String? = null,
     onDismissAndReload: () -> Unit,
 ) {
     val network: NetworkHelper = remember { Injekt.get() }
     var currentTitle by remember { mutableStateOf(title) }
+    var currentUrl by remember { mutableStateOf(initialUrl) }
     var progress by remember { mutableIntStateOf(0) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
@@ -188,7 +190,7 @@ fun SourceWebViewDialog(
                         Column {
                             Text(currentTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                initialUrl,
+                                currentUrl,
                                 style = MaterialTheme.typography.labelSmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -250,11 +252,12 @@ fun SourceWebViewDialog(
                                 builtInZoomControls = true
                                 displayZoomControls = false
                                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                                userAgentString = network.defaultUserAgent
+                                userAgentString = network.resolveUserAgentForUrl(initialUrl, userAgentOverride)
                             }
                             webViewClient = object : WebViewClient() {
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     super.onPageFinished(view, url)
+                                    if (!url.isNullOrBlank()) currentUrl = url
                                     runCatching { CookieManager.getInstance().flush() }
                                 }
                             }

@@ -2,10 +2,12 @@ package eu.kanade.tachiyomi.network
 
 import android.content.Context
 import android.webkit.WebSettings
-import eu.kanade.tachiyomi.network.interceptor.CloudflareDetectInterceptor
+import eu.kanade.tachiyomi.network.interceptor.CloudflareInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UncaughtExceptionInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UserAgentInterceptor
 import java.io.File
+import java.net.URI
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import okhttp3.Cache
 import okhttp3.OkHttpClient
@@ -17,6 +19,23 @@ class NetworkHelper(val context: Context) {
         const val KEY_USER_AGENT = "default_user_agent"
         const val FALLBACK_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 15; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
+
+        private val observedHostUserAgents = ConcurrentHashMap<String, String>()
+
+        fun recordObservedHostUserAgent(host: String?, userAgent: String?) {
+            val h = host?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return
+            val ua = userAgent?.trim()?.takeIf { it.isNotEmpty() } ?: return
+            observedHostUserAgents[h] = ua
+        }
+
+        fun observedUserAgentForHost(host: String?): String? {
+            val h = host?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+            observedHostUserAgents[h]?.let { return it }
+            val stripped = h.removePrefix("www.").removePrefix("m.")
+            return observedHostUserAgents.entries.firstOrNull { (k, _) ->
+                k == stripped || k.endsWith(".$stripped") || stripped.endsWith(".$k")
+            }?.value
+        }
     }
 
     private val prefs by lazy {
@@ -32,6 +51,10 @@ class NetworkHelper(val context: Context) {
 
     val cookieJar = AndroidCookieJar()
 
+    @Suppress("UNUSED")
+    val cookieManager: AndroidCookieJar
+        get() = cookieJar
+
     val client: OkHttpClient = OkHttpClient.Builder()
         .cookieJar(cookieJar)
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -45,10 +68,10 @@ class NetworkHelper(val context: Context) {
         )
         .addInterceptor(UncaughtExceptionInterceptor())
         .addInterceptor(UserAgentInterceptor(::defaultUserAgent))
-        .addInterceptor(CloudflareDetectInterceptor())
+        .addInterceptor(CloudflareInterceptor(context, cookieJar, ::defaultUserAgent))
         .build()
 
-    @Deprecated("The regular client handles Cloudflare detection")
+    @Deprecated("The regular client handles Cloudflare by default")
     @Suppress("UNUSED")
     val cloudflareClient: OkHttpClient = client
 
@@ -64,7 +87,15 @@ class NetworkHelper(val context: Context) {
         prefs.edit().apply {
             if (cleaned.isEmpty()) remove(KEY_USER_AGENT) else putString(KEY_USER_AGENT, cleaned)
         }.apply()
+        observedHostUserAgents.clear()
     }
 
     fun defaultUserAgentProvider(): String = defaultUserAgent
+
+    fun resolveUserAgentForUrl(url: String?, fallbackSourceUa: String? = null): String {
+        val host = url?.let { runCatching { URI(it).host }.getOrNull() }
+        return observedUserAgentForHost(host)
+            ?: fallbackSourceUa?.takeIf { it.isNotBlank() }
+            ?: defaultUserAgent
+    }
 }

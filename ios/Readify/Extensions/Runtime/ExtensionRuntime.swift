@@ -1,4 +1,5 @@
 import Foundation
+import WebKit
 
 extension Notification.Name {
     static let extensionHostEvent = Notification.Name("ReadifyExtensionHostEvent")
@@ -56,11 +57,63 @@ final class ExtensionRuntime: ExtensionTransport, @unchecked Sendable {
     static let fallbackUserAgent =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 
+    private let lock = NSLock()
+    private var started = false
+    private var nextRequest: Int64 = 1
+    private var waiting: [Int64: CheckedContinuation<Data, Error>] = [:]
+    private var starting: Task<Void, Error>?
+    private var detectedSystemWebViewUA: String?
+    private var observedHostUserAgents: [String: String] = [:]
+
     var effectiveUserAgent: String {
         let saved = UserDefaults.standard.string(forKey: Self.customUserAgentDefaultsKey)?
             .replacingOccurrences(of: "\n", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return saved.isEmpty ? Self.fallbackUserAgent : saved
+        if !saved.isEmpty { return saved }
+        if let detected = lock.withLock({ detectedSystemWebViewUA }), !detected.isEmpty {
+            return detected
+        }
+        return Self.fallbackUserAgent
+    }
+
+    func recordHostUserAgent(host: String?, userAgent: String?) {
+        guard let rawHost = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !rawHost.isEmpty,
+              let rawUA = userAgent?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawUA.isEmpty else {
+            return
+        }
+        lock.withLock {
+            observedHostUserAgents[rawHost] = rawUA
+        }
+    }
+
+    func userAgent(for url: URL?) -> String {
+        if let rawHost = url?.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !rawHost.isEmpty {
+            let stripped = rawHost
+                .replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
+                .replacingOccurrences(of: "^m\\.", with: "", options: .regularExpression)
+            if let matched = lock.withLock({ () -> String? in
+                if let exact = observedHostUserAgents[rawHost] { return exact }
+                return observedHostUserAgents.first(where: { key, _ in
+                    key == stripped || key.hasSuffix(".\(stripped)") || stripped.hasSuffix(".\(key)")
+                })?.value
+            }) {
+                return matched
+            }
+        }
+        return effectiveUserAgent
+    }
+
+    @MainActor
+    private static func detectWebKitDefaultUserAgent() async -> String? {
+        let wv = WKWebView(frame: .zero)
+        let result = try? await wv.evaluateJavaScript("navigator.userAgent")
+        if let ua = (result as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !ua.isEmpty {
+            return ua
+        }
+        return nil
     }
 
     func updateCustomUserAgent(_ ua: String) async {
@@ -70,16 +123,13 @@ final class ExtensionRuntime: ExtensionTransport, @unchecked Sendable {
         } else {
             UserDefaults.standard.set(cleaned, forKey: Self.customUserAgentDefaultsKey)
         }
+        lock.withLock {
+            observedHostUserAgents.removeAll()
+        }
         if isRunning {
             try? await client.initialize(HostInitParams(userAgent: effectiveUserAgent, nativeNet: true, webView: false))
         }
     }
-
-    private let lock = NSLock()
-    private var started = false
-    private var nextRequest: Int64 = 1
-    private var waiting: [Int64: CheckedContinuation<Data, Error>] = [:]
-    private var starting: Task<Void, Error>?
 
     private let network = ExtensionNetwork { id, meta, body in
         meta.withUnsafeBytes { metaBytes in
@@ -152,6 +202,11 @@ final class ExtensionRuntime: ExtensionTransport, @unchecked Sendable {
 
     private func boot() async throws {
         guard isIncluded else { throw RuntimeError.notIncluded }
+        if lock.withLock({ detectedSystemWebViewUA == nil }) {
+            if let detected = await Self.detectWebKitDefaultUserAgent() {
+                lock.withLock { detectedSystemWebViewUA = detected }
+            }
+        }
         if !isRunning {
             try await startVM()
         }
