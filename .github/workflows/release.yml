@@ -151,7 +151,7 @@ jobs:
     name: Build Universal iOS/iPadOS Unsigned IPA
     needs: reuse-ios
     if: needs.reuse-ios.outputs.reused != 'true'
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 35
     env:
       IOS_MIN: "16.0"
@@ -181,6 +181,8 @@ jobs:
         with:
           path: ios/Vendor/oneechan-runtime/build/embedded
           key: ${{ steps.jvm_key.outputs.key }}
+          restore-keys: |
+            readify-ios-jvm-1-ios${{ env.IOS_MIN }}-
 
       - name: Verify embedded JVM cache restored
         run: |
@@ -198,9 +200,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ios/build/SourcePackages
-          key: ${{ runner.os }}-spm-${{ hashFiles('ios/project.yml') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-spm-${{ hashFiles('ios/project.yml') }}
           restore-keys: |
-            ${{ runner.os }}-spm-
+            ${{ runner.os }}-${{ runner.arch }}-spm-
 
       - name: Resolve Swift packages
         working-directory: ios
