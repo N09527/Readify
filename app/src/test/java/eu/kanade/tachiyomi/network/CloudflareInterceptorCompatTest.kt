@@ -4,7 +4,6 @@ import eu.kanade.tachiyomi.network.interceptor.CloudflareInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UncaughtExceptionInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UserAgentInterceptor
 import okhttp3.CompressionInterceptor
-import okhttp3.Deflate
 import okhttp3.Gzip
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -32,14 +31,14 @@ class CloudflareInterceptorCompatTest {
         assertTrue(client.interceptors[cfIndex] is CloudflareInterceptor)
 
         // 2. Exact check performed by extensions-lib 1.6 KeiSource (CompressionInterceptor absent on base client,
-        //    then added with Zstd + Brotli + Gzip + Deflate on derived client):
+        //    then added with Zstd + Brotli + Gzip on derived client):
         assertTrue(client.interceptors.none { it is CompressionInterceptor })
 
         val derived = client.newBuilder().apply {
             val idx = interceptors().indexOfFirst { "CloudflareInterceptor" in it.javaClass.simpleName }
             check(idx >= 0) { "CloudflareInterceptor must be present in default client" }
             interceptors().add(idx, Interceptor { chain -> chain.proceed(chain.request()) })
-            addInterceptor(CompressionInterceptor(Zstd, Brotli, Gzip, Deflate))
+            addInterceptor(CompressionInterceptor(Zstd, Brotli, Gzip))
             addNetworkInterceptor(HttpLoggingInterceptor().apply { level = HttpLoggingInterceptor.Level.NONE })
         }.build()
 
