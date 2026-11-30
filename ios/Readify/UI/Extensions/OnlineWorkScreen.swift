@@ -453,7 +453,7 @@ struct OnlineReaderScreen: View {
             canvasBg.ignoresSafeArea()
 
             VolumePageTurnBridge(
-                enabled: settings.volumeKeyPaging,
+                enabled: settings.volumeKeyPageTurn,
                 onVolumeNext: {
                     if !pages.isEmpty && currentPageIndex + 1 < pages.count {
                         currentPageIndex += 1

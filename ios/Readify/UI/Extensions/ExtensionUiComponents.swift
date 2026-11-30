@@ -184,9 +184,9 @@ final class SourcePreferencesViewModel: ObservableObject {
         do {
             try await ExtensionRuntime.shared.start()
             preferences = try await ExtensionRuntime.shared.client.preferences(source.id)
-            error = nil
-        } catch {
-            error = ExtensionsModel.describe(error)
+            self.error = nil
+        } catch let err {
+            self.error = ExtensionsModel.describe(err)
         }
     }
 
@@ -197,9 +197,9 @@ final class SourcePreferencesViewModel: ObservableObject {
             let result = try await ExtensionRuntime.shared.client.setPreference(source.id, index: index, key: key, value: value)
             preferences = result.preferences
             if result.accepted { didChange = true }
-            error = nil
-        } catch {
-            error = ExtensionsModel.describe(error)
+            self.error = nil
+        } catch let err {
+            self.error = ExtensionsModel.describe(err)
         }
     }
 }

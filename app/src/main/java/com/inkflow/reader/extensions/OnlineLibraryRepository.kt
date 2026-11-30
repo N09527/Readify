@@ -48,12 +48,14 @@ class OnlineLibraryRepository private constructor(private val appContext: Contex
         loadFromDisk()
     }
 
-    private fun loadFromDisk() = synchronized(lock) {
-        if (!stateFile.exists()) return
-        runCatching {
-            val decoded = json.decodeFromString<OnlineLibraryDiskState>(stateFile.readText())
-            _worksFlow.value = decoded.works.associateBy { it.workKey }
-            deletedWorkKeys = decoded.deletedWorkKeys
+    private fun loadFromDisk() {
+        synchronized(lock) {
+            if (!stateFile.exists()) return@synchronized
+            runCatching {
+                val decoded = json.decodeFromString<OnlineLibraryDiskState>(stateFile.readText())
+                _worksFlow.value = decoded.works.associateBy { it.workKey }
+                deletedWorkKeys = decoded.deletedWorkKeys
+            }
         }
     }
 

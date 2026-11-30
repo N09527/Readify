@@ -543,8 +543,8 @@ final class OnlineLibraryStore: @unchecked Sendable {
             localPath: "Books/\(fileName)",
             coverPath: coverRelPath,
             tags: repository.sanitizeTags(work.tags + [work.sourceName]),
-            addedTime: BookItem.nowMs(),
             lastReadTime: BookItem.nowMs(),
+            addedTime: BookItem.nowMs(),
             sourceFileName: "\(safeTitle).cbz",
             fileSizeBytes: fileSize,
             contentHash: repository.computeFastFingerprint(fileURL: cbzURL)

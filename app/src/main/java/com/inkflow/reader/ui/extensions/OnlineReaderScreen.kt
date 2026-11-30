@@ -163,8 +163,8 @@ fun OnlineReaderScreen(
         }
     }
 
-    DisposableEffect(settings.volumeKeyPaging, pages.size, isVerticalScrollMode) {
-        if (settings.volumeKeyPaging) {
+    DisposableEffect(settings.volumeKeyPageTurn, pages.size, isVerticalScrollMode) {
+        if (settings.volumeKeyPageTurn) {
             volumeController.onVolumePrev = {
                 if (pages.isNotEmpty() && currentPageIndex > 0) {
                     val target = currentPageIndex - 1
