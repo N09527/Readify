@@ -124,20 +124,25 @@ final class CloudSyncManager {
 
         await onProgress("正在掃描本機書架與計算書籍指紋…")
         let fm = FileManager.default
-        let localBooks: [BookItem] = repository.loadBooks().map { book in
-            let fileURL = repository.resolveBookFileURL(book)
-            if book.contentHash.isEmpty && fm.fileExists(atPath: fileURL.path) {
-                var copy = book
-                copy.contentHash = repository.computeFastFingerprint(fileURL: fileURL)
-                if copy.fileSizeBytes <= 0,
-                   let attrs = try? fm.attributesOfItem(atPath: fileURL.path),
-                   let sz = (attrs[.size] as? NSNumber)?.int64Value {
-                    copy.fileSizeBytes = sz
+        let localBooks: [BookItem] = repository.loadBooks()
+            .filter { $0.format != .ONLINE }
+            .map { book in
+                let fileURL = repository.resolveBookFileURL(book)
+                if book.contentHash.isEmpty && fm.fileExists(atPath: fileURL.path) {
+                    var copy = book
+                    copy.contentHash = repository.computeFastFingerprint(fileURL: fileURL)
+                    if copy.fileSizeBytes <= 0,
+                       let attrs = try? fm.attributesOfItem(atPath: fileURL.path),
+                       let sz = (attrs[.size] as? NSNumber)?.int64Value {
+                        copy.fileSizeBytes = sz
+                    }
+                    return copy
                 }
-                return copy
+                return book
             }
-            return book
-        }
+
+        let localOnlineWorks = OnlineLibraryStore.shared.getAllWorks()
+        let localDeletedOnlineKeys = OnlineLibraryStore.shared.getDeletedWorkKeys()
 
         let localBookmarks = repository.loadAllBookmarks()
         let localDeletedBookmarks = repository.loadDeletedBookmarkIds()
@@ -150,9 +155,11 @@ final class CloudSyncManager {
             (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any]
         }
 
-        let remoteBooks = parseRemoteBooks(remoteJson)
+        let remoteBooks = parseRemoteBooks(remoteJson).filter { $0.format != .ONLINE }
         let remoteBookmarks = parseRemoteBookmarks(remoteJson)
         let remoteDeletedBookmarks = parseRemoteStringSet(remoteJson, key: "deletedBookmarkIds")
+        let remoteOnlineWorks = parseRemoteOnlineWorks(remoteJson)
+        let remoteDeletedOnlineKeys = parseRemoteStringSet(remoteJson, key: "deletedOnlineWorkKeys")
         let remoteSettingsUpdatedAt = (remoteJson?["settingsUpdatedAtMs"] as? NSNumber)?.int64Value ?? 0
         let remoteSettingsObj = remoteJson?["settings"] as? [String: Any]
 
@@ -329,18 +336,42 @@ final class CloudSyncManager {
             settingsSynced = true
         }
 
-        // Step E: Persist merged state locally
+        // Step E: Merge Online Extension Works & Per-Chapter Progress
+        let (mergedOnlineWorks, mergedDeletedOnlineKeys) = mergeOnlineWorks(
+            localWorks: localOnlineWorks,
+            remoteWorks: remoteOnlineWorks,
+            localDeleted: localDeletedOnlineKeys,
+            remoteDeleted: remoteDeletedOnlineKeys
+        )
+        for ow in mergedOnlineWorks where ow.inShelf {
+            guard let thumb = ow.thumbnailUrl, !thumb.isEmpty else { continue }
+            let coverURL = repository.coversDir.appendingPathComponent("\(ow.bookId).img")
+            let coverSize = ((try? fm.attributesOfItem(atPath: coverURL.path))?[.size] as? NSNumber)?.int64Value ?? 0
+            guard !fm.fileExists(atPath: coverURL.path) || coverSize <= 0 else { continue }
+            if let coverData = await fetchOnlineWorkCover(sourceId: ow.sourceId, url: thumb), !coverData.isEmpty {
+                try? coverData.write(to: coverURL, options: .atomic)
+            }
+        }
+
+        // Step F: Persist merged state locally
         repository.saveBooks(mergedBooks)
+        OnlineLibraryStore.shared.replaceSyncedState(
+            mergedWorks: mergedOnlineWorks,
+            mergedDeletedSyncKeys: mergedDeletedOnlineKeys,
+            repository: repository
+        )
         repository.saveAllBookmarks(mergedBookmarks)
         repository.saveDeletedBookmarkIds(mergedDeletedBookmarks)
 
-        // Step F: Upload merged sync_state.json to cloud
+        // Step G: Upload merged sync_state.json to cloud
         await onProgress("正在上傳合併後的雲端同步紀錄…")
         let allRemoteRecords = mergedBooks.map { toRemoteBookRecord($0) } + preservedRemoteOnlyRecords
         let stateObj = buildSyncStateJson(
             books: allRemoteRecords,
             bookmarks: mergedBookmarks,
             deletedBookmarkIds: mergedDeletedBookmarks,
+            onlineWorks: mergedOnlineWorks,
+            deletedOnlineWorkKeys: mergedDeletedOnlineKeys,
             settings: config.syncReaderSettings ? effectiveSettings : nil,
             settingsUpdatedAtMs: effectiveSettingsUpdatedAt
         )
@@ -355,7 +386,7 @@ final class CloudSyncManager {
             provider: config.activeProvider,
             uploadedBooks: uploadedBooks,
             downloadedBooks: downloadedBooks,
-            mergedBooksCount: mergedBooks.count,
+            mergedBooksCount: mergedBooks.count + mergedOnlineWorks.filter(\.inShelf).count,
             mergedBookmarksCount: mergedBookmarks.count,
             settingsSynced: settingsSynced || config.syncReaderSettings,
             errors: errors
@@ -368,6 +399,28 @@ final class CloudSyncManager {
         onConfigUpdated(refreshedCfg)
 
         return report
+    }
+
+    private func fetchOnlineWorkCover(sourceId: String, url: String) async -> Data? {
+        if ExtensionRuntime.shared.isRunning,
+           let data = await SourceCoverView.fetchRawCoverData(sourceId: sourceId, url: url),
+           !data.isEmpty {
+            return data
+        }
+        guard let parsed = URL(string: url),
+              let scheme = parsed.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            return nil
+        }
+        var req = URLRequest(url: parsed, timeoutInterval: 8)
+        req.setValue(ExtensionRuntime.shared.effectiveUserAgent, forHTTPHeaderField: "User-Agent")
+        if let (data, resp) = try? await URLSession.shared.data(for: req),
+           let http = resp as? HTTPURLResponse,
+           (200..<300).contains(http.statusCode),
+           !data.isEmpty {
+            return data
+        }
+        return nil
     }
 
     // MARK: - Serialization & Matching
@@ -517,10 +570,187 @@ final class CloudSyncManager {
         return Set(arr.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
     }
 
+    private func mergeOnlineWorks(
+        localWorks: [OnlineWorkRecord],
+        remoteWorks: [OnlineWorkRecord],
+        localDeleted: Set<String>,
+        remoteDeleted: Set<String>
+    ) -> ([OnlineWorkRecord], Set<String>) {
+        let localByKey = Dictionary(localWorks.map { ($0.syncKey, $0) }, uniquingKeysWith: { _, last in last })
+        let remoteByKey = Dictionary(remoteWorks.map { ($0.syncKey, $0) }, uniquingKeysWith: { _, last in last })
+        let allKeys = Set(localByKey.keys).union(remoteByKey.keys).sorted()
+        var mergedDeleted = localDeleted.union(remoteDeleted)
+        var mergedList: [OnlineWorkRecord] = []
+
+        for key in allKeys {
+            let l = localByKey[key]
+            let r = remoteByKey[key]
+            let merged: OnlineWorkRecord
+            if let l, let r {
+                let preferRemoteMeta = r.lastUpdate > l.lastUpdate
+                let preferRemoteShelf = r.lastReadTime > l.lastReadTime
+                let allChUrls = Set(l.chapterProgress.keys).union(r.chapterProgress.keys)
+                var mergedProg: [String: OnlineChapterProgress] = [:]
+                for chUrl in allChUrls {
+                    let lp = l.chapterProgress[chUrl]
+                    let rp = r.chapterProgress[chUrl]
+                    if let lp, let rp {
+                        if rp.lastReadTime > lp.lastReadTime {
+                            mergedProg[chUrl] = rp
+                        } else if lp.lastReadTime > rp.lastReadTime {
+                            mergedProg[chUrl] = lp
+                        } else {
+                            mergedProg[chUrl] = OnlineChapterProgress(
+                                chapterUrl: chUrl,
+                                read: lp.read || rp.read,
+                                lastPageRead: max(lp.lastPageRead, rp.lastPageRead),
+                                pagesLeft: min(lp.pagesLeft, rp.pagesLeft),
+                                lastReadTime: lp.lastReadTime
+                            )
+                        }
+                    } else if let lp {
+                        mergedProg[chUrl] = lp
+                    } else if let rp {
+                        mergedProg[chUrl] = rp
+                    }
+                }
+                let chosenChapters: [SourceChapter] = {
+                    if preferRemoteMeta && !r.chapters.isEmpty { return r.chapters }
+                    if !l.chapters.isEmpty { return l.chapters }
+                    return r.chapters
+                }()
+                let inShelf = preferRemoteShelf ? r.inShelf : l.inShelf
+                if inShelf { mergedDeleted.remove(key) }
+                let chosenSourceName = (preferRemoteMeta ? r.sourceName : l.sourceName).isEmpty
+                    ? (r.sourceName.isEmpty ? l.sourceName : r.sourceName)
+                    : (preferRemoteMeta ? r.sourceName : l.sourceName)
+                let chosenTitle = (preferRemoteMeta ? r.title : l.title).isEmpty
+                    ? (r.title.isEmpty ? l.title : r.title)
+                    : (preferRemoteMeta ? r.title : l.title)
+                merged = OnlineWorkRecord(
+                    sourceId: l.sourceId,
+                    sourceName: chosenSourceName,
+                    workUrl: l.workUrl,
+                    title: chosenTitle,
+                    author: (preferRemoteMeta ? r.author : l.author) ?? l.author ?? r.author,
+                    artist: (preferRemoteMeta ? r.artist : l.artist) ?? l.artist ?? r.artist,
+                    description: (preferRemoteMeta ? r.description : l.description) ?? l.description ?? r.description,
+                    genre: (preferRemoteMeta ? r.genre : l.genre) ?? l.genre ?? r.genre,
+                    status: (preferRemoteMeta && r.status != 0) ? r.status : (l.status != 0 ? l.status : r.status),
+                    thumbnailUrl: (preferRemoteMeta ? r.thumbnailUrl : l.thumbnailUrl) ?? l.thumbnailUrl ?? r.thumbnailUrl,
+                    initialized: l.initialized || r.initialized,
+                    updateStrategy: preferRemoteMeta ? r.updateStrategy : l.updateStrategy,
+                    memoJson: (preferRemoteMeta && r.memoJson != "{}") ? r.memoJson : l.memoJson,
+                    inShelf: inShelf,
+                    tags: repository.sanitizeTags(preferRemoteShelf ? r.tags : l.tags),
+                    isMarkedRead: preferRemoteShelf ? r.isMarkedRead : l.isMarkedRead,
+                    addedTime: min(l.addedTime, r.addedTime),
+                    lastReadTime: max(l.lastReadTime, r.lastReadTime),
+                    lastUpdate: max(l.lastUpdate, r.lastUpdate),
+                    chapters: chosenChapters,
+                    chapterProgress: mergedProg
+                )
+            } else if var l {
+                if remoteDeleted.contains(key) && !localDeleted.contains(key) {
+                    l.inShelf = false
+                }
+                if l.inShelf { mergedDeleted.remove(key) }
+                merged = l
+            } else if var rw = r {
+                if localDeleted.contains(key) {
+                    rw.inShelf = false
+                }
+                if rw.inShelf { mergedDeleted.remove(key) }
+                merged = rw
+            } else {
+                continue
+            }
+            mergedList.append(merged)
+        }
+        return (mergedList, mergedDeleted)
+    }
+
+    private func parseRemoteOnlineWorks(_ root: [String: Any]?) -> [OnlineWorkRecord] {
+        guard let arr = root?["onlineWorks"] as? [[String: Any]] else { return [] }
+        let now = BookItem.nowMs()
+        return arr.compactMap { obj in
+            let sourceId = ((obj["sourceId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let workUrl = ((obj["workUrl"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !sourceId.isEmpty && !workUrl.isEmpty else { return nil }
+
+            let chapters: [SourceChapter] = ((obj["chapters"] as? [[String: Any]]) ?? []).compactMap { cObj in
+                let cUrl = ((cObj["url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cUrl.isEmpty else { return nil }
+                let scanlatorRaw = ((cObj["scanlator"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let memoRaw = (cObj["memoJson"] as? String) ?? "{}"
+                let decodedMemo: [String: JSONValue] = {
+                    guard let d = memoRaw.data(using: .utf8),
+                          let m = try? JSONDecoder().decode([String: JSONValue].self, from: d) else {
+                        return [:]
+                    }
+                    return m
+                }()
+                return SourceChapter(
+                    url: cUrl,
+                    name: (cObj["name"] as? String) ?? cUrl,
+                    dateUpload: (cObj["dateUpload"] as? NSNumber)?.int64Value ?? 0,
+                    chapterNumber: (cObj["chapterNumber"] as? NSNumber)?.doubleValue ?? -1,
+                    scanlator: scanlatorRaw.isEmpty ? nil : scanlatorRaw,
+                    memo: decodedMemo
+                )
+            }
+
+            var progMap: [String: OnlineChapterProgress] = [:]
+            for pObj in ((obj["chapterProgress"] as? [[String: Any]]) ?? []) {
+                let chUrl = ((pObj["chapterUrl"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !chUrl.isEmpty else { continue }
+                progMap[chUrl] = OnlineChapterProgress(
+                    chapterUrl: chUrl,
+                    read: (pObj["read"] as? Bool) ?? false,
+                    lastPageRead: max(0, (pObj["lastPageRead"] as? NSNumber)?.intValue ?? 0),
+                    pagesLeft: max(0, (pObj["pagesLeft"] as? NSNumber)?.intValue ?? 0),
+                    lastReadTime: (pObj["lastReadTime"] as? NSNumber)?.int64Value ?? 0
+                )
+            }
+
+            let tags = repository.sanitizeTags((obj["tags"] as? [String]) ?? [])
+            func nonBlank(_ k: String) -> String? {
+                let s = ((obj[k] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                return s.isEmpty ? nil : s
+            }
+
+            return OnlineWorkRecord(
+                sourceId: sourceId,
+                sourceName: nonBlank("sourceName") ?? sourceId,
+                workUrl: workUrl,
+                title: nonBlank("title") ?? workUrl,
+                author: nonBlank("author"),
+                artist: nonBlank("artist"),
+                description: nonBlank("description"),
+                genre: nonBlank("genre"),
+                status: (obj["status"] as? NSNumber)?.intValue ?? 0,
+                thumbnailUrl: nonBlank("thumbnailUrl"),
+                initialized: (obj["initialized"] as? Bool) ?? false,
+                updateStrategy: nonBlank("updateStrategy") ?? "ALWAYS_UPDATE",
+                memoJson: (obj["memoJson"] as? String) ?? "{}",
+                inShelf: (obj["inShelf"] as? Bool) ?? false,
+                tags: tags,
+                isMarkedRead: (obj["isMarkedRead"] as? Bool) ?? false,
+                addedTime: (obj["addedTime"] as? NSNumber)?.int64Value ?? now,
+                lastReadTime: (obj["lastReadTime"] as? NSNumber)?.int64Value ?? 0,
+                lastUpdate: (obj["lastUpdate"] as? NSNumber)?.int64Value ?? 0,
+                chapters: chapters,
+                chapterProgress: progMap
+            )
+        }
+    }
+
     private func buildSyncStateJson(
         books: [RemoteBookRecord],
         bookmarks: [BookmarkItem],
         deletedBookmarkIds: Set<String>,
+        onlineWorks: [OnlineWorkRecord],
+        deletedOnlineWorkKeys: Set<String>,
         settings: ReaderSettings?,
         settingsUpdatedAtMs: Int64
     ) -> [String: Any] {
@@ -560,12 +790,68 @@ final class CloudSyncManager {
             ]
         }
 
+        let onlineArr: [[String: Any]] = onlineWorks.map { w in
+            let chaptersArr: [[String: Any]] = w.chapters.map { ch in
+                let memoJson: String = {
+                    guard !ch.memo.isEmpty,
+                          let d = try? JSONEncoder().encode(ch.memo),
+                          let s = String(data: d, encoding: .utf8) else {
+                        return "{}"
+                    }
+                    return s
+                }()
+                return [
+                    "url": ch.url,
+                    "name": ch.name,
+                    "dateUpload": ch.dateUpload,
+                    "chapterNumber": ch.chapterNumber,
+                    "scanlator": ch.scanlator ?? "",
+                    "memoJson": memoJson
+                ]
+            }
+            let progArr: [[String: Any]] = w.chapterProgress.values.map { p in
+                [
+                    "chapterUrl": p.chapterUrl,
+                    "read": p.read,
+                    "lastPageRead": p.lastPageRead,
+                    "pagesLeft": p.pagesLeft,
+                    "lastReadTime": p.lastReadTime
+                ]
+            }
+            return [
+                "syncKey": w.syncKey,
+                "sourceId": w.sourceId,
+                "sourceName": w.sourceName,
+                "workUrl": w.workUrl,
+                "title": w.title,
+                "author": w.author ?? "",
+                "artist": w.artist ?? "",
+                "description": w.description ?? "",
+                "genre": w.genre ?? "",
+                "status": w.status,
+                "thumbnailUrl": w.thumbnailUrl ?? "",
+                "initialized": w.initialized,
+                "updateStrategy": w.updateStrategy,
+                "memoJson": w.memoJson,
+                "inShelf": w.inShelf,
+                "tags": repository.sanitizeTags(w.tags),
+                "isMarkedRead": w.isMarkedRead,
+                "addedTime": w.addedTime,
+                "lastReadTime": w.lastReadTime,
+                "lastUpdate": w.lastUpdate,
+                "chapters": chaptersArr,
+                "chapterProgress": progArr
+            ]
+        }
+
         var root: [String: Any] = [
             "schemaVersion": 1,
             "updatedAtMs": BookItem.nowMs(),
             "books": booksArr,
             "bookmarks": bmArr,
             "deletedBookmarkIds": Array(deletedBookmarkIds),
+            "onlineWorks": onlineArr,
+            "deletedOnlineWorkKeys": Array(deletedOnlineWorkKeys),
             "settingsUpdatedAtMs": settingsUpdatedAtMs
         ]
         if let settings {

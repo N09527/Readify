@@ -35,7 +35,7 @@ enum VisualBookSourceFactory {
             case .MOBI, .AZW3:
                 let idx = MobiAzw3Parser.getImageIndex(fileURL: resolvedFileURL)
                 return MobiComicSource(fileURL: resolvedFileURL, imageRecordIndices: idx.imageRecordIndices)
-            case .TXT:
+            case .TXT, .ONLINE:
                 return EmptyVisualSource()
             }
         }.value

@@ -44,6 +44,7 @@ class AppRepository(private val context: Context) {
         val relativePath: String
     )
 
+    fun getContext(): Context = context
     fun getBooksDir(): File = booksDir
     fun getCoversDir(): File = coversDir
 
@@ -96,7 +97,7 @@ class AppRepository(private val context: Context) {
                     .getOrDefault(BookFormat.TXT)
                 val defaultContentType = when (fmt) {
                     BookFormat.PDF -> BookContentType.PDF
-                    BookFormat.CBZ, BookFormat.CBR, BookFormat.ZIP -> BookContentType.COMIC
+                    BookFormat.CBZ, BookFormat.CBR, BookFormat.ZIP, BookFormat.ONLINE -> BookContentType.COMIC
                     else -> BookContentType.TEXT
                 }
                 val contentType = runCatching {
@@ -141,7 +142,7 @@ class AppRepository(private val context: Context) {
                     isRead = isRead,
                     hasStartedReading = hasStarted
                 )
-            }.filter { File(it.localPath).exists() }
+            }.filter { it.format == BookFormat.ONLINE || File(it.localPath).exists() }
         }.getOrDefault(emptyList())
     }
 
@@ -393,11 +394,15 @@ class AppRepository(private val context: Context) {
         if (bookIds.isEmpty()) return
         val current = loadBooks()
         current.filter { it.id in bookIds }.forEach { target ->
-            File(target.localPath).delete()
+            if (target.format != BookFormat.ONLINE) {
+                File(target.localPath).delete()
+            }
             target.coverPath?.let { File(it).delete() }
             File(context.cacheDir, "cbr_cache/${target.id}").deleteRecursively()
         }
         saveBooks(current.filterNot { it.id in bookIds })
+        com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(context)
+            .handleShelfBooksDeleted(bookIds)
         val allBm = loadAllBookmarksPublic()
         val removedBmIds = allBm.filter { it.bookId in bookIds }.map { it.id }.toSet()
         if (removedBmIds.isNotEmpty()) {
@@ -491,6 +496,8 @@ class AppRepository(private val context: Context) {
             } else book
         }
         saveBooks(updated)
+        com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(context)
+            .handleShelfBookReadStatusUpdated(bookIds, isRead)
     }
 
     /**
@@ -533,6 +540,8 @@ class AppRepository(private val context: Context) {
             if (book.id == bookId) book.copy(tags = clean) else book
         }
         saveBooks(updated)
+        com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(context)
+            .handleShelfBookTagsUpdated(setOf(bookId), this)
     }
 
     fun addTagsToBooks(bookIds: Set<String>, tagsToAdd: Collection<String>) {
@@ -542,6 +551,8 @@ class AppRepository(private val context: Context) {
             if (book.id in bookIds) book.copy(tags = sanitizeTags(book.tags + clean)) else book
         }
         saveBooks(updated)
+        com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(context)
+            .handleShelfBookTagsUpdated(bookIds, this)
     }
 
     fun removeTagsFromBooks(bookIds: Set<String>, tagsToRemove: Collection<String>) {
@@ -551,6 +562,8 @@ class AppRepository(private val context: Context) {
             if (book.id in bookIds) book.copy(tags = book.tags.filterNot { it in removeSet }) else book
         }
         saveBooks(updated)
+        com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(context)
+            .handleShelfBookTagsUpdated(bookIds, this)
     }
 
     fun updateBookContentType(bookId: String, newType: BookContentType) {

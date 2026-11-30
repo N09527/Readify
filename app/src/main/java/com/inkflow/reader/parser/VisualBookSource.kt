@@ -53,7 +53,7 @@ object VisualBookSourceFactory {
                 val idx = MobiAzw3Parser.getImageIndex(file)
                 MobiComicSource(file, idx.imageRecordIndices)
             }
-            BookFormat.TXT -> EmptyVisualSource
+            BookFormat.TXT, BookFormat.ONLINE -> EmptyVisualSource
         }
     }
 

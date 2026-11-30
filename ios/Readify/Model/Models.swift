@@ -11,8 +11,14 @@ enum BookFormat: String, Codable, CaseIterable {
     case ZIP
     case MOBI
     case AZW3
+    case ONLINE
 
-    var label: String { rawValue }
+    var label: String {
+        switch self {
+        case .ONLINE: return "線上"
+        default: return rawValue
+        }
+    }
 }
 
 enum BookContentType: String, Codable, CaseIterable {

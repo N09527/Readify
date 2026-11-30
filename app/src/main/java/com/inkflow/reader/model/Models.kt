@@ -10,7 +10,8 @@ enum class BookFormat(val label: String) {
     CBR("CBR"),
     ZIP("ZIP"),
     MOBI("MOBI"),
-    AZW3("AZW3")
+    AZW3("AZW3"),
+    ONLINE("線上")
 }
 
 enum class BookContentType(val label: String) {

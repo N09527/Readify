@@ -11,13 +11,12 @@ attributes:
 
 settings:
   base:
-    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
     ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
     LOCALIZATION_PREFERS_STRING_CATALOGS: YES
     STRING_CATALOG_GENERATE_SYMBOLS: YES
     CLANG_CXX_LANGUAGE_STANDARD: gnu++20
     GCC_C_LANGUAGE_STANDARD: gnu17
-    DEAD_CODE_STRIPPING: YES
 
 packages:
   ZIPFoundation:
@@ -41,13 +40,31 @@ targets:
       - path: Readify
         excludes:
           - Resources/Info.plist
+    configFiles:
+      Debug: Config/JVM.xcconfig
+      Release: Config/JVM.xcconfig
+    postBuildScripts:
+      - name: Bundle the extension runtime
+        basedOnDependencyAnalysis: false
+        script: |
+          src="${SRCROOT}/Vendor/oneechan-runtime/build/embedded"
+          dst="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/ExtensionRuntime"
+          rm -rf "$dst"
+          if [ -f "$src/readify-jvm.xcconfig" ] && [ -d "$src/jre" ] && [ -f "$src/host/oneechan-host.jar" ]; then
+            mkdir -p "$dst"
+            cp -R "$src/jre" "$src/host" "$src/licenses" "$dst/"
+            cp -R "${SRCROOT}/Licenses/ExtensionRuntime/." "$dst/licenses/"
+          fi
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.inkflow.reader
         PRODUCT_NAME: Readify
-        MARKETING_VERSION: 1.1.7
-        CURRENT_PROJECT_VERSION: 17
+        MARKETING_VERSION: 1.2.0
+        CURRENT_PROJECT_VERSION: 18
         INFOPLIST_FILE: Readify/Resources/Info.plist
+        SWIFT_OBJC_BRIDGING_HEADER: Readify/Extensions/Runtime/Readify-Bridging-Header.h
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        ENABLE_DEBUG_DYLIB: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         TARGETED_DEVICE_FAMILY: "1,2"

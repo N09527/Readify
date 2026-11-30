@@ -1,5 +1,10 @@
 import SwiftUI
 
+struct ActiveOnlineReaderTarget: Equatable {
+    let work: OnlineWorkRecord
+    let chapter: SourceChapter
+}
+
 struct ContentView: View {
     private let repository = AppRepository.shared
 
@@ -9,6 +14,11 @@ struct ContentView: View {
     @State private var settings = ReaderSettings()
     @State private var activeBook: BookItem?
     @State private var showCloudSync = false
+    @State private var showExtensionsHub = false
+    @State private var activeBrowseSource: ExtensionSource?
+    @State private var activeOnlineWork: OnlineWorkRecord?
+    @State private var activeOnlineReader: ActiveOnlineReaderTarget?
+    @State private var pendingAddRepoUrl: String?
     @State private var isReaderMenuVisible = false
 
     @State private var isOpeningBook = false
@@ -20,7 +30,69 @@ struct ContentView: View {
     var body: some View {
         ZStack {
             Group {
-                if showCloudSync {
+                if let readerTarget = activeOnlineReader {
+                    OnlineReaderScreen(
+                        initialWork: readerTarget.work,
+                        initialChapter: readerTarget.chapter,
+                        repository: repository,
+                        settings: settings,
+                        onMenuVisibilityChange: { vis in
+                            isReaderMenuVisible = vis
+                        },
+                        onExitReader: handleExitOnlineReader
+                    )
+                    .id("\(readerTarget.work.workKey)#\(readerTarget.chapter.url)")
+                    .persistentSystemOverlays(isReaderMenuVisible ? .automatic : .hidden)
+                } else if let work = activeOnlineWork {
+                    OnlineWorkScreen(
+                        initialWork: work,
+                        repository: repository,
+                        eInkMode: settings.eInkMode,
+                        onStartReadingChapter: { targetWork, chapter in
+                            isReaderMenuVisible = false
+                            activeOnlineReader = ActiveOnlineReaderTarget(work: targetWork, chapter: chapter)
+                        },
+                        onBookshelfChanged: {
+                            books = repository.loadBooks()
+                        },
+                        onBack: {
+                            books = repository.loadBooks()
+                            activeOnlineWork = nil
+                        }
+                    )
+                    .id(work.workKey)
+                    .preferredColorScheme(settings.eInkMode ? .light : nil)
+                } else if let browseSource = activeBrowseSource {
+                    SourceBrowseScreen(
+                        source: browseSource,
+                        eInkMode: settings.eInkMode,
+                        onOpenWork: { work in
+                            activeOnlineWork = work
+                        },
+                        onBack: {
+                            books = repository.loadBooks()
+                            activeBrowseSource = nil
+                        }
+                    )
+                    .id(browseSource.id)
+                    .preferredColorScheme(settings.eInkMode ? .light : nil)
+                } else if showExtensionsHub {
+                    ExtensionsHubScreen(
+                        eInkMode: settings.eInkMode,
+                        initialRepoUrlToAdd: pendingAddRepoUrl,
+                        onConsumeInitialRepoUrl: {
+                            pendingAddRepoUrl = nil
+                        },
+                        onOpenSource: { source in
+                            activeBrowseSource = source
+                        },
+                        onBack: {
+                            books = repository.loadBooks()
+                            showExtensionsHub = false
+                        }
+                    )
+                    .preferredColorScheme(settings.eInkMode ? .light : nil)
+                } else if showCloudSync {
                     CloudSyncScreen(
                         repository: repository,
                         eInkMode: settings.eInkMode,
@@ -173,6 +245,9 @@ struct ContentView: View {
                         },
                         onOpenCloudSync: {
                             showCloudSync = true
+                        },
+                        onOpenExtensions: {
+                            showExtensionsHub = true
                         }
                     )
                     .preferredColorScheme(settings.eInkMode ? .light : nil)
@@ -215,6 +290,7 @@ struct ContentView: View {
             )
         }
         .onAppear {
+            OnlineLibraryStore.shared.reconcileAllWithBookshelf(repository: repository)
             books = repository.loadBooks()
             settings = repository.loadSettings()
             Task {
@@ -268,6 +344,33 @@ struct ContentView: View {
                 }
             }
 
+            if targetBook.format == .ONLINE {
+                let onlineWork = OnlineLibraryStore.shared.getWork(targetBook.localPath)
+                    ?? OnlineLibraryStore.shared.getWorkByBookId(targetBook.id)
+                    ?? {
+                        guard let parsed = OnlineKeys.parseWorkKey(targetBook.localPath) else { return nil }
+                        return OnlineWorkRecord(
+                            sourceId: parsed.sourceId,
+                            sourceName: targetBook.author,
+                            workUrl: parsed.workUrl,
+                            title: targetBook.title,
+                            inShelf: true,
+                            tags: targetBook.tags,
+                            isMarkedRead: targetBook.isRead,
+                            addedTime: targetBook.addedTime,
+                            lastReadTime: targetBook.lastReadTime
+                        )
+                    }()
+                await MainActor.run {
+                    if let onlineWork {
+                        activeOnlineWork = onlineWork
+                    } else {
+                        importStatus = "找不到此線上作品紀錄：\(targetBook.title)"
+                    }
+                }
+                return
+            }
+
             let resolved = await repo.refreshContentTypeIfNeeded(book: targetBook)
             await MainActor.run {
                 if resolved != targetBook {
@@ -302,12 +405,26 @@ struct ContentView: View {
         }
     }
 
+    private func handleExitOnlineReader() {
+        guard let readerTarget = activeOnlineReader else { return }
+        if activeOnlineWork != nil {
+            activeOnlineWork = OnlineLibraryStore.shared.getWork(readerTarget.work.workKey) ?? readerTarget.work
+        }
+        books = repository.loadBooks()
+        isReaderMenuVisible = false
+        activeOnlineReader = nil
+        triggerPostReaderAutoSync()
+    }
+
     private func handleExitReader() {
         guard activeBook != nil else { return }
         books = repository.loadBooks()
         isReaderMenuVisible = false
         activeBook = nil
+        triggerPostReaderAutoSync()
+    }
 
+    private func triggerPostReaderAutoSync() {
         let repo = repository
         let syncCfg = repo.loadCloudSyncConfig()
         guard syncCfg.shouldAutoSync else { return }
@@ -335,6 +452,10 @@ struct ContentView: View {
             await MainActor.run {
                 books = latestBooks
                 settings = latestSettings
+                if let currentOnline = activeOnlineWork,
+                   let refreshed = OnlineLibraryStore.shared.getWork(currentOnline.workKey) {
+                    activeOnlineWork = refreshed
+                }
                 if !isImporting {
                     importStatus = doneMessage
                 }
@@ -411,12 +532,42 @@ struct ContentView: View {
     }
 
     private func handleOpenExternalURL(_ url: URL) {
-        if url.scheme?.lowercased() == "com.inkflow.reader" || url.host?.lowercased() == "oauth" {
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "com.inkflow.reader" || url.host?.lowercased() == "oauth" {
             _ = OAuthPkceHelper.handleRedirectURL(url)
             return
         }
 
+        if scheme == "tachiyomi" || scheme == "mihon" {
+            if url.host?.lowercased() == "add-repo",
+               let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+               let repoUrl = comps.queryItems?.first(where: { $0.name == "url" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !repoUrl.isEmpty {
+                pendingAddRepoUrl = repoUrl
+                activeOnlineReader = nil
+                activeOnlineWork = nil
+                activeBrowseSource = nil
+                activeBook = nil
+                showCloudSync = false
+                showExtensionsHub = true
+            }
+            return
+        }
+
         let ext = url.pathExtension.lowercased()
+        if ext == "apk" || ext == "jar" {
+            activeOnlineReader = nil
+            activeOnlineWork = nil
+            activeBrowseSource = nil
+            activeBook = nil
+            showCloudSync = false
+            showExtensionsHub = true
+            Task {
+                await ExtensionsModel.shared.installLocalFile(url)
+            }
+            return
+        }
+
         if FontManager.fontExtensions.contains(ext) {
             let count = FontManager.importFontFiles([url])
             fontScanVersion += 1

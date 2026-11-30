@@ -164,7 +164,7 @@ final class AppRepository: @unchecked Sendable {
             let defaultContentType: BookContentType = {
                 switch fmt {
                 case .PDF: return .PDF
-                case .CBZ, .CBR, .ZIP: return .COMIC
+                case .CBZ, .CBR, .ZIP, .ONLINE: return .COMIC
                 default: return .TEXT
                 }
             }()
@@ -216,7 +216,7 @@ final class AppRepository: @unchecked Sendable {
             )
 
             let resolvedURL = resolveBookFileURL(item)
-            if FileManager.default.fileExists(atPath: resolvedURL.path) {
+            if item.format == .ONLINE || FileManager.default.fileExists(atPath: resolvedURL.path) {
                 items.append(item)
             }
         }
@@ -614,7 +614,9 @@ final class AppRepository: @unchecked Sendable {
         let cachesDir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let current = loadBooks()
         for target in current where bookIds.contains(target.id) {
-            try? fm.removeItem(at: resolveBookFileURL(target))
+            if target.format != .ONLINE {
+                try? fm.removeItem(at: resolveBookFileURL(target))
+            }
             if let coverURL = resolveCoverFileURL(target) {
                 try? fm.removeItem(at: coverURL)
             }
@@ -622,6 +624,7 @@ final class AppRepository: @unchecked Sendable {
             try? fm.removeItem(at: cbrCache)
         }
         saveBooks(current.filter { !bookIds.contains($0.id) })
+        OnlineLibraryStore.shared.handleShelfBooksDeleted(bookIds)
         let allBm = loadAllBookmarks()
         let removedBmIds = Set(allBm.filter { bookIds.contains($0.bookId) }.map { $0.id })
         if !removedBmIds.isEmpty {
@@ -703,6 +706,7 @@ final class AppRepository: @unchecked Sendable {
             return copy
         }
         saveBooks(updated)
+        OnlineLibraryStore.shared.handleShelfBookReadStatusUpdated(bookIds, isRead: isRead)
     }
 
     func updateBookTags(bookId: String, newTags: [String]) {
@@ -714,6 +718,7 @@ final class AppRepository: @unchecked Sendable {
             return copy
         }
         saveBooks(updated)
+        OnlineLibraryStore.shared.handleShelfBookTagsUpdated([bookId], repository: self)
     }
 
     func addTagsToBooks(_ bookIds: Set<String>, tagsToAdd: [String]) {
@@ -726,6 +731,7 @@ final class AppRepository: @unchecked Sendable {
             return copy
         }
         saveBooks(updated)
+        OnlineLibraryStore.shared.handleShelfBookTagsUpdated(bookIds, repository: self)
     }
 
     func removeTagsFromBooks(_ bookIds: Set<String>, tagsToRemove: [String]) {
@@ -738,6 +744,7 @@ final class AppRepository: @unchecked Sendable {
             return copy
         }
         saveBooks(updated)
+        OnlineLibraryStore.shared.handleShelfBookTagsUpdated(bookIds, repository: self)
     }
 
     func updateBookContentType(bookId: String, newType: BookContentType) {

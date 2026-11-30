@@ -7,16 +7,16 @@ on:
       - ios
     paths:
       - "ios/**"
-      - "!ios/Vendor/**"
       - ".github/workflows/build-ios.yml"
+      - ".github/scripts/ios-*"
   pull_request:
     branches:
       - main
       - ios
     paths:
       - "ios/**"
-      - "!ios/Vendor/**"
       - ".github/workflows/build-ios.yml"
+      - ".github/scripts/ios-*"
   workflow_dispatch:
 
 concurrency:
@@ -26,25 +26,50 @@ concurrency:
 jobs:
   build-ipa:
     name: Build Universal iOS/iPadOS IPA (Unsigned)
-    runs-on: macos-latest
-    timeout-minutes: 30
+    runs-on: macos-26
+    timeout-minutes: 35
+    env:
+      IOS_MIN: "16.0"
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Select latest Xcode & Install XcodeGen
+      - name: Install XcodeGen & Report Toolchain
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |
-          LATEST_XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -n 1 || true)
-          if [ -n "$LATEST_XCODE" ]; then
-            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
-          fi
           if ! command -v xcodegen >/dev/null 2>&1; then
             brew install xcodegen
           fi
           xcodegen --version
           xcodebuild -version
           swift --version
+
+      - name: Compute embedded JVM cache key
+        id: jvm_key
+        run: |
+          key=$(.github/scripts/ios-embedded-jvm-key.sh)
+          echo "key=${key}" >> "$GITHUB_OUTPUT"
+          echo "::notice title=JVM Cache Key::${key}"
+
+      - name: Restore cached embedded OpenJ9 JVM & Oneechan host
+        id: jvm_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ios/Vendor/oneechan-runtime/build/embedded
+          key: ${{ steps.jvm_key.outputs.key }}
+
+      - name: Report embedded JVM status
+        id: jvm_status
+        run: |
+          if [ -f ios/Vendor/oneechan-runtime/build/embedded/readify-jvm.xcconfig ]; then
+            echo "included=true" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Embedded JVM::included ($(du -sh ios/Vendor/oneechan-runtime/build/embedded | cut -f1))"
+          else
+            echo "included=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Embedded JVM::not included for key ${{ steps.jvm_key.outputs.key }}"
+          fi
 
       - name: Generate Xcode project
         working-directory: ios
@@ -69,6 +94,7 @@ jobs:
       - name: Build Release .app (Unsigned)
         working-directory: ios
         run: |
+          set -o pipefail
           xcodebuild build \
             -project Readify.xcodeproj \
             -scheme Readify \
@@ -78,23 +104,53 @@ jobs:
             -clonedSourcePackagesDirPath "$PWD/build/SourcePackages" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
+            CODE_SIGN_IDENTITY="" 2>&1 | tee "$PWD/xcodebuild.log"
 
-      - name: Package Readify-unsigned.ipa
+      - name: Report Xcode compile errors as annotations
+        if: failure()
+        run: |
+          if [ -f ios/xcodebuild.log ]; then
+            grep -E ': error:|fatal error:|Undefined symbols|ld: |Command PhaseScriptExecution failed' ios/xcodebuild.log | head -n 20 | while IFS= read -r line; do
+              clean=$(echo "$line" | tr -d '\r')
+              echo "::error title=iOS Build::${clean}"
+            done
+          fi
+
+      - name: Verify app bundle & Package Readify-unsigned.ipa
         working-directory: ios
+        env:
+          JVM_INCLUDED: ${{ steps.jvm_status.outputs.included }}
         run: |
           APP_PATH="$PWD/build/DerivedData/Build/Products/Release-iphoneos/Readify.app"
           if [ ! -d "$APP_PATH" ]; then
-            echo "Error: Readify.app not found at $APP_PATH"
+            echo "::error title=App Bundle::Readify.app not found at $APP_PATH"
             exit 1
+          fi
+          if [ "$JVM_INCLUDED" = "true" ]; then
+            for req in ExtensionRuntime/jre/lib/modules \
+                       ExtensionRuntime/jre/lib/oneechan-jvm.options \
+                       ExtensionRuntime/host/oneechan-host.jar \
+                       ExtensionRuntime/licenses/openjdk/LICENSE \
+                       ExtensionRuntime/licenses/host/index.tsv; do
+              if [ ! -e "$APP_PATH/$req" ]; then
+                echo "::error title=ExtensionRuntime Missing::Missing $req inside Readify.app"
+                exit 1
+              fi
+            done
+            RT_SIZE=$(du -sh "$APP_PATH/ExtensionRuntime" | cut -f1)
+            BIN_SIZE=$(du -sh "$APP_PATH/Readify" | cut -f1)
+            echo "::notice title=ExtensionRuntime Verified::Bundled ExtensionRuntime (${RT_SIZE}), Readify binary (${BIN_SIZE})"
           fi
           rm -rf "$PWD/build/ipa"
           mkdir -p "$PWD/build/ipa/Payload"
           cp -R "$APP_PATH" "$PWD/build/ipa/Payload/Readify.app"
           codesign --force --deep --sign - "$PWD/build/ipa/Payload/Readify.app"
-          cd "$PWD/build/ipa"
-          zip -qry "$OLDPWD/build/Readify-unsigned.ipa" Payload
-          ls -lh "$OLDPWD/build/Readify-unsigned.ipa"
+          (
+            cd "$PWD/build/ipa"
+            zip -qry "$OLDPWD/build/Readify-unsigned.ipa" Payload
+          )
+          IPA_SIZE=$(du -sh "$PWD/build/Readify-unsigned.ipa" | cut -f1)
+          echo "::notice title=iOS IPA::Packaged Readify-unsigned.ipa (${IPA_SIZE})"
 
       - name: Upload Readify-unsigned.ipa Artifact
         uses: actions/upload-artifact@v4
