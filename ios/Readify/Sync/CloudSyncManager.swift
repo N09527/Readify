@@ -146,6 +146,8 @@ final class CloudSyncManager {
 
         let localBookmarks = repository.loadAllBookmarks()
         let localDeletedBookmarks = repository.loadDeletedBookmarkIds()
+        let localSavedFolders = repository.loadSavedFolderTimestamps()
+        let localDeletedFolders = repository.loadDeletedFolderTimestamps()
         let localSettings = repository.loadSettings()
         let localSettingsUpdatedAt = repository.loadSettingsUpdatedAtMs()
 
@@ -155,11 +157,14 @@ final class CloudSyncManager {
             (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any]
         }
 
+        let remoteSupportsFolders = (remoteJson?["folderTimestamps"] != nil) || (remoteJson?["deletedFolderTimestamps"] != nil)
         let remoteBooks = parseRemoteBooks(remoteJson).filter { $0.format != .ONLINE }
         let remoteBookmarks = parseRemoteBookmarks(remoteJson)
         let remoteDeletedBookmarks = parseRemoteStringSet(remoteJson, key: "deletedBookmarkIds")
         let remoteOnlineWorks = parseRemoteOnlineWorks(remoteJson)
         let remoteDeletedOnlineKeys = parseRemoteStringSet(remoteJson, key: "deletedOnlineWorkKeys")
+        let remoteSavedFolders = parseRemoteFolderTimestamps(remoteJson, key: "folderTimestamps")
+        let remoteDeletedFolders = parseRemoteFolderTimestamps(remoteJson, key: "deletedFolderTimestamps")
         let remoteSettingsUpdatedAt = (remoteJson?["settingsUpdatedAtMs"] as? NSNumber)?.int64Value ?? 0
         let remoteSettingsObj = remoteJson?["settings"] as? [String: Any]
 
@@ -185,7 +190,8 @@ final class CloudSyncManager {
                     merged.id = canonicalId
                 }
                 if remoteMatch.lastReadTime > local.lastReadTime {
-                    if !remoteMatch.tags.isEmpty { merged.tags = remoteMatch.tags }
+                    if !remoteMatch.tags.isEmpty || remoteSupportsFolders { merged.tags = remoteMatch.tags }
+                    if remoteMatch.hasFolderPathKey { merged.folderPath = remoteMatch.folderPath }
                     merged.lastChapterIndex = remoteMatch.lastChapterIndex
                     merged.lastCharOffset = remoteMatch.lastCharOffset
                     merged.lastPageIndex = remoteMatch.lastPageIndex
@@ -283,6 +289,7 @@ final class CloudSyncManager {
                             localPath: relBookPath,
                             coverPath: relCoverPath,
                             tags: remote.tags,
+                            folderPath: remote.folderPath,
                             lastChapterIndex: remote.lastChapterIndex,
                             lastCharOffset: remote.lastCharOffset,
                             lastPageIndex: remote.lastPageIndex,
@@ -341,7 +348,8 @@ final class CloudSyncManager {
             localWorks: localOnlineWorks,
             remoteWorks: remoteOnlineWorks,
             localDeleted: localDeletedOnlineKeys,
-            remoteDeleted: remoteDeletedOnlineKeys
+            remoteDeleted: remoteDeletedOnlineKeys,
+            remoteSupportsFolders: remoteSupportsFolders
         )
         for ow in mergedOnlineWorks where ow.inShelf {
             guard let thumb = ow.thumbnailUrl, !thumb.isEmpty else { continue }
@@ -353,7 +361,25 @@ final class CloudSyncManager {
             }
         }
 
+        // Step E2: Merge Multi-Level Bookshelf Folders
+        let liveBookFolders = Set(
+            (
+                mergedBooks.map(\.folderPath) +
+                    preservedRemoteOnlyRecords.map(\.folderPath) +
+                    mergedOnlineWorks.filter(\.inShelf).map(\.folderPath)
+            ).flatMap { FolderPaths.ancestorsAndSelf($0) }
+        )
+        let (mergedSavedFolders, mergedDeletedFolders) = mergeFolderTimestamps(
+            localSaved: localSavedFolders,
+            remoteSaved: remoteSavedFolders,
+            localDeleted: localDeletedFolders,
+            remoteDeleted: remoteDeletedFolders,
+            liveBookFolders: liveBookFolders
+        )
+
         // Step F: Persist merged state locally
+        repository.saveSavedFolderTimestamps(mergedSavedFolders)
+        repository.saveDeletedFolderTimestamps(mergedDeletedFolders)
         repository.saveBooks(mergedBooks)
         OnlineLibraryStore.shared.replaceSyncedState(
             mergedWorks: mergedOnlineWorks,
@@ -372,6 +398,8 @@ final class CloudSyncManager {
             deletedBookmarkIds: mergedDeletedBookmarks,
             onlineWorks: mergedOnlineWorks,
             deletedOnlineWorkKeys: mergedDeletedOnlineKeys,
+            folderTimestamps: mergedSavedFolders,
+            deletedFolderTimestamps: mergedDeletedFolders,
             settings: config.syncReaderSettings ? effectiveSettings : nil,
             settingsUpdatedAtMs: effectiveSettingsUpdatedAt
         )
@@ -434,6 +462,8 @@ final class CloudSyncManager {
         var ext: String
         var remoteFileName: String
         var tags: [String]
+        var folderPath: String
+        var hasFolderPathKey: Bool
         var lastChapterIndex: Int
         var lastCharOffset: Int
         var lastPageIndex: Int
@@ -467,6 +497,8 @@ final class CloudSyncManager {
             ext: ext,
             remoteFileName: "\(book.id).\(ext)",
             tags: repository.sanitizeTags(book.tags),
+            folderPath: FolderPaths.normalize(book.folderPath),
+            hasFolderPathKey: true,
             lastChapterIndex: book.lastChapterIndex,
             lastCharOffset: book.lastCharOffset,
             lastPageIndex: book.lastPageIndex,
@@ -521,6 +553,7 @@ final class CloudSyncManager {
                 return (!legacy.isEmpty && legacy != "未分類") ? [legacy] : []
             }()
             let prog = min(1.0, max(0.0, (obj["readingProgress"] as? NSNumber)?.floatValue ?? 0))
+            let hasFolderKey = obj["folderPath"] != nil
 
             return RemoteBookRecord(
                 id: id,
@@ -531,6 +564,8 @@ final class CloudSyncManager {
                 ext: ext,
                 remoteFileName: (obj["remoteFileName"] as? String) ?? "\(id).\(fmt.rawValue.lowercased())",
                 tags: tags,
+                folderPath: FolderPaths.normalize((obj["folderPath"] as? String) ?? ""),
+                hasFolderPathKey: hasFolderKey,
                 lastChapterIndex: max(0, (obj["lastChapterIndex"] as? NSNumber)?.intValue ?? 0),
                 lastCharOffset: max(0, (obj["lastCharOffset"] as? NSNumber)?.intValue ?? 0),
                 lastPageIndex: max(0, (obj["lastPageIndex"] as? NSNumber)?.intValue ?? 0),
@@ -570,11 +605,69 @@ final class CloudSyncManager {
         return Set(arr.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
     }
 
+    private func parseRemoteFolderTimestamps(_ root: [String: Any]?, key: String) -> [String: Int64] {
+        guard let dict = root?[key] as? [String: Any] else { return [:] }
+        var out: [String: Int64] = [:]
+        for (raw, val) in dict {
+            let norm = FolderPaths.normalize(raw)
+            let ts = (val as? NSNumber)?.int64Value ?? 1
+            if !norm.isEmpty {
+                out[norm] = max(out[norm] ?? 0, max(1, ts))
+            }
+        }
+        return out
+    }
+
+    private func mergeFolderTimestamps(
+        localSaved: [String: Int64],
+        remoteSaved: [String: Int64],
+        localDeleted: [String: Int64],
+        remoteDeleted: [String: Int64],
+        liveBookFolders: Set<String>
+    ) -> ([String: Int64], [String: Int64]) {
+        var expandedSaved: [String: Int64] = [:]
+        for (p, ts) in localSaved {
+            for anc in FolderPaths.ancestorsAndSelf(p) {
+                expandedSaved[anc] = max(expandedSaved[anc] ?? 0, ts)
+            }
+        }
+        for (p, ts) in remoteSaved {
+            for anc in FolderPaths.ancestorsAndSelf(p) {
+                expandedSaved[anc] = max(expandedSaved[anc] ?? 0, ts)
+            }
+        }
+        let allPaths = Set(
+            Array(expandedSaved.keys) +
+                Array(localDeleted.keys) +
+                Array(remoteDeleted.keys) +
+                Array(liveBookFolders)
+        )
+        .map { FolderPaths.normalize($0) }
+        .filter { !$0.isEmpty }
+        .sorted()
+
+        var outSaved: [String: Int64] = [:]
+        var outDeleted: [String: Int64] = [:]
+        for p in allPaths {
+            let sTs = expandedSaved[p] ?? 0
+            let dTs = max(localDeleted[p] ?? 0, remoteDeleted[p] ?? 0)
+            if liveBookFolders.contains(p) {
+                outSaved[p] = max(sTs, max(dTs + 1, 1))
+            } else if sTs >= dTs && sTs > 0 {
+                outSaved[p] = sTs
+            } else if dTs > 0 {
+                outDeleted[p] = dTs
+            }
+        }
+        return (outSaved, outDeleted)
+    }
+
     private func mergeOnlineWorks(
         localWorks: [OnlineWorkRecord],
         remoteWorks: [OnlineWorkRecord],
         localDeleted: Set<String>,
-        remoteDeleted: Set<String>
+        remoteDeleted: Set<String>,
+        remoteSupportsFolders: Bool
     ) -> ([OnlineWorkRecord], Set<String>) {
         let localByKey = Dictionary(localWorks.map { ($0.syncKey, $0) }, uniquingKeysWith: { _, last in last })
         let remoteByKey = Dictionary(remoteWorks.map { ($0.syncKey, $0) }, uniquingKeysWith: { _, last in last })
@@ -621,6 +714,12 @@ final class CloudSyncManager {
                 }()
                 let inShelf = preferRemoteShelf ? r.inShelf : l.inShelf
                 if inShelf { mergedDeleted.remove(key) }
+                let chosenFolder: String = {
+                    if !inShelf { return "" }
+                    if remoteSupportsFolders && preferRemoteShelf { return FolderPaths.normalize(r.folderPath) }
+                    if !remoteSupportsFolders && !l.folderPath.isEmpty { return FolderPaths.normalize(l.folderPath) }
+                    return FolderPaths.normalize(preferRemoteShelf ? r.folderPath : l.folderPath)
+                }()
                 let chosenSourceName = (preferRemoteMeta ? r.sourceName : l.sourceName).isEmpty
                     ? (r.sourceName.isEmpty ? l.sourceName : r.sourceName)
                     : (preferRemoteMeta ? r.sourceName : l.sourceName)
@@ -643,6 +742,7 @@ final class CloudSyncManager {
                     memoJson: (preferRemoteMeta && r.memoJson != "{}") ? r.memoJson : l.memoJson,
                     inShelf: inShelf,
                     tags: repository.sanitizeTags(preferRemoteShelf ? r.tags : l.tags),
+                    folderPath: chosenFolder,
                     isMarkedRead: preferRemoteShelf ? r.isMarkedRead : l.isMarkedRead,
                     addedTime: min(l.addedTime, r.addedTime),
                     lastReadTime: max(l.lastReadTime, r.lastReadTime),
@@ -654,12 +754,14 @@ final class CloudSyncManager {
                 if remoteDeleted.contains(key) && !localDeleted.contains(key) {
                     l.inShelf = false
                 }
+                l.folderPath = l.inShelf ? FolderPaths.normalize(l.folderPath) : ""
                 if l.inShelf { mergedDeleted.remove(key) }
                 merged = l
             } else if var rw = r {
                 if localDeleted.contains(key) {
                     rw.inShelf = false
                 }
+                rw.folderPath = rw.inShelf ? FolderPaths.normalize(rw.folderPath) : ""
                 if rw.inShelf { mergedDeleted.remove(key) }
                 merged = rw
             } else {
@@ -735,6 +837,7 @@ final class CloudSyncManager {
                 memoJson: (obj["memoJson"] as? String) ?? "{}",
                 inShelf: (obj["inShelf"] as? Bool) ?? false,
                 tags: tags,
+                folderPath: FolderPaths.normalize((obj["folderPath"] as? String) ?? ""),
                 isMarkedRead: (obj["isMarkedRead"] as? Bool) ?? false,
                 addedTime: (obj["addedTime"] as? NSNumber)?.int64Value ?? now,
                 lastReadTime: (obj["lastReadTime"] as? NSNumber)?.int64Value ?? 0,
@@ -751,6 +854,8 @@ final class CloudSyncManager {
         deletedBookmarkIds: Set<String>,
         onlineWorks: [OnlineWorkRecord],
         deletedOnlineWorkKeys: Set<String>,
+        folderTimestamps: [String: Int64],
+        deletedFolderTimestamps: [String: Int64],
         settings: ReaderSettings?,
         settingsUpdatedAtMs: Int64
     ) -> [String: Any] {
@@ -764,6 +869,7 @@ final class CloudSyncManager {
                 "ext": b.ext,
                 "remoteFileName": b.remoteFileName,
                 "tags": repository.sanitizeTags(b.tags),
+                "folderPath": FolderPaths.normalize(b.folderPath),
                 "lastChapterIndex": b.lastChapterIndex,
                 "lastCharOffset": b.lastCharOffset,
                 "lastPageIndex": b.lastPageIndex,
@@ -835,6 +941,7 @@ final class CloudSyncManager {
                 "memoJson": w.memoJson,
                 "inShelf": w.inShelf,
                 "tags": repository.sanitizeTags(w.tags),
+                "folderPath": FolderPaths.normalize(w.folderPath),
                 "isMarkedRead": w.isMarkedRead,
                 "addedTime": w.addedTime,
                 "lastReadTime": w.lastReadTime,
@@ -842,6 +949,18 @@ final class CloudSyncManager {
                 "chapters": chaptersArr,
                 "chapterProgress": progArr
             ]
+        }
+
+        var cleanFolderTs: [String: Int64] = [:]
+        for (p, ts) in folderTimestamps {
+            let norm = FolderPaths.normalize(p)
+            if !norm.isEmpty && ts > 0 { cleanFolderTs[norm] = ts }
+        }
+
+        var cleanDelFolderTs: [String: Int64] = [:]
+        for (p, ts) in deletedFolderTimestamps {
+            let norm = FolderPaths.normalize(p)
+            if !norm.isEmpty && ts > 0 { cleanDelFolderTs[norm] = ts }
         }
 
         var root: [String: Any] = [
@@ -852,6 +971,8 @@ final class CloudSyncManager {
             "deletedBookmarkIds": Array(deletedBookmarkIds),
             "onlineWorks": onlineArr,
             "deletedOnlineWorkKeys": Array(deletedOnlineWorkKeys),
+            "folderTimestamps": cleanFolderTs,
+            "deletedFolderTimestamps": cleanDelFolderTs,
             "settingsUpdatedAtMs": settingsUpdatedAtMs
         ]
         if let settings {

@@ -199,6 +199,7 @@ data class OnlineWorkRecord(
     val memoJson: String = "{}",
     val inShelf: Boolean = false,
     val tags: List<String> = emptyList(),
+    val folderPath: String = "",
     val isMarkedRead: Boolean = false,
     val addedTime: Long = System.currentTimeMillis(),
     val lastReadTime: Long = 0L,

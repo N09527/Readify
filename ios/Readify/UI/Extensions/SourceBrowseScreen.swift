@@ -16,6 +16,7 @@ final class SourceBrowseViewModel: ObservableObject {
     @Published private(set) var loading = false
     @Published private(set) var hasNextPage = false
     @Published var errorMessage: String?
+    @Published var paginationErrorMessage: String?
     @Published var challengeUrl: URL?
     @Published var filters: [SourceFilter]?
 
@@ -32,6 +33,7 @@ final class SourceBrowseViewModel: ObservableObject {
         currentPage = 0
         hasNextPage = true
         errorMessage = nil
+        paginationErrorMessage = nil
         challengeUrl = nil
         await loadNextPage()
     }
@@ -39,6 +41,7 @@ final class SourceBrowseViewModel: ObservableObject {
     func loadNextPage() async {
         guard !loading, hasNextPage else { return }
         loading = true
+        paginationErrorMessage = nil
         let token = generation
         let next = currentPage + 1
         do {
@@ -60,14 +63,16 @@ final class SourceBrowseViewModel: ObservableObject {
             }
             guard token == generation else { return }
             let known = Set(works.map(\.url))
-            works += page.mangas.filter { !known.contains($0.url) }
+            let newlyAdded = page.mangas.filter { !known.contains($0.url) }
+            works += newlyAdded
             currentPage = next
-            hasNextPage = page.hasNextPage && !page.mangas.isEmpty
+            hasNextPage = page.hasNextPage && !page.mangas.isEmpty && (!newlyAdded.isEmpty || next == 1)
             errorMessage = nil
+            paginationErrorMessage = nil
             challengeUrl = nil
-        } catch {
+        } catch let err {
             guard token == generation else { return }
-            if let hostErr = error as? HostError {
+            if let hostErr = err as? HostError {
                 if let errUrl = hostErr.url, let parsed = URL(string: errUrl),
                    (hostErr.code == "CLOUDFLARE" || hostErr.httpStatus == 403 || hostErr.httpStatus == 503) {
                     challengeUrl = parsed
@@ -76,8 +81,13 @@ final class SourceBrowseViewModel: ObservableObject {
                     challengeUrl = parsed
                 }
             }
-            errorMessage = ExtensionsModel.describe(error)
-            hasNextPage = false
+            let described = ExtensionsModel.describe(err)
+            if works.isEmpty {
+                errorMessage = described
+                hasNextPage = false
+            } else {
+                paginationErrorMessage = described
+            }
         }
         if token == generation {
             loading = false
@@ -89,8 +99,8 @@ final class SourceBrowseViewModel: ObservableObject {
         do {
             try await ExtensionRuntime.shared.start()
             filters = try await ExtensionRuntime.shared.client.filters(source.id)
-        } catch {
-            errorMessage = ExtensionsModel.describe(error)
+        } catch let err {
+            errorMessage = ExtensionsModel.describe(err)
         }
     }
 
@@ -103,6 +113,8 @@ final class SourceBrowseViewModel: ObservableObject {
 struct SourceBrowseScreen: View {
     let source: ExtensionSource
     let eInkMode: Bool
+    let coverSize: ShelfCoverSize
+    let onCoverSizeChange: (ShelfCoverSize) -> Void
     let onOpenWork: (OnlineWorkRecord) -> Void
     let onBack: () -> Void
 
@@ -112,14 +124,21 @@ struct SourceBrowseScreen: View {
     @State private var browserTarget: SourceWebBrowserTarget?
     @State private var shelfKeys: Set<String> = []
 
+    @State private var zoomToastText: String?
+    @State private var zoomToastTask: Task<Void, Never>?
+
     init(
         source: ExtensionSource,
         eInkMode: Bool,
+        coverSize: ShelfCoverSize,
+        onCoverSizeChange: @escaping (ShelfCoverSize) -> Void,
         onOpenWork: @escaping (OnlineWorkRecord) -> Void,
         onBack: @escaping () -> Void
     ) {
         self.source = source
         self.eInkMode = eInkMode
+        self.coverSize = coverSize
+        self.onCoverSizeChange = onCoverSizeChange
         self.onOpenWork = onOpenWork
         self.onBack = onBack
         _viewModel = StateObject(wrappedValue: SourceBrowseViewModel(source: source))
@@ -127,6 +146,37 @@ struct SourceBrowseScreen: View {
 
     private var bgColor: Color { eInkMode ? .white : Color(uiColor: .systemBackground) }
     private var fgColor: Color { eInkMode ? .black : .primary }
+
+    private var titleFont: Font {
+        switch coverSize {
+        case .COMPACT:
+            return .caption.weight(.medium)
+        case .STANDARD, .MEDIUM:
+            return .footnote.weight(.medium)
+        case .LARGE, .EXTRA_LARGE:
+            return .subheadline.weight(.semibold)
+        }
+    }
+
+    private func applyCoverSize(_ newSize: ShelfCoverSize, withHaptic: Bool) {
+        if withHaptic {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+            onCoverSizeChange(newSize)
+            zoomToastText = "書封尺寸：\(newSize.label)"
+        }
+        zoomToastTask?.cancel()
+        zoomToastTask = Task {
+            try? await Task.sleep(nanoseconds: 1_300_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    zoomToastText = nil
+                }
+            }
+        }
+    }
 
     var body: some View {
         ZStack {
@@ -216,67 +266,132 @@ struct SourceBrowseScreen: View {
                     }
                     Spacer()
                 } else {
-                    ScrollView {
-                        LazyVGrid(
-                            columns: [GridItem(.adaptive(minimum: 112), spacing: 12)],
-                            spacing: 14
-                        ) {
-                            ForEach(viewModel.works) { manga in
-                                let wKey = OnlineKeys.workKey(source.id, manga.url)
-                                let inShelf = shelfKeys.contains(wKey)
-                                Button {
-                                    let existing = OnlineLibraryStore.shared.getWork(wKey)
-                                    let record = (existing ?? OnlineWorkRecord(
-                                        sourceId: source.id,
-                                        sourceName: source.name,
-                                        workUrl: manga.url,
-                                        title: manga.title
-                                    )).mergedWithSourceManga(manga)
-                                    onOpenWork(record)
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        ZStack(alignment: .topLeading) {
-                                            SourceCoverView(
-                                                sourceId: source.id,
-                                                url: manga.thumbnailUrl,
-                                                eInkMode: eInkMode
-                                            )
-                                            if inShelf {
-                                                Text("已在書架")
-                                                    .font(.caption2.weight(.bold))
-                                                    .foregroundStyle(.white)
-                                                    .padding(.horizontal, 6)
-                                                    .padding(.vertical, 2)
-                                                    .background(Color.accentColor)
-                                                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                                                    .padding(4)
+                    ZStack(alignment: .top) {
+                        ScrollView {
+                            LazyVGrid(
+                                columns: [GridItem(.adaptive(minimum: coverSize.minWidth), spacing: coverSize.gridSpacing)],
+                                spacing: coverSize.gridSpacing + 2
+                            ) {
+                                ForEach(Array(viewModel.works.enumerated()), id: \.element.url) { index, manga in
+                                    let wKey = OnlineKeys.workKey(source.id, manga.url)
+                                    let inShelf = shelfKeys.contains(wKey)
+                                    Button {
+                                        let existing = OnlineLibraryStore.shared.getWork(wKey)
+                                        let record = (existing ?? OnlineWorkRecord(
+                                            sourceId: source.id,
+                                            sourceName: source.name,
+                                            workUrl: manga.url,
+                                            title: manga.title
+                                        )).mergedWithSourceManga(manga)
+                                        onOpenWork(record)
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            ZStack(alignment: .topLeading) {
+                                                SourceCoverView(
+                                                    sourceId: source.id,
+                                                    url: manga.thumbnailUrl,
+                                                    eInkMode: eInkMode
+                                                )
+                                                .clipShape(RoundedRectangle(cornerRadius: coverSize.cornerRadius))
+
+                                                if inShelf {
+                                                    Text("已在書架")
+                                                        .font(.caption2.weight(.bold))
+                                                        .foregroundStyle(.white)
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 2)
+                                                        .background(Color.accentColor)
+                                                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                                                        .padding(4)
+                                                }
                                             }
+                                            Text(verbatim: manga.title)
+                                                .font(titleFont)
+                                                .foregroundStyle(fgColor)
+                                                .lineLimit(2)
+                                                .multilineTextAlignment(.leading)
                                         }
-                                        Text(verbatim: manga.title)
-                                            .font(.caption.weight(.medium))
-                                            .foregroundStyle(fgColor)
-                                            .lineLimit(2)
-                                            .multilineTextAlignment(.leading)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .onAppear {
+                                        let threshold = max(0, viewModel.works.count - 6)
+                                        if index >= threshold,
+                                           viewModel.hasNextPage,
+                                           !viewModel.loading,
+                                           viewModel.paginationErrorMessage == nil {
+                                            Task { await viewModel.loadNextPage() }
+                                        }
                                     }
                                 }
-                                .buttonStyle(.plain)
+                            }
+                            .padding(14)
+
+                            if viewModel.loading {
+                                HStack(spacing: 8) {
+                                    ProgressView()
+                                    Text("正在自動載入下一頁…")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.bottom, 22)
+                            } else if let pageErr = viewModel.paginationErrorMessage {
+                                VStack(spacing: 8) {
+                                    Text(pageErr)
+                                        .font(.caption)
+                                        .foregroundStyle(.red)
+                                        .multilineTextAlignment(.center)
+                                        .padding(.horizontal, 20)
+                                    HStack(spacing: 10) {
+                                        Button("重試載入下一頁") {
+                                            Task { await viewModel.loadNextPage() }
+                                        }
+                                        .buttonStyle(.bordered)
+
+                                        let fallbackURL = viewModel.challengeUrl ?? source.baseUrl.flatMap(URL.init(string:))
+                                        if let fallbackURL, fallbackURL.scheme?.hasPrefix("http") == true {
+                                            Button("開啟網站瀏覽器") {
+                                                browserTarget = SourceWebBrowserTarget(title: source.name, url: fallbackURL)
+                                            }
+                                            .buttonStyle(.borderedProminent)
+                                        }
+                                    }
+                                }
+                                .padding(.bottom, 22)
+                            } else if viewModel.hasNextPage {
+                                Button("載入下一頁") {
+                                    Task { await viewModel.loadNextPage() }
+                                }
+                                .buttonStyle(.bordered)
+                                .padding(.bottom, 22)
                                 .onAppear {
-                                    if manga.url == viewModel.works.last?.url {
+                                    if !viewModel.loading && viewModel.paginationErrorMessage == nil {
                                         Task { await viewModel.loadNextPage() }
                                     }
                                 }
                             }
                         }
-                        .padding(14)
+                        .background(
+                            BookshelfPinchDetector(
+                                isEnabled: !showFilterSheet && !showPreferencesSheet && browserTarget == nil,
+                                onStepLarger: {
+                                    let next = coverSize.stepLarger()
+                                    if next != coverSize {
+                                        applyCoverSize(next, withHaptic: true)
+                                    }
+                                },
+                                onStepSmaller: {
+                                    let prev = coverSize.stepSmaller()
+                                    if prev != coverSize {
+                                        applyCoverSize(prev, withHaptic: true)
+                                    }
+                                }
+                            )
+                        )
 
-                        if viewModel.loading {
-                            ProgressView().padding(.bottom, 20)
-                        } else if viewModel.hasNextPage {
-                            Button("載入更多") {
-                                Task { await viewModel.loadNextPage() }
-                            }
-                            .buttonStyle(.bordered)
-                            .padding(.bottom, 20)
+                        if let toast = zoomToastText {
+                            ToastBannerView(message: toast)
+                                .padding(.top, 10)
+                                .transition(.opacity)
                         }
                     }
                 }
@@ -330,12 +445,35 @@ struct SourceBrowseScreen: View {
                     .font(.headline.weight(.bold))
                     .foregroundStyle(fgColor)
                     .lineLimit(1)
-                Text(verbatim: source.lang.uppercased())
+                Text(verbatim: "\(source.lang.uppercased()) · 書封：\(coverSize.label)")
                     .font(.caption)
                     .foregroundStyle(fgColor.opacity(0.65))
+                    .lineLimit(1)
             }
 
             Spacer()
+
+            Menu {
+                Section("書封大小（亦支援雙指縮放）") {
+                    ForEach(ShelfCoverSize.allCases) { sizeOpt in
+                        let labelText = sizeOpt == .STANDARD ? "\(sizeOpt.label)（預設）" : sizeOpt.label
+                        Button {
+                            applyCoverSize(sizeOpt, withHaptic: true)
+                        } label: {
+                            if coverSize == sizeOpt {
+                                Label(labelText, systemImage: "checkmark")
+                            } else {
+                                Text(labelText)
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: "square.grid.2x2")
+                    .font(.system(size: 17))
+                    .foregroundStyle(fgColor)
+                    .frame(width: 34, height: 34)
+            }
 
             Button {
                 showFilterSheet = true

@@ -190,6 +190,7 @@ final class AppRepository: @unchecked Sendable {
                 parsedTags = []
             }
 
+            let parsedFolderPath = FolderPaths.normalize((obj["folderPath"] as? String) ?? "")
             let coverRaw = (obj["coverPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let now = BookItem.nowMs()
 
@@ -202,6 +203,7 @@ final class AppRepository: @unchecked Sendable {
                 localPath: localPath,
                 coverPath: (coverRaw?.isEmpty == false) ? coverRaw : nil,
                 tags: parsedTags,
+                folderPath: parsedFolderPath,
                 lastChapterIndex: lastCh,
                 lastCharOffset: lastOff,
                 lastPageIndex: lastPg,
@@ -237,6 +239,7 @@ final class AppRepository: @unchecked Sendable {
                 "localPath": b.localPath,
                 "coverPath": b.coverPath ?? "",
                 "tags": sanitizeTags(b.tags),
+                "folderPath": FolderPaths.normalize(b.folderPath),
                 "lastChapterIndex": b.lastChapterIndex,
                 "lastCharOffset": b.lastCharOffset,
                 "lastPageIndex": b.lastPageIndex,
@@ -270,6 +273,7 @@ final class AppRepository: @unchecked Sendable {
         displayName: String,
         sizeBytes: Int64,
         format: BookFormat,
+        folderPath: String = "",
         moveInsteadOfCopy: Bool = false
     ) throws -> BookItem {
         let rawExt = URL(fileURLWithPath: displayName).pathExtension.lowercased()
@@ -335,6 +339,7 @@ final class AppRepository: @unchecked Sendable {
             localPath: relativeBookPath,
             coverPath: relativeCoverPath,
             tags: [],
+            folderPath: FolderPaths.normalize(folderPath),
             lastReadTime: now,
             addedTime: now,
             sourceFileName: displayName,
@@ -345,12 +350,14 @@ final class AppRepository: @unchecked Sendable {
 
     func importBooksFromURLs(
         _ urls: [URL],
+        targetFolderPath: String = "",
         onProgress: @escaping @Sendable (Int, Int, String) async -> Void
     ) async -> BatchImportResult {
         guard !urls.isEmpty else {
             return BatchImportResult(importedCount: 0, skippedDuplicateCount: 0, unsupportedCount: 0, failedCount: 0)
         }
 
+        let normTargetFolder = FolderPaths.normalize(targetFolderPath)
         return await Task.detached(priority: .userInitiated) { [self] in
             var currentBooks = self.loadBooks()
             var imported = 0
@@ -385,6 +392,7 @@ final class AppRepository: @unchecked Sendable {
                         displayName: displayName,
                         sizeBytes: sizeBytes,
                         format: format,
+                        folderPath: normTargetFolder,
                         moveInsteadOfCopy: isInboxItem
                     )
                     currentBooks.insert(item, at: 0)
@@ -400,6 +408,9 @@ final class AppRepository: @unchecked Sendable {
 
             if imported > 0 {
                 self.saveBooks(currentBooks)
+                if !normTargetFolder.isEmpty {
+                    self.registerFolders([normTargetFolder])
+                }
             }
             return BatchImportResult(
                 importedCount: imported,
@@ -413,11 +424,16 @@ final class AppRepository: @unchecked Sendable {
 
     func importBooksFromFolderURL(
         _ folderURL: URL,
+        targetParentFolder: String = "",
         onProgress: @escaping @Sendable (Int, Int, String) async -> Void
     ) async -> BatchImportResult {
         await Task.detached(priority: .userInitiated) { [self] in
             let scoped = folderURL.startAccessingSecurityScopedResource()
             defer { if scoped { folderURL.stopAccessingSecurityScopedResource() } }
+
+            let rawRootName = folderURL.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rootFolderName = FolderPaths.sanitizeSegmentName(rawRootName.isEmpty ? "匯入資料夾" : rawRootName)
+            let baseFolderPath = FolderPaths.joinSegment(targetParentFolder, rootFolderName)
 
             var candidates: [FolderFileCandidate] = []
             self.collectFolderBooksRecursively(
@@ -433,6 +449,7 @@ final class AppRepository: @unchecked Sendable {
             candidates.sort { NaturalSort.lessThan($0.relativePath, $1.relativePath) }
 
             var currentBooks = self.loadBooks()
+            var touchedFolders: Set<String> = baseFolderPath.isEmpty ? [] : [baseFolderPath]
             var imported = 0
             var skippedDup = 0
             var failed = 0
@@ -441,7 +458,24 @@ final class AppRepository: @unchecked Sendable {
             for (idx, candidate) in candidates.enumerated() {
                 await onProgress(idx + 1, candidates.count, candidate.displayName)
                 guard let format = Self.resolveSupportedFormat(fileName: candidate.displayName) else { continue }
+                let relativeSubDir: String = {
+                    guard let slash = candidate.relativePath.lastIndex(of: "/") else { return "" }
+                    return String(candidate.relativePath[..<slash])
+                }()
+                let itemFolderPath = FolderPaths.join(baseFolderPath, relativeSubDir)
+                if !itemFolderPath.isEmpty {
+                    touchedFolders.insert(itemFolderPath)
+                }
+
                 if self.isDuplicateBook(existing: currentBooks, displayName: candidate.displayName, sizeBytes: candidate.sizeBytes) {
+                    if let dupIdx = currentBooks.firstIndex(where: { item in
+                        item.sourceFileName.caseInsensitiveCompare(candidate.displayName) == .orderedSame &&
+                            (candidate.sizeBytes <= 0 || item.fileSizeBytes <= 0 || item.fileSizeBytes == candidate.sizeBytes)
+                    }), currentBooks[dupIdx].folderPath.isEmpty && !itemFolderPath.isEmpty {
+                        currentBooks[dupIdx].folderPath = itemFolderPath
+                        currentBooks[dupIdx].lastReadTime = BookItem.nowMs()
+                        self.saveBooks(currentBooks)
+                    }
                     skippedDup += 1
                     continue
                 }
@@ -454,7 +488,8 @@ final class AppRepository: @unchecked Sendable {
                         sourceURL: candidate.url,
                         displayName: candidate.displayName,
                         sizeBytes: candidate.sizeBytes,
-                        format: format
+                        format: format,
+                        folderPath: itemFolderPath
                     )
                     currentBooks.insert(item, at: 0)
                     imported += 1
@@ -469,6 +504,9 @@ final class AppRepository: @unchecked Sendable {
 
             if imported > 0 {
                 self.saveBooks(currentBooks)
+            }
+            if !touchedFolders.isEmpty && (imported > 0 || skippedDup > 0) {
+                self.registerFolders(Array(touchedFolders))
             }
             return BatchImportResult(
                 importedCount: imported,
@@ -711,10 +749,12 @@ final class AppRepository: @unchecked Sendable {
 
     func updateBookTags(bookId: String, newTags: [String]) {
         let clean = sanitizeTags(newTags)
+        let now = BookItem.nowMs()
         let updated = loadBooks().map { book -> BookItem in
             guard book.id == bookId else { return book }
             var copy = book
             copy.tags = clean
+            copy.lastReadTime = now
             return copy
         }
         saveBooks(updated)
@@ -724,10 +764,12 @@ final class AppRepository: @unchecked Sendable {
     func addTagsToBooks(_ bookIds: Set<String>, tagsToAdd: [String]) {
         let clean = sanitizeTags(tagsToAdd)
         guard !bookIds.isEmpty && !clean.isEmpty else { return }
+        let now = BookItem.nowMs()
         let updated = loadBooks().map { book -> BookItem in
             guard bookIds.contains(book.id) else { return book }
             var copy = book
             copy.tags = sanitizeTags(book.tags + clean)
+            copy.lastReadTime = now
             return copy
         }
         saveBooks(updated)
@@ -737,10 +779,12 @@ final class AppRepository: @unchecked Sendable {
     func removeTagsFromBooks(_ bookIds: Set<String>, tagsToRemove: [String]) {
         let removeSet = Set(sanitizeTags(tagsToRemove))
         guard !bookIds.isEmpty && !removeSet.isEmpty else { return }
+        let now = BookItem.nowMs()
         let updated = loadBooks().map { book -> BookItem in
             guard bookIds.contains(book.id) else { return book }
             var copy = book
             copy.tags = book.tags.filter { !removeSet.contains($0) }
+            copy.lastReadTime = now
             return copy
         }
         saveBooks(updated)
@@ -755,6 +799,233 @@ final class AppRepository: @unchecked Sendable {
             return copy
         }
         saveBooks(updated)
+    }
+
+    // MARK: - Bookshelf Multi-Level Folders
+
+    func loadSavedFolderTimestamps() -> [String: Int64] {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        let meta = loadSyncMetaDict()
+        var out: [String: Int64] = [:]
+        if let dict = meta["savedFolderTimestamps"] as? [String: Any] {
+            for (raw, val) in dict {
+                let norm = FolderPaths.normalize(raw)
+                let ts = (val as? NSNumber)?.int64Value ?? 1
+                if !norm.isEmpty {
+                    out[norm] = max(out[norm] ?? 0, max(1, ts))
+                }
+            }
+        }
+        if let legacy = meta["savedFolders"] as? [String] {
+            for raw in legacy {
+                let norm = FolderPaths.normalize(raw)
+                if !norm.isEmpty && out[norm] == nil {
+                    out[norm] = 1
+                }
+            }
+        }
+        return out
+    }
+
+    func saveSavedFolderTimestamps(_ map: [String: Int64]) {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        var meta = loadSyncMetaDict()
+        var clean: [String: Int64] = [:]
+        for (path, ts) in map {
+            let norm = FolderPaths.normalize(path)
+            if !norm.isEmpty && ts > 0 {
+                clean[norm] = ts
+            }
+        }
+        meta["savedFolderTimestamps"] = clean
+        meta.removeValue(forKey: "savedFolders")
+        saveSyncMetaDict(meta)
+    }
+
+    func loadDeletedFolderTimestamps() -> [String: Int64] {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        guard let dict = loadSyncMetaDict()["deletedFolderTimestamps"] as? [String: Any] else {
+            return [:]
+        }
+        var out: [String: Int64] = [:]
+        for (raw, val) in dict {
+            let norm = FolderPaths.normalize(raw)
+            let ts = (val as? NSNumber)?.int64Value ?? 1
+            if !norm.isEmpty {
+                out[norm] = max(out[norm] ?? 0, max(1, ts))
+            }
+        }
+        return out
+    }
+
+    func saveDeletedFolderTimestamps(_ map: [String: Int64]) {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        var meta = loadSyncMetaDict()
+        var clean: [String: Int64] = [:]
+        for (path, ts) in map {
+            let norm = FolderPaths.normalize(path)
+            if !norm.isEmpty && ts > 0 {
+                clean[norm] = ts
+            }
+        }
+        meta["deletedFolderTimestamps"] = clean
+        saveSyncMetaDict(meta)
+    }
+
+    func loadSavedFolders() -> Set<String> {
+        Set(loadSavedFolderTimestamps().keys)
+    }
+
+    func registerFolders(_ paths: [String]) {
+        let expanded = Array(Set(paths.flatMap { FolderPaths.ancestorsAndSelf($0) }))
+        guard !expanded.isEmpty else { return }
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        let now = BookItem.nowMs()
+        var saved = loadSavedFolderTimestamps()
+        var deleted = loadDeletedFolderTimestamps()
+        for p in expanded {
+            saved[p] = now
+            deleted.removeValue(forKey: p)
+        }
+        saveSavedFolderTimestamps(saved)
+        saveDeletedFolderTimestamps(deleted)
+    }
+
+    @discardableResult
+    func createFolder(_ folderPath: String) -> String {
+        let norm = FolderPaths.normalize(folderPath)
+        guard !norm.isEmpty else { return "" }
+        registerFolders([norm])
+        return norm
+    }
+
+    func moveBooksToFolder(_ bookIds: Set<String>, targetFolderPath: String) {
+        guard !bookIds.isEmpty else { return }
+        let normTarget = FolderPaths.normalize(targetFolderPath)
+        if !normTarget.isEmpty {
+            registerFolders([normTarget])
+        }
+        let now = BookItem.nowMs()
+        let updated = loadBooks().map { book -> BookItem in
+            guard bookIds.contains(book.id) else { return book }
+            var copy = book
+            copy.folderPath = normTarget
+            copy.lastReadTime = now
+            return copy
+        }
+        saveBooks(updated)
+        OnlineLibraryStore.shared.handleShelfBookFoldersUpdated(bookIds, repository: self)
+    }
+
+    @discardableResult
+    func renameFolder(oldFolderPath: String, newSegmentName: String) -> String {
+        let oldNorm = FolderPaths.normalize(oldFolderPath)
+        let cleanSeg = FolderPaths.sanitizeSegmentName(newSegmentName)
+        guard !oldNorm.isEmpty && !cleanSeg.isEmpty else { return oldNorm }
+        let newNorm = FolderPaths.joinSegment(FolderPaths.parentOf(oldNorm), cleanSeg)
+        guard newNorm != oldNorm else { return oldNorm }
+        rewriteFolderPrefixInternal(oldNorm: oldNorm, newNorm: newNorm)
+        return newNorm
+    }
+
+    @discardableResult
+    func moveFolder(oldFolderPath: String, newParentFolderPath: String) -> String {
+        let oldNorm = FolderPaths.normalize(oldFolderPath)
+        let parentNorm = FolderPaths.normalize(newParentFolderPath)
+        guard !oldNorm.isEmpty else { return "" }
+        if parentNorm == oldNorm || FolderPaths.isStrictDescendant(parentNorm, oldNorm) {
+            return oldNorm
+        }
+        let newNorm = FolderPaths.joinSegment(parentNorm, FolderPaths.nameOf(oldNorm))
+        guard newNorm != oldNorm else { return oldNorm }
+        rewriteFolderPrefixInternal(oldNorm: oldNorm, newNorm: newNorm)
+        return newNorm
+    }
+
+    func deleteFolder(_ folderPath: String, deleteBooksInside: Bool) {
+        let oldNorm = FolderPaths.normalize(folderPath)
+        guard !oldNorm.isEmpty else { return }
+        if !deleteBooksInside {
+            let parentNorm = FolderPaths.parentOf(oldNorm)
+            rewriteFolderPrefixInternal(oldNorm: oldNorm, newNorm: parentNorm)
+            return
+        }
+        let currentBooks = loadBooks()
+        let targetBookIds = Set(
+            currentBooks
+                .filter { FolderPaths.isInsideOrEqual($0.folderPath, oldNorm) }
+                .map(\.id)
+        )
+        if !targetBookIds.isEmpty {
+            deleteBooks(targetBookIds)
+        }
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        let now = BookItem.nowMs()
+        var saved = loadSavedFolderTimestamps()
+        var deleted = loadDeletedFolderTimestamps()
+        let allKnown = Set(
+            Array(saved.keys) +
+                currentBooks.flatMap { FolderPaths.ancestorsAndSelf($0.folderPath) } +
+                [oldNorm]
+        ).filter { FolderPaths.isInsideOrEqual($0, oldNorm) }
+        for f in allKnown {
+            saved.removeValue(forKey: f)
+            deleted[f] = now
+        }
+        saveSavedFolderTimestamps(saved)
+        saveDeletedFolderTimestamps(deleted)
+    }
+
+    private func rewriteFolderPrefixInternal(oldNorm: String, newNorm: String) {
+        let now = BookItem.nowMs()
+        let currentBooks = loadBooks()
+        var affectedIds: Set<String> = []
+        let updatedBooks = currentBooks.map { book -> BookItem in
+            guard FolderPaths.isInsideOrEqual(book.folderPath, oldNorm) else { return book }
+            affectedIds.insert(book.id)
+            var copy = book
+            copy.folderPath = FolderPaths.rewritePrefix(book.folderPath, oldPrefix: oldNorm, newPrefix: newNorm)
+            copy.lastReadTime = now
+            return copy
+        }
+        if !affectedIds.isEmpty {
+            saveBooks(updatedBooks)
+            OnlineLibraryStore.shared.handleShelfBookFoldersUpdated(affectedIds, repository: self)
+        }
+
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        var saved = loadSavedFolderTimestamps()
+        var deleted = loadDeletedFolderTimestamps()
+        let previousSubtree = Set(
+            Array(saved.keys) +
+                currentBooks.flatMap { FolderPaths.ancestorsAndSelf($0.folderPath) } +
+                [oldNorm]
+        ).filter { FolderPaths.isInsideOrEqual($0, oldNorm) }
+
+        for f in previousSubtree {
+            saved.removeValue(forKey: f)
+            deleted[f] = now
+        }
+        for f in previousSubtree {
+            let rewritten = FolderPaths.rewritePrefix(f, oldPrefix: oldNorm, newPrefix: newNorm)
+            for anc in FolderPaths.ancestorsAndSelf(rewritten) {
+                saved[anc] = now + 1
+                deleted.removeValue(forKey: anc)
+            }
+        }
+        for anc in FolderPaths.ancestorsAndSelf(newNorm) {
+            saved[anc] = now + 1
+            deleted.removeValue(forKey: anc)
+        }
+        saveSavedFolderTimestamps(saved)
+        saveDeletedFolderTimestamps(deleted)
     }
 
     // MARK: - Bookmarks

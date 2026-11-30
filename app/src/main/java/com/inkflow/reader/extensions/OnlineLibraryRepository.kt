@@ -5,6 +5,7 @@ import com.inkflow.reader.data.AppRepository
 import com.inkflow.reader.model.BookContentType
 import com.inkflow.reader.model.BookFormat
 import com.inkflow.reader.model.BookItem
+import com.inkflow.reader.model.FolderPaths
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -103,6 +104,7 @@ class OnlineLibraryRepository private constructor(private val appContext: Contex
         work: OnlineWorkRecord,
         inShelf: Boolean,
         tags: List<String> = work.tags,
+        folderPath: String = work.folderPath,
         coverBytes: ByteArray? = null,
         appRepository: AppRepository,
     ): OnlineWorkRecord = synchronized(lock) {
@@ -110,6 +112,7 @@ class OnlineLibraryRepository private constructor(private val appContext: Contex
         val updated = work.copy(
             inShelf = inShelf,
             tags = appRepository.sanitizeTags(tags),
+            folderPath = if (inShelf) FolderPaths.normalize(folderPath) else "",
             addedTime = if (inShelf && !work.inShelf) now else work.addedTime,
             lastReadTime = maxOf(work.lastReadTime, now),
         )
@@ -204,7 +207,7 @@ class OnlineLibraryRepository private constructor(private val appContext: Contex
             if (work.bookId in deletedBookIds && work.inShelf) {
                 changed = true
                 deletedWorkKeys = deletedWorkKeys + work.syncKey
-                work.copy(inShelf = false, lastReadTime = System.currentTimeMillis())
+                work.copy(inShelf = false, folderPath = "", lastReadTime = System.currentTimeMillis())
             } else {
                 work
             }
@@ -224,6 +227,27 @@ class OnlineLibraryRepository private constructor(private val appContext: Contex
             if (work.bookId in bookIds && shelfBook != null && shelfBook.tags != work.tags) {
                 changed = true
                 work.copy(tags = shelfBook.tags, lastReadTime = System.currentTimeMillis())
+            } else {
+                work
+            }
+        }
+        if (changed) {
+            _worksFlow.value = nextMap
+            saveToDiskLocked()
+        }
+    }
+
+    fun handleShelfBookFoldersUpdated(bookIds: Set<String>, appRepository: AppRepository) = synchronized(lock) {
+        if (bookIds.isEmpty()) return
+        val shelfById = appRepository.loadBooks().associateBy { it.id }
+        val now = System.currentTimeMillis()
+        var changed = false
+        val nextMap = _worksFlow.value.mapValues { (_, work) ->
+            val shelfBook = shelfById[work.bookId]
+            val normFolder = shelfBook?.let { FolderPaths.normalize(it.folderPath) }
+            if (work.bookId in bookIds && normFolder != null && normFolder != FolderPaths.normalize(work.folderPath)) {
+                changed = true
+                work.copy(folderPath = normFolder, lastReadTime = now)
             } else {
                 work
             }
@@ -333,6 +357,9 @@ class OnlineLibraryRepository private constructor(private val appContext: Contex
         val prog = work.computedReadingProgress
         val anyStarted = prog > 0f || work.chapterProgress.values.any { it.read || it.lastPageRead > 0 }
         val authorText = work.author?.takeIf { it.isNotBlank() } ?: work.sourceName
+        val resolvedFolder = FolderPaths.normalize(
+            work.folderPath.ifBlank { existing?.folderPath.orEmpty() }
+        )
         return BookItem(
             id = work.bookId,
             title = work.title,
@@ -342,6 +369,7 @@ class OnlineLibraryRepository private constructor(private val appContext: Contex
             localPath = work.workKey,
             coverPath = resolvedCover,
             tags = appRepository.sanitizeTags(work.tags),
+            folderPath = resolvedFolder,
             lastChapterIndex = lastChapterIndexOverride ?: existing?.lastChapterIndex ?: 0,
             lastCharOffset = 0,
             lastPageIndex = lastPageOverride ?: existing?.lastPageIndex ?: 0,

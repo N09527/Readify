@@ -946,6 +946,7 @@ class ExtensionManager private constructor(private val appContext: Context) {
                     localPath = cbzFile.absolutePath,
                     coverPath = coverPath,
                     tags = repository.sanitizeTags(work.tags + listOf(work.sourceName)),
+                    folderPath = com.inkflow.reader.model.FolderPaths.normalize(work.folderPath),
                     addedTime = System.currentTimeMillis(),
                     lastReadTime = System.currentTimeMillis(),
                     sourceFileName = "${safeTitle.replace(Regex("[\\\\/:*?\"<>|]"), "_")}.cbz",

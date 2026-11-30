@@ -5,8 +5,10 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -226,55 +228,147 @@ fun OnlineReaderScreen(
             }
             pages.isNotEmpty() && source != null -> {
                 if (isVerticalScrollMode) {
-                    LazyColumn(
-                        state = verticalListState,
+                    var stripScale by remember(currentChapter.url) { mutableFloatStateOf(1f) }
+                    var stripOffset by remember(currentChapter.url) { mutableStateOf(Offset.Zero) }
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(Unit) {
-                                detectTapGestures(onTap = { showMenu = !showMenu })
+                            .pointerInput(currentChapter.url) {
+                                val touchSlop = viewConfiguration.touchSlop
+                                awaitEachGesture {
+                                    var panStarted = false
+                                    var panAccum = Offset.Zero
+                                    do {
+                                        val event = awaitPointerEvent()
+                                        val pressedCount = event.changes.count { it.pressed }
+                                        if (pressedCount >= 2) {
+                                            val zoom = event.calculateZoom()
+                                            val pan = event.calculatePan()
+                                            val nextScale = (stripScale * zoom).coerceIn(1f, 4f)
+                                            if (nextScale <= 1.02f) {
+                                                stripScale = 1f
+                                                stripOffset = Offset.Zero
+                                            } else {
+                                                stripScale = nextScale
+                                                val maxX = size.width * (nextScale - 1f) / 2f
+                                                val maxY = size.height * (nextScale - 1f) / 2f
+                                                val consumedList = verticalListState.dispatchRawDelta(-pan.y / nextScale)
+                                                val leftoverY = pan.y + consumedList * nextScale
+                                                stripOffset = Offset(
+                                                    x = (stripOffset.x + pan.x).coerceIn(-maxX, maxX),
+                                                    y = (stripOffset.y + leftoverY).coerceIn(-maxY, maxY),
+                                                )
+                                            }
+                                            event.changes.forEach { it.consume() }
+                                        } else if (pressedCount == 1 && stripScale > 1.02f) {
+                                            val pan = event.calculatePan()
+                                            if (pan != Offset.Zero) {
+                                                panAccum += pan
+                                                if (panStarted || panAccum.getDistance() > touchSlop) {
+                                                    panStarted = true
+                                                    val maxX = size.width * (stripScale - 1f) / 2f
+                                                    val maxY = size.height * (stripScale - 1f) / 2f
+                                                    val consumedList = verticalListState.dispatchRawDelta(-pan.y / stripScale)
+                                                    val leftoverY = pan.y + consumedList * stripScale
+                                                    stripOffset = Offset(
+                                                        x = (stripOffset.x + pan.x).coerceIn(-maxX, maxX),
+                                                        y = (stripOffset.y + leftoverY).coerceIn(-maxY, maxY),
+                                                    )
+                                                    event.changes.forEach { it.consume() }
+                                                }
+                                            }
+                                        }
+                                    } while (event.changes.any { it.pressed })
+                                }
                             }
                     ) {
-                        itemsIndexed(pages, key = { idx, _ -> idx }) { _, page ->
-                            OnlinePageImageItem(
-                                source = source,
-                                page = page,
-                                extensionManager = extensionManager,
-                                eInkMode = settings.eInkMode,
-                                enableZoom = false,
-                                onCenterTap = { showMenu = !showMenu },
-                                onLeftTap = {},
-                                onRightTap = {},
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .wrapContentHeight(),
-                            )
-                        }
-                        if (nextStoryChapter != null) {
-                            item(key = "next_ch_footer") {
-                                Box(
+                        LazyColumn(
+                            state = verticalListState,
+                            userScrollEnabled = stripScale <= 1.02f,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    scaleX = stripScale
+                                    scaleY = stripScale
+                                    translationX = stripOffset.x
+                                    translationY = stripOffset.y
+                                }
+                                .pointerInput(Unit) {
+                                    detectTapGestures(
+                                        onDoubleTap = {
+                                            if (stripScale > 1.05f) {
+                                                stripScale = 1f
+                                                stripOffset = Offset.Zero
+                                            } else {
+                                                stripScale = 2.0f
+                                            }
+                                        },
+                                        onTap = { showMenu = !showMenu },
+                                    )
+                                }
+                        ) {
+                            itemsIndexed(pages, key = { idx, _ -> idx }) { _, page ->
+                                OnlinePageImageItem(
+                                    source = source,
+                                    page = page,
+                                    extensionManager = extensionManager,
+                                    eInkMode = settings.eInkMode,
+                                    enableZoom = false,
+                                    isCurrentPage = true,
+                                    onZoomedChanged = {},
+                                    onDoubleTapOverride = {
+                                        if (stripScale > 1.05f) {
+                                            stripScale = 1f
+                                            stripOffset = Offset.Zero
+                                        } else {
+                                            stripScale = 2.0f
+                                        }
+                                    },
+                                    onCenterTap = { showMenu = !showMenu },
+                                    onLeftTap = {},
+                                    onRightTap = {},
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(24.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Button(onClick = { currentChapter = nextStoryChapter }) {
-                                        Text("下一話：${nextStoryChapter.name}")
+                                        .wrapContentHeight(),
+                                )
+                            }
+                            if (nextStoryChapter != null) {
+                                item(key = "next_ch_footer") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(24.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Button(onClick = { currentChapter = nextStoryChapter }) {
+                                            Text("下一話：${nextStoryChapter.name}")
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 } else {
+                    var activePagerZoomed by remember(currentChapter.url, pagerState.currentPage) {
+                        mutableStateOf(false)
+                    }
                     HorizontalPager(
                         state = pagerState,
+                        userScrollEnabled = !activePagerZoomed,
                         modifier = Modifier.fillMaxSize(),
                     ) { pageIdx ->
+                        val isCurrent = pageIdx == pagerState.currentPage
                         OnlinePageImageItem(
                             source = source,
                             page = pages[pageIdx],
                             extensionManager = extensionManager,
                             eInkMode = settings.eInkMode,
                             enableZoom = true,
+                            isCurrentPage = isCurrent,
+                            onZoomedChanged = { zoomed ->
+                                if (isCurrent) activePagerZoomed = zoomed
+                            },
+                            onDoubleTapOverride = null,
                             onCenterTap = { showMenu = !showMenu },
                             onLeftTap = {
                                 if (pageIdx > 0) {
@@ -399,6 +493,9 @@ private fun OnlinePageImageItem(
     extensionManager: ExtensionManager,
     eInkMode: Boolean,
     enableZoom: Boolean,
+    isCurrentPage: Boolean,
+    onZoomedChanged: (Boolean) -> Unit,
+    onDoubleTapOverride: (() -> Unit)?,
     onCenterTap: () -> Unit,
     onLeftTap: () -> Unit,
     onRightTap: () -> Unit,
@@ -410,6 +507,19 @@ private fun OnlinePageImageItem(
 
     var scale by remember(page.index) { mutableFloatStateOf(1f) }
     var offset by remember(page.index) { mutableStateOf(Offset.Zero) }
+    val currentOnZoomedChanged = rememberUpdatedState(onZoomedChanged)
+
+    LaunchedEffect(isCurrentPage) {
+        if (!isCurrentPage && (scale != 1f || offset != Offset.Zero)) {
+            scale = 1f
+            offset = Offset.Zero
+            currentOnZoomedChanged.value(false)
+        }
+    }
+
+    LaunchedEffect(scale) {
+        currentOnZoomedChanged.value(scale > 1.02f)
+    }
 
     LaunchedEffect(source.id, page.index, page.url, reloadTick) {
         pageError = null
@@ -426,7 +536,7 @@ private fun OnlinePageImageItem(
 
     Box(
         modifier = modifier
-            .pointerInput(enableZoom) {
+            .pointerInput(enableZoom, onDoubleTapOverride) {
                 detectTapGestures(
                     onDoubleTap = {
                         if (enableZoom) {
@@ -436,12 +546,14 @@ private fun OnlinePageImageItem(
                             } else {
                                 scale = 2.2f
                             }
+                        } else {
+                            onDoubleTapOverride?.invoke()
                         }
                     },
                     onTap = { tapPos ->
                         val w = size.width.toFloat().coerceAtLeast(1f)
                         when {
-                            !enableZoom -> onCenterTap()
+                            !enableZoom || scale > 1.02f -> onCenterTap()
                             tapPos.x < w * 0.3f -> onLeftTap()
                             tapPos.x > w * 0.7f -> onRightTap()
                             else -> onCenterTap()
@@ -450,15 +562,49 @@ private fun OnlinePageImageItem(
                 )
             }
             .then(
-                if (enableZoom && scale > 1.01f) {
-                    Modifier.pointerInput(Unit) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            scale = (scale * zoom).coerceIn(1f, 4f)
-                            if (scale <= 1.02f) {
-                                offset = Offset.Zero
-                            } else {
-                                offset += pan
-                            }
+                if (enableZoom) {
+                    Modifier.pointerInput(page.index) {
+                        val touchSlop = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            var panStarted = false
+                            var panAccum = Offset.Zero
+                            do {
+                                val event = awaitPointerEvent()
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount >= 2) {
+                                    val zoom = event.calculateZoom()
+                                    val pan = event.calculatePan()
+                                    val nextScale = (scale * zoom).coerceIn(1f, 4f)
+                                    if (nextScale <= 1.02f) {
+                                        scale = 1f
+                                        offset = Offset.Zero
+                                    } else {
+                                        scale = nextScale
+                                        val maxX = size.width * (nextScale - 1f) / 2f
+                                        val maxY = size.height * (nextScale - 1f) / 2f
+                                        offset = Offset(
+                                            x = (offset.x + pan.x).coerceIn(-maxX, maxX),
+                                            y = (offset.y + pan.y).coerceIn(-maxY, maxY),
+                                        )
+                                    }
+                                    event.changes.forEach { it.consume() }
+                                } else if (pressedCount == 1 && scale > 1.02f) {
+                                    val pan = event.calculatePan()
+                                    if (pan != Offset.Zero) {
+                                        panAccum += pan
+                                        if (panStarted || panAccum.getDistance() > touchSlop) {
+                                            panStarted = true
+                                            val maxX = size.width * (scale - 1f) / 2f
+                                            val maxY = size.height * (scale - 1f) / 2f
+                                            offset = Offset(
+                                                x = (offset.x + pan.x).coerceIn(-maxX, maxX),
+                                                y = (offset.y + pan.y).coerceIn(-maxY, maxY),
+                                            )
+                                            event.changes.forEach { it.consume() }
+                                        }
+                                    }
+                                }
+                            } while (event.changes.any { it.pressed })
                         }
                     }
                 } else Modifier

@@ -410,6 +410,8 @@ struct OnlineReaderScreen: View {
     @State private var errorMessage: String?
     @State private var showMenu = false
     @State private var isVerticalScrollMode = false
+    @State private var stripScale: CGFloat = 1.0
+    @State private var stripBaseScale: CGFloat = 1.0
 
     init(
         initialWork: OnlineWorkRecord,
@@ -489,35 +491,61 @@ struct OnlineReaderScreen: View {
                 }
             } else if !pages.isEmpty {
                 if isVerticalScrollMode {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            LazyVStack(spacing: 0) {
-                                ForEach(pages) { page in
-                                    OnlineZoomablePageView(
-                                        sourceId: currentWork.sourceId,
-                                        page: page,
-                                        eInkMode: settings.eInkMode,
-                                        fitHeight: false,
-                                        onToggleMenu: toggleMenu
-                                    )
-                                    .id(page.index)
-                                    .onAppear {
-                                        currentPageIndex = page.index
-                                        persistProgress(page.index)
+                    GeometryReader { geo in
+                        ScrollViewReader { proxy in
+                            ScrollView(stripScale > 1.02 ? [.vertical, .horizontal] : .vertical) {
+                                LazyVStack(spacing: 0) {
+                                    ForEach(pages) { page in
+                                        OnlineZoomablePageView(
+                                            sourceId: currentWork.sourceId,
+                                            page: page,
+                                            eInkMode: settings.eInkMode,
+                                            fitHeight: false,
+                                            onDoubleTapStrip: {
+                                                withAnimation(.easeInOut(duration: 0.2)) {
+                                                    let next: CGFloat = stripScale > 1.05 ? 1.0 : 2.0
+                                                    stripScale = next
+                                                    stripBaseScale = next
+                                                }
+                                            },
+                                            onToggleMenu: toggleMenu
+                                        )
+                                        .id(page.index)
+                                        .onAppear {
+                                            currentPageIndex = page.index
+                                            persistProgress(page.index)
+                                        }
+                                    }
+                                    if let next = nextStoryChapter {
+                                        Button("下一話：\(next.name)") {
+                                            currentChapter = next
+                                            Task { await loadChapterPages() }
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .padding(24)
                                     }
                                 }
-                                if let next = nextStoryChapter {
-                                    Button("下一話：\(next.name)") {
-                                        currentChapter = next
-                                        Task { await loadChapterPages() }
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    .padding(24)
-                                }
+                                .frame(width: max(1, geo.size.width * stripScale))
                             }
-                        }
-                        .onAppear {
-                            proxy.scrollTo(currentPageIndex, anchor: .top)
+                            .simultaneousGesture(
+                                MagnificationGesture()
+                                    .onChanged { val in
+                                        stripScale = min(4.0, max(1.0, stripBaseScale * val))
+                                    }
+                                    .onEnded { _ in
+                                        if stripScale < 1.04 {
+                                            withAnimation(.easeOut(duration: 0.15)) {
+                                                stripScale = 1.0
+                                            }
+                                            stripBaseScale = 1.0
+                                        } else {
+                                            stripBaseScale = stripScale
+                                        }
+                                    }
+                            )
+                            .onAppear {
+                                proxy.scrollTo(currentPageIndex, anchor: .top)
+                            }
                         }
                     }
                 } else {
@@ -528,6 +556,7 @@ struct OnlineReaderScreen: View {
                                 page: page,
                                 eInkMode: settings.eInkMode,
                                 fitHeight: true,
+                                onDoubleTapStrip: nil,
                                 onToggleMenu: toggleMenu
                             )
                             .tag(page.index)
@@ -645,6 +674,8 @@ struct OnlineReaderScreen: View {
         isLoading = true
         errorMessage = nil
         pages = []
+        stripScale = 1.0
+        stripBaseScale = 1.0
         do {
             try await ExtensionRuntime.shared.start()
             let fetched = try await ExtensionRuntime.shared.client.pages(currentWork.sourceId, chapter: currentChapter)
@@ -688,43 +719,35 @@ private struct OnlineZoomablePageView: View {
     let page: SourcePage
     let eInkMode: Bool
     let fitHeight: Bool
+    let onDoubleTapStrip: (() -> Void)?
     let onToggleMenu: () -> Void
 
     @State private var image: UIImage?
     @State private var errorText: String?
     @State private var reloadTick = 0
-    @State private var scale: CGFloat = 1.0
 
     private var fg: Color { eInkMode ? .black : .white }
 
     var body: some View {
         Group {
             if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: fitHeight ? .fit : .fill)
-                    .scaleEffect(scale)
-                    .onTapGesture(count: 2) {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            scale = scale > 1.05 ? 1.0 : 2.2
-                        }
-                    }
-                    .onTapGesture(count: 1) {
-                        onToggleMenu()
-                    }
-                    .gesture(
-                        MagnificationGesture()
-                            .onChanged { val in
-                                if fitHeight {
-                                    scale = min(4.0, max(1.0, val))
-                                }
-                            }
-                            .onEnded { _ in
-                                if scale < 1.05 {
-                                    withAnimation { scale = 1.0 }
-                                }
-                            }
+                if fitHeight {
+                    OnlineNativeZoomScrollView(
+                        image: image,
+                        pageKey: "\(sourceId)#\(page.index)#\(reloadTick)",
+                        onToggleMenu: onToggleMenu
                     )
+                } else {
+                    Image(uiImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .onTapGesture(count: 2) {
+                            onDoubleTapStrip?()
+                        }
+                        .onTapGesture(count: 1) {
+                            onToggleMenu()
+                        }
+                }
             } else if let errorText {
                 VStack(spacing: 10) {
                     Text("第 \(page.index + 1) 頁：\(errorText)")
@@ -769,5 +792,125 @@ private struct OnlineZoomablePageView: View {
                 errorText = ExtensionsModel.describe(error)
             }
         }
+    }
+}
+
+private struct OnlineNativeZoomScrollView: UIViewRepresentable {
+    let image: UIImage
+    let pageKey: String
+    let onToggleMenu: () -> Void
+
+    func makeUIView(context: Context) -> ZoomableImageScrollView {
+        let view = ZoomableImageScrollView()
+        view.configure(image: image, pageKey: pageKey, onToggleMenu: onToggleMenu)
+        return view
+    }
+
+    func updateUIView(_ uiView: ZoomableImageScrollView, context: Context) {
+        uiView.configure(image: image, pageKey: pageKey, onToggleMenu: onToggleMenu)
+    }
+}
+
+private final class ZoomableImageScrollView: UIScrollView, UIScrollViewDelegate {
+    private let imageView = UIImageView()
+    private var currentKey: String = ""
+    var onToggleMenu: (() -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        delegate = self
+        minimumZoomScale = 1.0
+        maximumZoomScale = 4.0
+        bouncesZoom = true
+        bounces = false
+        showsHorizontalScrollIndicator = false
+        showsVerticalScrollIndicator = false
+        backgroundColor = .clear
+        contentInsetAdjustmentBehavior = .never
+
+        imageView.contentMode = .scaleAspectFit
+        imageView.clipsToBounds = true
+        imageView.backgroundColor = .clear
+        addSubview(imageView)
+
+        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        addGestureRecognizer(doubleTap)
+
+        let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap))
+        singleTap.numberOfTapsRequired = 1
+        singleTap.require(toFail: doubleTap)
+        addGestureRecognizer(singleTap)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configure(image: UIImage, pageKey: String, onToggleMenu: @escaping () -> Void) {
+        self.onToggleMenu = onToggleMenu
+        if currentKey != pageKey {
+            currentKey = pageKey
+            setZoomScale(1.0, animated: false)
+            contentOffset = .zero
+            bounces = false
+        }
+        if imageView.image !== image {
+            imageView.image = image
+            setNeedsLayout()
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.size.width > 0 && bounds.size.height > 0 else { return }
+        if zoomScale <= 1.01 && imageView.frame.size != bounds.size {
+            imageView.frame = bounds
+            contentSize = bounds.size
+        }
+    }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+        imageView
+    }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        bounces = scrollView.zoomScale > 1.02
+        let offsetX = max((scrollView.bounds.width - scrollView.contentSize.width) * 0.5, 0)
+        let offsetY = max((scrollView.bounds.height - scrollView.contentSize.height) * 0.5, 0)
+        imageView.center = CGPoint(
+            x: scrollView.contentSize.width * 0.5 + offsetX,
+            y: scrollView.contentSize.height * 0.5 + offsetY
+        )
+    }
+
+    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+        if scale < 1.03 {
+            scrollView.setZoomScale(1.0, animated: true)
+            bounces = false
+        }
+    }
+
+    @objc private func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
+        if zoomScale > 1.05 {
+            setZoomScale(1.0, animated: true)
+            bounces = false
+        } else {
+            let location = recognizer.location(in: imageView)
+            let targetScale: CGFloat = 2.4
+            let w = max(1, bounds.width / targetScale)
+            let h = max(1, bounds.height / targetScale)
+            let rect = CGRect(
+                x: location.x - w * 0.5,
+                y: location.y - h * 0.5,
+                width: w,
+                height: h
+            )
+            zoom(to: rect, animated: true)
+        }
+    }
+
+    @objc private func handleSingleTap() {
+        onToggleMenu?()
     }
 }

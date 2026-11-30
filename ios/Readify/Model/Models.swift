@@ -130,6 +130,101 @@ enum ShelfCoverSize: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum FolderPaths {
+    static let root = ""
+    static let rootLabel = "書架根目錄"
+
+    static func sanitizeSegmentName(_ raw: String) -> String {
+        let cleaned = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "／")
+            .replacingOccurrences(of: "\\", with: "＼")
+        return (cleaned == "." || cleaned == "..") ? "" : cleaned
+    }
+
+    static func normalize(_ rawPath: String) -> String {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return root }
+        return trimmed
+            .replacingOccurrences(of: "\\", with: "/")
+            .split(separator: "/", omittingEmptySubsequences: true)
+            .map { sanitizeSegmentName(String($0)) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "/")
+    }
+
+    static func join(_ parentPath: String, _ childRelativePath: String) -> String {
+        let parent = normalize(parentPath)
+        let child = normalize(childRelativePath)
+        if parent.isEmpty { return child }
+        if child.isEmpty { return parent }
+        return "\(parent)/\(child)"
+    }
+
+    static func joinSegment(_ parentPath: String, _ rawSegmentName: String) -> String {
+        let seg = sanitizeSegmentName(rawSegmentName)
+        let parent = normalize(parentPath)
+        if seg.isEmpty { return parent }
+        return parent.isEmpty ? seg : "\(parent)/\(seg)"
+    }
+
+    static func parentOf(_ path: String) -> String {
+        let norm = normalize(path)
+        guard let slash = norm.lastIndex(of: "/") else { return root }
+        return String(norm[..<slash])
+    }
+
+    static func nameOf(_ path: String) -> String {
+        let norm = normalize(path)
+        if norm.isEmpty { return rootLabel }
+        guard let slash = norm.lastIndex(of: "/") else { return norm }
+        return String(norm[norm.index(after: slash)...])
+    }
+
+    static func depthOf(_ path: String) -> Int {
+        let norm = normalize(path)
+        if norm.isEmpty { return 0 }
+        return norm.filter { $0 == "/" }.count + 1
+    }
+
+    static func ancestorsAndSelf(_ path: String) -> [String] {
+        let norm = normalize(path)
+        if norm.isEmpty { return [] }
+        let parts = norm.split(separator: "/").map(String.init)
+        return (0..<parts.count).map { idx in
+            parts[0...idx].joined(separator: "/")
+        }
+    }
+
+    static func isInsideOrEqual(_ candidatePath: String, _ folderPath: String) -> Bool {
+        let candidate = normalize(candidatePath)
+        let folder = normalize(folderPath)
+        if folder.isEmpty { return true }
+        return candidate == folder || candidate.hasPrefix("\(folder)/")
+    }
+
+    static func isStrictDescendant(_ candidatePath: String, _ folderPath: String) -> Bool {
+        let candidate = normalize(candidatePath)
+        let folder = normalize(folderPath)
+        if folder.isEmpty { return !candidate.isEmpty }
+        return candidate.hasPrefix("\(folder)/")
+    }
+
+    static func rewritePrefix(_ path: String, oldPrefix: String, newPrefix: String) -> String {
+        let norm = normalize(path)
+        let oldNorm = normalize(oldPrefix)
+        let newNorm = normalize(newPrefix)
+        if oldNorm.isEmpty { return norm }
+        if norm == oldNorm { return newNorm }
+        let prefixWithSlash = "\(oldNorm)/"
+        if norm.hasPrefix(prefixWithSlash) {
+            let remainder = String(norm.dropFirst(prefixWithSlash.count))
+            return newNorm.isEmpty ? remainder : "\(newNorm)/\(remainder)"
+        }
+        return norm
+    }
+}
+
 struct BookItem: Identifiable, Equatable {
     var id: String
     var title: String
@@ -139,6 +234,7 @@ struct BookItem: Identifiable, Equatable {
     var localPath: String
     var coverPath: String? = nil
     var tags: [String] = []
+    var folderPath: String = ""
     var lastChapterIndex: Int = 0
     var lastCharOffset: Int = 0
     var lastPageIndex: Int = 0

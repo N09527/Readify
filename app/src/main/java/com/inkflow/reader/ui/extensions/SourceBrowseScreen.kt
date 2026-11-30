@@ -2,11 +2,15 @@ package com.inkflow.reader.ui.extensions
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -18,6 +22,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -26,6 +33,7 @@ import com.inkflow.reader.extensions.ExtensionManager
 import com.inkflow.reader.extensions.OnlineKeys
 import com.inkflow.reader.extensions.OnlineLibraryRepository
 import com.inkflow.reader.extensions.OnlineWorkRecord
+import com.inkflow.reader.model.ShelfCoverSize
 import eu.kanade.tachiyomi.network.CloudflareProtectedException
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.ConfigurableSource
@@ -34,6 +42,7 @@ import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.model.encodeMemo
 import eu.kanade.tachiyomi.source.model.safeMemo
 import eu.kanade.tachiyomi.source.online.HttpSource
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class SourceBrowseMode(val label: String) {
@@ -49,10 +58,16 @@ fun SourceBrowseScreen(
     extensionManager: ExtensionManager,
     onlineRepository: OnlineLibraryRepository,
     eInkMode: Boolean,
+    coverSize: ShelfCoverSize,
+    onCoverSizeChange: (ShelfCoverSize) -> Unit,
     onOpenWork: (OnlineWorkRecord) -> Unit,
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val currentCoverSizeState = rememberUpdatedState(coverSize)
+    val currentOnCoverSizeChange = rememberUpdatedState(onCoverSizeChange)
+
     val onlineWorksMap by onlineRepository.worksFlow.collectAsState()
     val installedExtensions by extensionManager.installedFlow.collectAsState()
     val liveSource = remember(installedExtensions, source.id) {
@@ -63,6 +78,7 @@ fun SourceBrowseScreen(
             ?: source
     }
 
+    val gridState = rememberLazyGridState()
     var mode by remember(source.id) { mutableStateOf(SourceBrowseMode.POPULAR) }
     var searchQuery by remember(source.id) { mutableStateOf("") }
     var filters by remember(liveSource) {
@@ -74,12 +90,24 @@ fun SourceBrowseScreen(
     var hasNextPage by remember(source.id) { mutableStateOf(false) }
     var isLoading by remember(source.id) { mutableStateOf(false) }
     var errorMessage by remember(source.id) { mutableStateOf<String?>(null) }
+    var paginationError by remember(source.id) { mutableStateOf<String?>(null) }
     var cloudflareChallengeUrl by remember(source.id) { mutableStateOf<String?>(null) }
     var cloudflareChallengeUa by remember(source.id) { mutableStateOf<String?>(null) }
 
     var showFilterSheet by remember { mutableStateOf(false) }
     var showPreferences by remember { mutableStateOf(false) }
+    var showCoverSizeMenu by remember { mutableStateOf(false) }
     var activeWebViewUrl by remember { mutableStateOf<String?>(null) }
+
+    var zoomToastText by remember { mutableStateOf<String?>(null) }
+    var zoomToastTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(zoomToastTick) {
+        if (zoomToastTick > 0) {
+            delay(1300L)
+            zoomToastText = null
+        }
+    }
 
     BackHandler(onBack = onBack)
 
@@ -89,8 +117,11 @@ fun SourceBrowseScreen(
             isLoading = true
             if (reset) {
                 errorMessage = null
+                paginationError = null
                 cloudflareChallengeUrl = null
                 cloudflareChallengeUa = null
+            } else {
+                paginationError = null
             }
             val targetPage = if (reset) 1 else currentPage + 1
             val outcome = runCatching {
@@ -102,11 +133,19 @@ fun SourceBrowseScreen(
             }
             outcome.fold(
                 onSuccess = { page ->
-                    val merged = if (reset) page.mangas else (results + page.mangas).distinctBy { it.url }
-                    results = merged
+                    if (reset) {
+                        results = page.mangas.distinctBy { it.url }
+                        hasNextPage = page.hasNextPage && page.mangas.isNotEmpty()
+                        runCatching { gridState.scrollToItem(0) }
+                    } else {
+                        val existingUrls = results.asSequence().map { it.url }.toHashSet()
+                        val newlyAdded = page.mangas.count { it.url !in existingUrls }
+                        results = (results + page.mangas).distinctBy { it.url }
+                        hasNextPage = page.hasNextPage && page.mangas.isNotEmpty() && newlyAdded > 0
+                    }
                     currentPage = targetPage
-                    hasNextPage = page.hasNextPage
                     errorMessage = null
+                    paginationError = null
                     cloudflareChallengeUrl = null
                     cloudflareChallengeUa = null
                 },
@@ -119,7 +158,12 @@ fun SourceBrowseScreen(
                     } else if (err.message?.contains("403") == true || err.message?.contains("503") == true) {
                         cloudflareChallengeUrl = (liveSource as? HttpSource)?.getHomeUrl()?.takeIf { it.startsWith("http") }
                     }
-                    errorMessage = err.message ?: "載入失敗"
+                    val msg = err.message ?: "載入失敗"
+                    if (reset || results.isEmpty()) {
+                        errorMessage = msg
+                    } else {
+                        paginationError = msg
+                    }
                 }
             )
             isLoading = false
@@ -129,6 +173,26 @@ fun SourceBrowseScreen(
     LaunchedEffect(source.id, mode) {
         if (mode != SourceBrowseMode.SEARCH || searchQuery.isNotBlank()) {
             loadPage(reset = true)
+        }
+    }
+
+    val shouldAutoLoadMore by remember {
+        derivedStateOf {
+            val layoutInfo = gridState.layoutInfo
+            val totalItems = layoutInfo.totalItemsCount
+            val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            results.isNotEmpty() &&
+                hasNextPage &&
+                !isLoading &&
+                paginationError == null &&
+                totalItems > 0 &&
+                lastVisibleIndex >= (totalItems - 6).coerceAtLeast(0)
+        }
+    }
+
+    LaunchedEffect(shouldAutoLoadMore, results.size, currentPage) {
+        if (shouldAutoLoadMore && hasNextPage && !isLoading && paginationError == null) {
+            loadPage(reset = false)
         }
     }
 
@@ -155,13 +219,51 @@ fun SourceBrowseScreen(
                     Column {
                         Text(source.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            source.lang.uppercase(),
+                            "${source.lang.uppercase()} · 書封：${coverSize.label}",
                             style = MaterialTheme.typography.labelSmall,
                             color = fgColor.copy(alpha = 0.65f),
                         )
                     }
                 },
                 actions = {
+                    Box {
+                        IconButton(onClick = { showCoverSizeMenu = true }) {
+                            Icon(Icons.Default.GridView, contentDescription = "書封大小")
+                        }
+                        DropdownMenu(
+                            expanded = showCoverSizeMenu,
+                            onDismissRequest = { showCoverSizeMenu = false }
+                        ) {
+                            Text(
+                                text = "書封大小（亦支援雙指縮放）",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                            ShelfCoverSize.entries.forEach { sizeOption ->
+                                val selected = coverSize == sizeOption
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (sizeOption == ShelfCoverSize.STANDARD) "${sizeOption.label}（預設）" else sizeOption.label,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        if (selected) {
+                                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        }
+                                    },
+                                    onClick = {
+                                        onCoverSizeChange(sizeOption)
+                                        zoomToastText = "書封尺寸：${sizeOption.label}"
+                                        zoomToastTick++
+                                        showCoverSizeMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
                     if (filters.isNotEmpty()) {
                         IconButton(onClick = { showFilterSheet = true }) {
                             Icon(Icons.Default.FilterList, contentDescription = "篩選條件")
@@ -262,94 +364,211 @@ fun SourceBrowseScreen(
                     }
                 }
             } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 115.dp),
-                    contentPadding = PaddingValues(14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(results, key = { it.url }) { manga ->
-                        val sourceIdStr = source.id.toString()
-                        val workKey = OnlineKeys.workKey(sourceIdStr, manga.url)
-                        val existing = onlineWorksMap[workKey]
-                        val inShelf = existing?.inShelf == true
+                val hSpacing = when (coverSize) {
+                    ShelfCoverSize.COMPACT -> 10.dp
+                    ShelfCoverSize.STANDARD -> 12.dp
+                    ShelfCoverSize.MEDIUM -> 14.dp
+                    ShelfCoverSize.LARGE -> 18.dp
+                    ShelfCoverSize.EXTRA_LARGE -> 22.dp
+                }
+                val vSpacing = hSpacing + 2.dp
+                val titleStyle = when (coverSize) {
+                    ShelfCoverSize.COMPACT -> MaterialTheme.typography.bodySmall
+                    ShelfCoverSize.STANDARD, ShelfCoverSize.MEDIUM -> MaterialTheme.typography.bodyMedium
+                    ShelfCoverSize.LARGE, ShelfCoverSize.EXTRA_LARGE -> MaterialTheme.typography.titleSmall
+                }
 
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    val record = (existing ?: OnlineWorkRecord(
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                var accumScale = 1f
+                                do {
+                                    val event = awaitPointerEvent()
+                                    val pressedCount = event.changes.count { it.pressed }
+                                    if (pressedCount >= 2) {
+                                        val zoom = event.calculateZoom()
+                                        if (zoom > 0f && zoom != 1f) {
+                                            accumScale *= zoom
+                                            val cur = currentCoverSizeState.value
+                                            if (accumScale >= 1.28f) {
+                                                val next = cur.stepLarger()
+                                                accumScale = 1f
+                                                if (next != cur) {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    currentOnCoverSizeChange.value(next)
+                                                    zoomToastText = "書封尺寸：${next.label}"
+                                                    zoomToastTick++
+                                                }
+                                            } else if (accumScale <= 0.78f) {
+                                                val prev = cur.stepSmaller()
+                                                accumScale = 1f
+                                                if (prev != cur) {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    currentOnCoverSizeChange.value(prev)
+                                                    zoomToastText = "書封尺寸：${prev.label}"
+                                                    zoomToastTick++
+                                                }
+                                            }
+                                            event.changes.forEach { change ->
+                                                if (change.position != change.previousPosition) {
+                                                    change.consume()
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        accumScale = 1f
+                                    }
+                                } while (event.changes.any { it.pressed })
+                            }
+                        }
+                ) {
+                    LazyVerticalGrid(
+                        state = gridState,
+                        columns = GridCells.Adaptive(minSize = coverSize.minWidthDp.dp),
+                        contentPadding = PaddingValues(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(hSpacing),
+                        verticalArrangement = Arrangement.spacedBy(vSpacing),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(results, key = { it.url }) { manga ->
+                            val sourceIdStr = source.id.toString()
+                            val workKey = OnlineKeys.workKey(sourceIdStr, manga.url)
+                            val existing = onlineWorksMap[workKey]
+                            val inShelf = existing?.inShelf == true
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val record = (existing ?: OnlineWorkRecord(
+                                            sourceId = sourceIdStr,
+                                            sourceName = source.name,
+                                            workUrl = manga.url,
+                                            title = manga.title,
+                                            author = manga.author,
+                                            artist = manga.artist,
+                                            description = manga.description,
+                                            genre = manga.genre,
+                                            status = manga.status,
+                                            thumbnailUrl = manga.thumbnail_url,
+                                            initialized = manga.initialized,
+                                            memoJson = manga.safeMemo().encodeMemo(),
+                                        )).mergedWithSManga(manga)
+                                        onOpenWork(record)
+                                    }
+                            ) {
+                                Box {
+                                    ExtensionRemoteCoverImage(
+                                        extensionManager = extensionManager,
                                         sourceId = sourceIdStr,
-                                        sourceName = source.name,
-                                        workUrl = manga.url,
-                                        title = manga.title,
-                                        author = manga.author,
-                                        artist = manga.artist,
-                                        description = manga.description,
-                                        genre = manga.genre,
-                                        status = manga.status,
-                                        thumbnailUrl = manga.thumbnail_url,
-                                        initialized = manga.initialized,
-                                        memoJson = manga.safeMemo().encodeMemo(),
-                                    )).mergedWithSManga(manga)
-                                    onOpenWork(record)
+                                        imageUrl = manga.thumbnail_url,
+                                        titleFallback = manga.title,
+                                        eInkMode = eInkMode,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(0.7f),
+                                    )
+                                    if (inShelf) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.primary,
+                                            shape = RoundedCornerShape(bottomEnd = 8.dp, topStart = 8.dp),
+                                            modifier = Modifier.align(Alignment.TopStart),
+                                        ) {
+                                            Text(
+                                                "已在書架",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onPrimary,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
                                 }
-                        ) {
-                            Box {
-                                ExtensionRemoteCoverImage(
-                                    extensionManager = extensionManager,
-                                    sourceId = sourceIdStr,
-                                    imageUrl = manga.thumbnail_url,
-                                    titleFallback = manga.title,
-                                    eInkMode = eInkMode,
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = manga.title,
+                                    style = titleStyle,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = fgColor,
+                                )
+                            }
+                        }
+
+                        if (hasNextPage || isLoading || paginationError != null) {
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .aspectRatio(0.7f),
-                                )
-                                if (inShelf) {
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.primary,
-                                        shape = RoundedCornerShape(bottomEnd = 8.dp, topStart = 8.dp),
-                                        modifier = Modifier.align(Alignment.TopStart),
-                                    ) {
-                                        Text(
-                                            "已在書架",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onPrimary,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                        )
+                                        .padding(vertical = 14.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    when {
+                                        isLoading -> {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                                                Text(
+                                                    "正在自動載入下一頁…",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = fgColor.copy(alpha = 0.7f)
+                                                )
+                                            }
+                                        }
+                                        paginationError != null -> {
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = paginationError!!,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.error
+                                                )
+                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    OutlinedButton(onClick = { loadPage(reset = false) }) {
+                                                        Text("重試載入下一頁")
+                                                    }
+                                                    val verifyUrl = cloudflareChallengeUrl ?: homeUrl
+                                                    if (verifyUrl != null) {
+                                                        TextButton(onClick = { activeWebViewUrl = verifyUrl }) {
+                                                            Text("開啟網站瀏覽器")
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        else -> {
+                                            OutlinedButton(onClick = { loadPage(reset = false) }) {
+                                                Text("載入下一頁")
+                                            }
+                                        }
                                     }
                                 }
                             }
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = manga.title,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                color = fgColor,
-                            )
                         }
                     }
 
-                    if (hasNextPage || isLoading) {
-                        item(span = { GridItemSpan(maxLineSpan) }) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 12.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (isLoading) {
-                                    CircularProgressIndicator(modifier = Modifier.size(26.dp))
-                                } else {
-                                    OutlinedButton(onClick = { loadPage(reset = false) }) {
-                                        Text("載入下一頁")
-                                    }
-                                }
-                            }
+                    zoomToastText?.let { toast ->
+                        Surface(
+                            color = if (eInkMode) Color.Black else Color(0xD9111827),
+                            shape = CircleShape,
+                            shadowElevation = if (eInkMode) 0.dp else 4.dp,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 12.dp)
+                        ) {
+                            Text(
+                                text = toast,
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
+                            )
                         }
                     }
                 }

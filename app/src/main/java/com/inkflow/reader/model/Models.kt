@@ -51,6 +51,96 @@ enum class ShelfCoverSize(val label: String, val minWidthDp: Int) {
     }
 }
 
+object FolderPaths {
+    const val ROOT = ""
+    const val ROOT_LABEL = "書架根目錄"
+
+    fun sanitizeSegmentName(raw: String): String {
+        val cleaned = raw.trim()
+            .replace('/', '／')
+            .replace('\\', '＼')
+        return if (cleaned == "." || cleaned == "..") "" else cleaned
+    }
+
+    fun normalize(rawPath: String): String {
+        if (rawPath.isBlank()) return ROOT
+        return rawPath
+            .replace('\\', '/')
+            .split('/')
+            .map { sanitizeSegmentName(it) }
+            .filter { it.isNotBlank() }
+            .joinToString("/")
+    }
+
+    fun join(parentPath: String, childRelativePath: String): String {
+        val parent = normalize(parentPath)
+        val child = normalize(childRelativePath)
+        return when {
+            parent.isEmpty() -> child
+            child.isEmpty() -> parent
+            else -> "$parent/$child"
+        }
+    }
+
+    fun joinSegment(parentPath: String, rawSegmentName: String): String {
+        val seg = sanitizeSegmentName(rawSegmentName)
+        val parent = normalize(parentPath)
+        if (seg.isEmpty()) return parent
+        return if (parent.isEmpty()) seg else "$parent/$seg"
+    }
+
+    fun parentOf(path: String): String {
+        val norm = normalize(path)
+        return if (norm.isEmpty() || !norm.contains('/')) ROOT else norm.substringBeforeLast('/')
+    }
+
+    fun nameOf(path: String): String {
+        val norm = normalize(path)
+        return if (norm.isEmpty()) ROOT_LABEL else norm.substringAfterLast('/')
+    }
+
+    fun depthOf(path: String): Int {
+        val norm = normalize(path)
+        return if (norm.isEmpty()) 0 else norm.count { it == '/' } + 1
+    }
+
+    fun ancestorsAndSelf(path: String): List<String> {
+        val norm = normalize(path)
+        if (norm.isEmpty()) return emptyList()
+        val parts = norm.split('/')
+        return parts.indices.map { idx -> parts.subList(0, idx + 1).joinToString("/") }
+    }
+
+    fun isInsideOrEqual(candidatePath: String, folderPath: String): Boolean {
+        val candidate = normalize(candidatePath)
+        val folder = normalize(folderPath)
+        if (folder.isEmpty()) return true
+        return candidate == folder || candidate.startsWith("$folder/")
+    }
+
+    fun isStrictDescendant(candidatePath: String, folderPath: String): Boolean {
+        val candidate = normalize(candidatePath)
+        val folder = normalize(folderPath)
+        if (folder.isEmpty()) return candidate.isNotEmpty()
+        return candidate.startsWith("$folder/")
+    }
+
+    fun rewritePrefix(path: String, oldPrefix: String, newPrefix: String): String {
+        val norm = normalize(path)
+        val oldNorm = normalize(oldPrefix)
+        val newNorm = normalize(newPrefix)
+        if (oldNorm.isEmpty()) return norm
+        return when {
+            norm == oldNorm -> newNorm
+            norm.startsWith("$oldNorm/") -> {
+                val remainder = norm.removePrefix("$oldNorm/")
+                if (newNorm.isEmpty()) remainder else "$newNorm/$remainder"
+            }
+            else -> norm
+        }
+    }
+}
+
 data class BookItem(
     val id: String,
     val title: String,
@@ -60,6 +150,7 @@ data class BookItem(
     val localPath: String,
     val coverPath: String? = null,
     val tags: List<String> = emptyList(),
+    val folderPath: String = "",
     val lastChapterIndex: Int = 0,
     val lastCharOffset: Int = 0,
     val lastPageIndex: Int = 0,
