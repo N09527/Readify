@@ -11,6 +11,8 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var books: [BookItem] = []
+    @State private var savedFolders: Set<String> = []
+    @State private var currentBookshelfFolder: String = ""
     @State private var settings = ReaderSettings()
     @State private var activeBook: BookItem?
     @State private var showCloudSync = false
@@ -26,6 +28,11 @@ struct ContentView: View {
     @State private var importStatus: String?
     @State private var fontScanVersion: Int = 0
     @State private var activePicker: ActiveDocumentPicker?
+
+    private func reloadShelfState() {
+        books = repository.loadBooks()
+        savedFolders = repository.loadSavedFolders()
+    }
 
     var body: some View {
         ZStack {
@@ -53,10 +60,10 @@ struct ContentView: View {
                             activeOnlineReader = ActiveOnlineReaderTarget(work: targetWork, chapter: chapter)
                         },
                         onBookshelfChanged: {
-                            books = repository.loadBooks()
+                            reloadShelfState()
                         },
                         onBack: {
-                            books = repository.loadBooks()
+                            reloadShelfState()
                             activeOnlineWork = nil
                         }
                     )
@@ -66,11 +73,19 @@ struct ContentView: View {
                     SourceBrowseScreen(
                         source: browseSource,
                         eInkMode: settings.eInkMode,
+                        coverSize: settings.shelfCoverSize,
+                        onCoverSizeChange: { newSize in
+                            guard settings.shelfCoverSize != newSize else { return }
+                            var updated = settings
+                            updated.shelfCoverSize = newSize
+                            settings = updated
+                            repository.saveSettings(updated)
+                        },
                         onOpenWork: { work in
                             activeOnlineWork = work
                         },
                         onBack: {
-                            books = repository.loadBooks()
+                            reloadShelfState()
                             activeBrowseSource = nil
                         }
                     )
@@ -87,7 +102,7 @@ struct ContentView: View {
                             activeBrowseSource = source
                         },
                         onBack: {
-                            books = repository.loadBooks()
+                            reloadShelfState()
                             showExtensionsHub = false
                         }
                     )
@@ -97,11 +112,11 @@ struct ContentView: View {
                         repository: repository,
                         eInkMode: settings.eInkMode,
                         onSyncCompleted: {
-                            books = repository.loadBooks()
+                            reloadShelfState()
                             settings = repository.loadSettings()
                         },
                         onBack: {
-                            books = repository.loadBooks()
+                            reloadShelfState()
                             settings = repository.loadSettings()
                             showCloudSync = false
                         }
@@ -171,6 +186,9 @@ struct ContentView: View {
                 } else {
                     BookshelfScreen(
                         books: books,
+                        savedFolders: savedFolders,
+                        currentFolderPath: currentBookshelfFolder,
+                        onCurrentFolderChange: { currentBookshelfFolder = $0 },
                         repository: repository,
                         eInkMode: settings.eInkMode,
                         sortField: settings.shelfSortField,
@@ -187,41 +205,74 @@ struct ContentView: View {
                         },
                         onDeleteBook: { book in
                             repository.deleteBook(book.id)
-                            books = repository.loadBooks()
+                            reloadShelfState()
                         },
                         onBatchDeleteBooks: { ids in
                             repository.deleteBooks(ids)
-                            books = repository.loadBooks()
+                            reloadShelfState()
                             importStatus = "已刪除 \(ids.count) 本書"
                         },
                         onUpdateBookTags: { book, tags in
                             repository.updateBookTags(bookId: book.id, newTags: tags)
-                            books = repository.loadBooks()
+                            reloadShelfState()
                         },
                         onBatchAddTags: { ids, tags in
                             repository.addTagsToBooks(ids, tagsToAdd: tags)
-                            books = repository.loadBooks()
+                            reloadShelfState()
                             let tagLabel = tags.map { "#\($0)" }.joined(separator: " ")
                             importStatus = "已為 \(ids.count) 本書加入標籤：\(tagLabel)"
                         },
                         onBatchRemoveTags: { ids, tags in
                             repository.removeTagsFromBooks(ids, tagsToRemove: tags)
-                            books = repository.loadBooks()
+                            reloadShelfState()
                             let tagLabel = tags.map { "#\($0)" }.joined(separator: " ")
                             importStatus = "已從 \(ids.count) 本書移除標籤：\(tagLabel)"
                         },
+                        onCreateFolder: { path in
+                            let created = repository.createFolder(path)
+                            reloadShelfState()
+                            if !created.isEmpty {
+                                importStatus = "已建立資料夾「📁 \(created)」"
+                            }
+                        },
+                        onMoveBooksToFolder: { ids, dest in
+                            repository.moveBooksToFolder(ids, targetFolderPath: dest)
+                            reloadShelfState()
+                            importStatus = dest.isEmpty
+                                ? "已將 \(ids.count) 本書移回書架根目錄"
+                                : "已將 \(ids.count) 本書移至「📁 \(dest)」"
+                        },
+                        onRenameFolder: { oldPath, newName in
+                            let renamed = repository.renameFolder(oldFolderPath: oldPath, newSegmentName: newName)
+                            reloadShelfState()
+                            importStatus = "已將資料夾重新命名為「📁 \(renamed)」"
+                        },
+                        onMoveFolder: { oldPath, newParent in
+                            let moved = repository.moveFolder(oldFolderPath: oldPath, newParentFolderPath: newParent)
+                            reloadShelfState()
+                            importStatus = (moved != oldPath)
+                                ? "已移動資料夾至「📁 \(moved)」"
+                                : "資料夾位置未變更"
+                        },
+                        onDeleteFolder: { path, deleteBooksInside in
+                            repository.deleteFolder(path, deleteBooksInside: deleteBooksInside)
+                            reloadShelfState()
+                            importStatus = deleteBooksInside
+                                ? "已刪除資料夾「\(path)」及內部書籍"
+                                : "已解散資料夾「\(path)」，書籍已保留並移至上一層"
+                        },
                         onSetBookReadStatus: { book, isRead in
                             repository.setBookReadStatus(bookId: book.id, isRead: isRead)
-                            books = repository.loadBooks()
+                            reloadShelfState()
                         },
                         onBatchSetReadStatus: { ids, isRead in
                             repository.setBooksReadStatus(ids, isRead: isRead)
-                            books = repository.loadBooks()
+                            reloadShelfState()
                             importStatus = isRead ? "已將 \(ids.count) 本書標記為已讀" : "已將 \(ids.count) 本書標記為未讀"
                         },
                         onUpdateBookContentType: { book, newType in
                             repository.updateBookContentType(bookId: book.id, newType: newType)
-                            books = repository.loadBooks()
+                            reloadShelfState()
                         },
                         onSortChange: { field, asc in
                             var updated = settings
@@ -291,14 +342,14 @@ struct ContentView: View {
         }
         .onAppear {
             OnlineLibraryStore.shared.reconcileAllWithBookshelf(repository: repository)
-            books = repository.loadBooks()
+            reloadShelfState()
             settings = repository.loadSettings()
             Task {
                 let importedDropped = await repository.scanDroppedFilesInDocuments()
                 let repairedMobi = await repository.repairMissingMobiCovers()
                 if importedDropped > 0 || repairedMobi {
                     await MainActor.run {
-                        books = repository.loadBooks()
+                        reloadShelfState()
                         if importedDropped > 0 {
                             importStatus = "已自動匯入 Readify 資料夾內的 \(importedDropped) 本新書籍"
                         }
@@ -332,6 +383,7 @@ struct ContentView: View {
                 }
                 await awaitPreOpenSync(config: syncCfg)
                 let latestBooks = repo.loadBooks()
+                let latestFolders = repo.loadSavedFolders()
                 let latestSettings = repo.loadSettings()
                 targetBook = latestBooks.first(where: { $0.id == book.id })
                     ?? latestBooks.first(where: { !book.contentHash.isEmpty && $0.contentHash == book.contentHash })
@@ -339,6 +391,7 @@ struct ContentView: View {
                     ?? book
                 await MainActor.run {
                     books = latestBooks
+                    savedFolders = latestFolders
                     settings = latestSettings
                     isOpeningBook = false
                 }
@@ -356,6 +409,7 @@ struct ContentView: View {
                             title: targetBook.title,
                             inShelf: true,
                             tags: targetBook.tags,
+                            folderPath: targetBook.folderPath,
                             isMarkedRead: targetBook.isRead,
                             addedTime: targetBook.addedTime,
                             lastReadTime: targetBook.lastReadTime
@@ -374,7 +428,7 @@ struct ContentView: View {
             let resolved = await repo.refreshContentTypeIfNeeded(book: targetBook)
             await MainActor.run {
                 if resolved != targetBook {
-                    books = repo.loadBooks()
+                    reloadShelfState()
                 }
                 isReaderMenuVisible = false
                 activeBook = resolved
@@ -410,7 +464,7 @@ struct ContentView: View {
         if activeOnlineWork != nil {
             activeOnlineWork = OnlineLibraryStore.shared.getWork(readerTarget.work.workKey) ?? readerTarget.work
         }
-        books = repository.loadBooks()
+        reloadShelfState()
         isReaderMenuVisible = false
         activeOnlineReader = nil
         triggerPostReaderAutoSync()
@@ -418,7 +472,7 @@ struct ContentView: View {
 
     private func handleExitReader() {
         guard activeBook != nil else { return }
-        books = repository.loadBooks()
+        reloadShelfState()
         isReaderMenuVisible = false
         activeBook = nil
         triggerPostReaderAutoSync()
@@ -448,9 +502,11 @@ struct ContentView: View {
                 doneMessage = "自動同步暫時略過：\(error.localizedDescription)"
             }
             let latestBooks = repo.loadBooks()
+            let latestFolders = repo.loadSavedFolders()
             let latestSettings = repo.loadSettings()
             await MainActor.run {
                 books = latestBooks
+                savedFolders = latestFolders
                 settings = latestSettings
                 if let currentOnline = activeOnlineWork,
                    let refreshed = OnlineLibraryStore.shared.getWork(currentOnline.workKey) {
@@ -476,17 +532,18 @@ struct ContentView: View {
         switch mode {
         case .bookFiles:
             guard !isImporting else { return }
+            let targetFolder = currentBookshelfFolder
             Task {
                 isImporting = true
                 importStatus = "正在準備匯入 \(urls.count) 個檔案…"
-                let res = await repository.importBooksFromURLs(urls) { cur, total, name in
+                let res = await repository.importBooksFromURLs(urls, targetFolderPath: targetFolder) { cur, total, name in
                     await MainActor.run {
                         importStatus = "正在匯入 (\(cur) / \(total))：\(name)"
-                        if cur % 3 == 0 { books = repository.loadBooks() }
+                        if cur % 3 == 0 { reloadShelfState() }
                     }
                 }
                 await MainActor.run {
-                    books = repository.loadBooks()
+                    reloadShelfState()
                     importStatus = formatBatchSummary(prefix: "檔案匯入", res: res)
                     isImporting = false
                 }
@@ -494,17 +551,18 @@ struct ContentView: View {
 
         case .bookFolder:
             guard let folderURL = urls.first, !isImporting else { return }
+            let parentFolder = currentBookshelfFolder
             Task {
                 isImporting = true
                 importStatus = "正在掃描資料夾內的電子書與漫畫…"
-                let res = await repository.importBooksFromFolderURL(folderURL) { cur, total, name in
+                let res = await repository.importBooksFromFolderURL(folderURL, targetParentFolder: parentFolder) { cur, total, name in
                     await MainActor.run {
                         importStatus = "正在匯入資料夾 (\(cur) / \(total))：\(name)"
-                        if cur % 3 == 0 { books = repository.loadBooks() }
+                        if cur % 3 == 0 { reloadShelfState() }
                     }
                 }
                 await MainActor.run {
-                    books = repository.loadBooks()
+                    reloadShelfState()
                     importStatus = formatBatchSummary(prefix: "資料夾匯入", res: res)
                     isImporting = false
                 }
@@ -577,12 +635,13 @@ struct ContentView: View {
             return
         }
 
+        let targetFolder = currentBookshelfFolder
         Task {
             isImporting = true
             importStatus = "正在匯入：\(url.lastPathComponent)"
-            let res = await repository.importBooksFromURLs([url]) { _, _, _ in }
+            let res = await repository.importBooksFromURLs([url], targetFolderPath: targetFolder) { _, _, _ in }
             await MainActor.run {
-                books = repository.loadBooks()
+                reloadShelfState()
                 importStatus = formatBatchSummary(prefix: "外部開啟", res: res)
                 isImporting = false
                 if res.importedCount == 1, let newest = books.first {

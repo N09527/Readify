@@ -110,6 +110,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             val scope = rememberCoroutineScope()
             var books by remember { mutableStateOf(repository.loadBooks()) }
+            var savedFolders by remember { mutableStateOf(repository.loadSavedFolders()) }
+            var currentBookshelfFolder by remember { mutableStateOf("") }
             var settings by remember { mutableStateOf(repository.loadSettings()) }
             var activeBook by remember { mutableStateOf<BookItem?>(null) }
             var showCloudSync by remember { mutableStateOf(false) }
@@ -122,6 +124,11 @@ class MainActivity : ComponentActivity() {
             var isOpeningBook by remember { mutableStateOf(false) }
             var isImporting by remember { mutableStateOf(false) }
             var importStatus by remember { mutableStateOf<String?>(null) }
+
+            fun reloadShelfState() {
+                books = repository.loadBooks()
+                savedFolders = repository.loadSavedFolders()
+            }
 
             val pendingRepoUrl = pendingAddRepoUrlState.value
             LaunchedEffect(pendingRepoUrl) {
@@ -138,9 +145,9 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(Unit) {
                 extensionManager.reloadInstalledExtensions()
                 onlineRepository.reconcileAllWithBookshelf(repository)
-                books = repository.loadBooks()
+                reloadShelfState()
                 if (repository.repairMissingMobiCovers()) {
-                    books = repository.loadBooks()
+                    reloadShelfState()
                 }
             }
 
@@ -168,16 +175,17 @@ class MainActivity : ComponentActivity() {
                 contract = ActivityResultContracts.OpenMultipleDocuments()
             ) { uris ->
                 if (uris.isNotEmpty() && !isImporting) {
+                    val targetFolder = currentBookshelfFolder
                     scope.launch {
                         isImporting = true
                         importStatus = "正在準備匯入 ${uris.size} 個檔案…"
-                        val res = repository.importBooksFromUris(uris) { cur, total, name ->
+                        val res = repository.importBooksFromUris(uris, targetFolder) { cur, total, name ->
                             withContext(Dispatchers.Main) {
                                 importStatus = "正在匯入 ($cur / $total)：$name"
-                                if (cur % 3 == 0) books = repository.loadBooks()
+                                if (cur % 3 == 0) reloadShelfState()
                             }
                         }
-                        books = repository.loadBooks()
+                        reloadShelfState()
                         importStatus = formatBatchSummary("檔案匯入", res)
                         isImporting = false
                     }
@@ -188,16 +196,17 @@ class MainActivity : ComponentActivity() {
                 contract = ActivityResultContracts.OpenDocumentTree()
             ) { treeUri ->
                 if (treeUri != null && !isImporting) {
+                    val parentFolder = currentBookshelfFolder
                     scope.launch {
                         isImporting = true
                         importStatus = "正在掃描資料夾內的電子書與漫畫…"
-                        val res = repository.importBooksFromFolderUri(treeUri) { cur, total, name ->
+                        val res = repository.importBooksFromFolderUri(treeUri, parentFolder) { cur, total, name ->
                             withContext(Dispatchers.Main) {
                                 importStatus = "正在匯入資料夾 ($cur / $total)：$name"
-                                if (cur % 3 == 0) books = repository.loadBooks()
+                                if (cur % 3 == 0) reloadShelfState()
                             }
                         }
-                        books = repository.loadBooks()
+                        reloadShelfState()
                         importStatus = formatBatchSummary("資料夾匯入", res)
                         isImporting = false
                     }
@@ -233,7 +242,7 @@ class MainActivity : ComponentActivity() {
                             onConfigUpdated = {},
                             onProgress = {}
                         )
-                        books = repository.loadBooks()
+                        reloadShelfState()
                         settings = repository.loadSettings()
                         if (!isImporting) {
                             val doneMsg = res.fold(
@@ -252,7 +261,7 @@ class MainActivity : ComponentActivity() {
 
             val handleExitReader: () -> Unit = {
                 if (activeBook != null) {
-                    books = repository.loadBooks()
+                    reloadShelfState()
                     activeBook = null
                     triggerPostExitAutoSync()
                 }
@@ -265,7 +274,7 @@ class MainActivity : ComponentActivity() {
                     onlineRepository.getWork(prevPair.first.workKey)?.let { refreshed ->
                         activeOnlineWork = refreshed
                     }
-                    books = repository.loadBooks()
+                    reloadShelfState()
                     triggerPostExitAutoSync()
                 }
             }
@@ -282,11 +291,11 @@ class MainActivity : ComponentActivity() {
                             repository = repository,
                             eInkMode = settings.eInkMode,
                             onSyncCompleted = {
-                                books = repository.loadBooks()
+                                reloadShelfState()
                                 settings = repository.loadSettings()
                             },
                             onBack = {
-                                books = repository.loadBooks()
+                                reloadShelfState()
                                 settings = repository.loadSettings()
                                 showCloudSync = false
                             }
@@ -328,7 +337,7 @@ class MainActivity : ComponentActivity() {
                                             )
                                         }
                                         withTimeoutOrNull(8_000L) { syncJob.await() }
-                                        books = repository.loadBooks()
+                                        reloadShelfState()
                                         settings = repository.loadSettings()
                                         effectiveWork = onlineRepository.getWork(targetWork.workKey) ?: targetWork
                                         isOpeningBook = false
@@ -338,10 +347,10 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             onBookshelfChanged = {
-                                books = repository.loadBooks()
+                                reloadShelfState()
                             },
                             onBack = {
-                                books = repository.loadBooks()
+                                reloadShelfState()
                                 activeOnlineWork = null
                             }
                         )
@@ -353,6 +362,14 @@ class MainActivity : ComponentActivity() {
                             extensionManager = extensionManager,
                             onlineRepository = onlineRepository,
                             eInkMode = settings.eInkMode,
+                            coverSize = settings.shelfCoverSize,
+                            onCoverSizeChange = { newSize ->
+                                if (settings.shelfCoverSize != newSize) {
+                                    val updated = settings.copy(shelfCoverSize = newSize)
+                                    settings = updated
+                                    repository.saveSettings(updated)
+                                }
+                            },
                             onOpenWork = { work ->
                                 activeOnlineWork = work
                             },
@@ -374,7 +391,7 @@ class MainActivity : ComponentActivity() {
                                 activeBrowseSource = src
                             },
                             onBack = {
-                                books = repository.loadBooks()
+                                reloadShelfState()
                                 showExtensionsHub = false
                             }
                         )
@@ -383,6 +400,9 @@ class MainActivity : ComponentActivity() {
                     currentLocalBook == null -> {
                         BookshelfScreen(
                             books = books,
+                            savedFolders = savedFolders,
+                            currentFolderPath = currentBookshelfFolder,
+                            onCurrentFolderChange = { currentBookshelfFolder = it },
                             eInkMode = settings.eInkMode,
                             sortField = settings.shelfSortField,
                             sortAscending = settings.shelfSortAscending,
@@ -411,8 +431,8 @@ class MainActivity : ComponentActivity() {
                                             withTimeoutOrNull(8_000L) {
                                                 syncJob.await()
                                             }
+                                            reloadShelfState()
                                             val latestBooks = repository.loadBooks()
-                                            books = latestBooks
                                             settings = repository.loadSettings()
                                             targetBook = latestBooks.firstOrNull { it.id == book.id }
                                                 ?: latestBooks.firstOrNull { book.contentHash.isNotBlank() && it.contentHash == book.contentHash }
@@ -430,6 +450,7 @@ class MainActivity : ComponentActivity() {
                                                         title = targetBook.title,
                                                         inShelf = true,
                                                         tags = targetBook.tags,
+                                                        folderPath = targetBook.folderPath,
                                                         addedTime = targetBook.addedTime,
                                                         lastReadTime = targetBook.lastReadTime,
                                                     )
@@ -439,7 +460,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                         } else {
                                             val resolved = repository.refreshContentTypeIfNeeded(targetBook)
-                                            if (resolved != targetBook) books = repository.loadBooks()
+                                            if (resolved != targetBook) reloadShelfState()
                                             activeBook = resolved
                                         }
                                     }
@@ -447,36 +468,75 @@ class MainActivity : ComponentActivity() {
                             },
                             onDeleteBook = { book ->
                                 repository.deleteBook(book.id)
-                                books = repository.loadBooks()
+                                reloadShelfState()
                             },
                             onBatchDeleteBooks = { ids ->
                                 repository.deleteBooks(ids)
-                                books = repository.loadBooks()
+                                reloadShelfState()
                                 importStatus = "已刪除 ${ids.size} 本書"
                             },
                             onUpdateBookTags = { book, tags ->
                                 repository.updateBookTags(book.id, tags)
-                                books = repository.loadBooks()
+                                reloadShelfState()
                             },
                             onBatchAddTags = { ids, tags ->
                                 repository.addTagsToBooks(ids, tags)
-                                books = repository.loadBooks()
+                                reloadShelfState()
                                 val tagLabel = tags.joinToString(" ") { "#$it" }
                                 importStatus = "已為 ${ids.size} 本書加入標籤：$tagLabel"
                             },
                             onBatchRemoveTags = { ids, tags ->
                                 repository.removeTagsFromBooks(ids, tags)
-                                books = repository.loadBooks()
+                                reloadShelfState()
                                 val tagLabel = tags.joinToString(" ") { "#$it" }
                                 importStatus = "已從 ${ids.size} 本書移除標籤：$tagLabel"
                             },
+                            onCreateFolder = { path ->
+                                val created = repository.createFolder(path)
+                                reloadShelfState()
+                                if (created.isNotEmpty()) {
+                                    importStatus = "已建立資料夾「📁 $created」"
+                                }
+                            },
+                            onMoveBooksToFolder = { ids, dest ->
+                                repository.moveBooksToFolder(ids, dest)
+                                reloadShelfState()
+                                importStatus = if (dest.isBlank()) {
+                                    "已將 ${ids.size} 本書移回書架根目錄"
+                                } else {
+                                    "已將 ${ids.size} 本書移至「📁 $dest」"
+                                }
+                            },
+                            onRenameFolder = { oldPath, newName ->
+                                val renamed = repository.renameFolder(oldPath, newName)
+                                reloadShelfState()
+                                importStatus = "已將資料夾重新命名為「📁 $renamed」"
+                            },
+                            onMoveFolder = { oldPath, newParent ->
+                                val moved = repository.moveFolder(oldPath, newParent)
+                                reloadShelfState()
+                                importStatus = if (moved != oldPath) {
+                                    "已移動資料夾至「📁 $moved」"
+                                } else {
+                                    "資料夾位置未變更"
+                                }
+                            },
+                            onDeleteFolder = { path, deleteBooksInside ->
+                                repository.deleteFolder(path, deleteBooksInside)
+                                reloadShelfState()
+                                importStatus = if (deleteBooksInside) {
+                                    "已刪除資料夾「$path」及內部書籍"
+                                } else {
+                                    "已解散資料夾「$path」，書籍已保留並移至上一層"
+                                }
+                            },
                             onSetBookReadStatus = { book, isRead ->
                                 repository.setBookReadStatus(book.id, isRead)
-                                books = repository.loadBooks()
+                                reloadShelfState()
                             },
                             onBatchSetReadStatus = { ids, isRead ->
                                 repository.setBooksReadStatus(ids, isRead)
-                                books = repository.loadBooks()
+                                reloadShelfState()
                                 importStatus = if (isRead) {
                                     "已將 ${ids.size} 本書標記為已讀"
                                 } else {
@@ -485,7 +545,7 @@ class MainActivity : ComponentActivity() {
                             },
                             onUpdateBookContentType = { book, newType ->
                                 repository.updateBookContentType(book.id, newType)
-                                books = repository.loadBooks()
+                                reloadShelfState()
                             },
                             onSortChange = { field, ascending ->
                                 val updated = settings.copy(

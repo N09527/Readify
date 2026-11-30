@@ -110,6 +110,8 @@ class CloudSyncManager(private val repository: AppRepository) {
 
                 val localBookmarks = repository.loadAllBookmarksPublic()
                 val localDeletedBookmarks = repository.loadDeletedBookmarkIds()
+                val localSavedFolders = repository.loadSavedFolderTimestamps()
+                val localDeletedFolders = repository.loadDeletedFolderTimestamps()
                 val localSettings = repository.loadSettings()
                 val localSettingsUpdatedAt = repository.loadSettingsUpdatedAtMs()
 
@@ -119,11 +121,16 @@ class CloudSyncManager(private val repository: AppRepository) {
                     runCatching { JSONObject(String(bytes, Charsets.UTF_8)) }.getOrNull()
                 }
 
+                val remoteSupportsFolders = remoteJson?.let {
+                    it.has("folderTimestamps") || it.has("deletedFolderTimestamps")
+                } ?: false
                 val remoteBooks = parseRemoteBooks(remoteJson).filter { it.format != BookFormat.ONLINE }
                 val remoteBookmarks = parseRemoteBookmarks(remoteJson)
                 val remoteDeletedBookmarks = parseRemoteStringSet(remoteJson, "deletedBookmarkIds")
                 val remoteOnlineWorks = parseRemoteOnlineWorks(remoteJson)
                 val remoteDeletedOnlineKeys = parseRemoteStringSet(remoteJson, "deletedOnlineWorkKeys")
+                val remoteSavedFolders = parseRemoteFolderTimestamps(remoteJson, "folderTimestamps")
+                val remoteDeletedFolders = parseRemoteFolderTimestamps(remoteJson, "deletedFolderTimestamps")
                 val remoteSettingsUpdatedAt = remoteJson?.optLong("settingsUpdatedAtMs", 0L) ?: 0L
                 val remoteSettingsObj = remoteJson?.optJSONObject("settings")
 
@@ -153,7 +160,8 @@ class CloudSyncManager(private val repository: AppRepository) {
                         val merged = if (remoteMatch.lastReadTime > local.lastReadTime) {
                             local.copy(
                                 id = canonicalId,
-                                tags = if (remoteMatch.tags.isNotEmpty()) remoteMatch.tags else local.tags,
+                                tags = if (remoteMatch.tags.isNotEmpty() || remoteSupportsFolders) remoteMatch.tags else local.tags,
+                                folderPath = if (remoteMatch.hasFolderPathKey) remoteMatch.folderPath else local.folderPath,
                                 lastChapterIndex = remoteMatch.lastChapterIndex,
                                 lastCharOffset = remoteMatch.lastCharOffset,
                                 lastPageIndex = remoteMatch.lastPageIndex,
@@ -236,6 +244,7 @@ class CloudSyncManager(private val repository: AppRepository) {
                             localPath = destFile.absolutePath,
                             coverPath = coverPath,
                             tags = remote.tags,
+                            folderPath = remote.folderPath,
                             lastChapterIndex = remote.lastChapterIndex,
                             lastCharOffset = remote.lastCharOffset,
                             lastPageIndex = remote.lastPageIndex,
@@ -292,7 +301,8 @@ class CloudSyncManager(private val repository: AppRepository) {
                 localWorks = localOnlineWorks,
                 remoteWorks = remoteOnlineWorks,
                 localDeleted = localDeletedOnlineKeys,
-                remoteDeleted = remoteDeletedOnlineKeys
+                remoteDeleted = remoteDeletedOnlineKeys,
+                remoteSupportsFolders = remoteSupportsFolders
             )
             for (ow in mergedOnlineWorks) {
                 if (ow.inShelf && !ow.thumbnailUrl.isNullOrBlank()) {
@@ -306,7 +316,23 @@ class CloudSyncManager(private val repository: AppRepository) {
                 }
             }
 
+            // Step E2: Merge Multi-Level Bookshelf Folders (Last-Write-Wins + Live Book Folder Preservation)
+            val liveBookFolders = (
+                mergedBooks.map { it.folderPath } +
+                    preservedRemoteOnlyRecords.map { it.folderPath } +
+                    mergedOnlineWorks.filter { it.inShelf }.map { it.folderPath }
+                ).flatMap { FolderPaths.ancestorsAndSelf(it) }.toSet()
+            val (mergedSavedFolders, mergedDeletedFolders) = mergeFolderTimestamps(
+                localSaved = localSavedFolders,
+                remoteSaved = remoteSavedFolders,
+                localDeleted = localDeletedFolders,
+                remoteDeleted = remoteDeletedFolders,
+                liveBookFolders = liveBookFolders
+            )
+
             // Step F: Persist merged state locally
+            repository.saveSavedFolderTimestamps(mergedSavedFolders)
+            repository.saveDeletedFolderTimestamps(mergedDeletedFolders)
             repository.saveBooks(mergedBooks)
             onlineRepo.replaceSyncedState(mergedOnlineWorks, mergedDeletedOnlineKeys, repository)
             repository.saveAllBookmarksPublic(mergedBookmarks)
@@ -321,6 +347,8 @@ class CloudSyncManager(private val repository: AppRepository) {
                 deletedBookmarkIds = mergedDeletedBookmarks,
                 onlineWorks = mergedOnlineWorks,
                 deletedOnlineWorkKeys = mergedDeletedOnlineKeys,
+                folderTimestamps = mergedSavedFolders,
+                deletedFolderTimestamps = mergedDeletedFolders,
                 settings = if (config.syncReaderSettings) effectiveSettings else null,
                 settingsUpdatedAtMs = effectiveSettingsUpdatedAt
             )
@@ -363,6 +391,8 @@ class CloudSyncManager(private val repository: AppRepository) {
         val ext: String,
         val remoteFileName: String,
         val tags: List<String>,
+        val folderPath: String,
+        val hasFolderPathKey: Boolean,
         val lastChapterIndex: Int,
         val lastCharOffset: Int,
         val lastPageIndex: Int,
@@ -392,6 +422,8 @@ class CloudSyncManager(private val repository: AppRepository) {
             ext = ext,
             remoteFileName = "${book.id}.$ext",
             tags = repository.sanitizeTags(book.tags),
+            folderPath = FolderPaths.normalize(book.folderPath),
+            hasFolderPathKey = true,
             lastChapterIndex = book.lastChapterIndex,
             lastCharOffset = book.lastCharOffset,
             lastPageIndex = book.lastPageIndex,
@@ -436,6 +468,7 @@ class CloudSyncManager(private val repository: AppRepository) {
             val ct = runCatching { BookContentType.valueOf(obj.optString("contentType", "TEXT")) }.getOrDefault(BookContentType.TEXT)
             val id = obj.optString("id").trim()
             if (id.isBlank()) continue
+            val hasFolderKey = obj.has("folderPath")
             list.add(
                 RemoteBookRecord(
                     id = id,
@@ -454,6 +487,8 @@ class CloudSyncManager(private val repository: AppRepository) {
                             if (legacy.isNotBlank() && legacy != "未分類") listOf(legacy) else emptyList()
                         }
                     },
+                    folderPath = FolderPaths.normalize(obj.optString("folderPath", "")),
+                    hasFolderPathKey = hasFolderKey,
                     lastChapterIndex = obj.optInt("lastChapterIndex", 0).coerceAtLeast(0),
                     lastCharOffset = obj.optInt("lastCharOffset", 0).coerceAtLeast(0),
                     lastPageIndex = obj.optInt("lastPageIndex", 0).coerceAtLeast(0),
@@ -504,11 +539,63 @@ class CloudSyncManager(private val repository: AppRepository) {
         return set
     }
 
+    private fun parseRemoteFolderTimestamps(root: JSONObject?, key: String): Map<String, Long> {
+        val obj = root?.optJSONObject(key) ?: return emptyMap()
+        val out = LinkedHashMap<String, Long>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val raw = keys.next()
+            val norm = FolderPaths.normalize(raw)
+            if (norm.isNotEmpty()) {
+                out[norm] = maxOf(out[norm] ?: 0L, obj.optLong(raw, 1L).coerceAtLeast(1L))
+            }
+        }
+        return out
+    }
+
+    private fun mergeFolderTimestamps(
+        localSaved: Map<String, Long>,
+        remoteSaved: Map<String, Long>,
+        localDeleted: Map<String, Long>,
+        remoteDeleted: Map<String, Long>,
+        liveBookFolders: Set<String>
+    ): Pair<Map<String, Long>, Map<String, Long>> {
+        val expandedSaved = LinkedHashMap<String, Long>()
+        for ((p, ts) in localSaved) {
+            for (anc in FolderPaths.ancestorsAndSelf(p)) {
+                expandedSaved[anc] = maxOf(expandedSaved[anc] ?: 0L, ts)
+            }
+        }
+        for ((p, ts) in remoteSaved) {
+            for (anc in FolderPaths.ancestorsAndSelf(p)) {
+                expandedSaved[anc] = maxOf(expandedSaved[anc] ?: 0L, ts)
+            }
+        }
+        val allPaths = (expandedSaved.keys + localDeleted.keys + remoteDeleted.keys + liveBookFolders)
+            .map { FolderPaths.normalize(it) }
+            .filter { it.isNotEmpty() }
+            .toSortedSet()
+
+        val outSaved = LinkedHashMap<String, Long>()
+        val outDeleted = LinkedHashMap<String, Long>()
+        for (p in allPaths) {
+            val sTs = expandedSaved[p] ?: 0L
+            val dTs = maxOf(localDeleted[p] ?: 0L, remoteDeleted[p] ?: 0L)
+            when {
+                p in liveBookFolders -> outSaved[p] = maxOf(sTs, dTs + 1L, 1L)
+                sTs >= dTs && sTs > 0L -> outSaved[p] = sTs
+                dTs > 0L -> outDeleted[p] = dTs
+            }
+        }
+        return outSaved to outDeleted
+    }
+
     private fun mergeOnlineWorks(
         localWorks: List<com.inkflow.reader.extensions.OnlineWorkRecord>,
         remoteWorks: List<com.inkflow.reader.extensions.OnlineWorkRecord>,
         localDeleted: Set<String>,
-        remoteDeleted: Set<String>
+        remoteDeleted: Set<String>,
+        remoteSupportsFolders: Boolean
     ): Pair<List<com.inkflow.reader.extensions.OnlineWorkRecord>, Set<String>> {
         val localByKey = localWorks.associateBy { it.syncKey }
         val remoteByKey = remoteWorks.associateBy { it.syncKey }
@@ -549,6 +636,12 @@ class CloudSyncManager(private val repository: AppRepository) {
                     }
                     val inShelf = if (preferRemoteShelf) r.inShelf else l.inShelf
                     if (inShelf) mergedDeleted.remove(key)
+                    val chosenFolder = when {
+                        !inShelf -> ""
+                        remoteSupportsFolders && preferRemoteShelf -> FolderPaths.normalize(r.folderPath)
+                        !remoteSupportsFolders && l.folderPath.isNotBlank() -> FolderPaths.normalize(l.folderPath)
+                        else -> FolderPaths.normalize(if (preferRemoteShelf) r.folderPath else l.folderPath)
+                    }
                     com.inkflow.reader.extensions.OnlineWorkRecord(
                         sourceId = l.sourceId,
                         sourceName = (if (preferRemoteMeta) r.sourceName else l.sourceName).ifBlank { r.sourceName.ifBlank { l.sourceName } },
@@ -565,6 +658,7 @@ class CloudSyncManager(private val repository: AppRepository) {
                         memoJson = if (preferRemoteMeta && r.memoJson != "{}") r.memoJson else l.memoJson,
                         inShelf = inShelf,
                         tags = repository.sanitizeTags(if (preferRemoteShelf) r.tags else l.tags),
+                        folderPath = chosenFolder,
                         isMarkedRead = if (preferRemoteShelf) r.isMarkedRead else l.isMarkedRead,
                         addedTime = minOf(l.addedTime, r.addedTime),
                         lastReadTime = maxOf(l.lastReadTime, r.lastReadTime),
@@ -576,13 +670,13 @@ class CloudSyncManager(private val repository: AppRepository) {
                 l != null -> {
                     val shelf = if (key in remoteDeleted && key !in localDeleted) false else l.inShelf
                     if (shelf) mergedDeleted.remove(key)
-                    l.copy(inShelf = shelf)
+                    l.copy(inShelf = shelf, folderPath = if (shelf) FolderPaths.normalize(l.folderPath) else "")
                 }
                 else -> {
                     val rw = r!!
                     val shelf = if (key in localDeleted) false else rw.inShelf
                     if (shelf) mergedDeleted.remove(key)
-                    rw.copy(inShelf = shelf)
+                    rw.copy(inShelf = shelf, folderPath = if (shelf) FolderPaths.normalize(rw.folderPath) else "")
                 }
             }
             mergedList.add(merged)
@@ -655,6 +749,7 @@ class CloudSyncManager(private val repository: AppRepository) {
                     memoJson = obj.optString("memoJson", "{}"),
                     inShelf = obj.optBoolean("inShelf", false),
                     tags = tags,
+                    folderPath = FolderPaths.normalize(obj.optString("folderPath", "")),
                     isMarkedRead = obj.optBoolean("isMarkedRead", false),
                     addedTime = obj.optLong("addedTime", System.currentTimeMillis()),
                     lastReadTime = obj.optLong("lastReadTime", 0L),
@@ -673,6 +768,8 @@ class CloudSyncManager(private val repository: AppRepository) {
         deletedBookmarkIds: Set<String>,
         onlineWorks: List<com.inkflow.reader.extensions.OnlineWorkRecord>,
         deletedOnlineWorkKeys: Set<String>,
+        folderTimestamps: Map<String, Long>,
+        deletedFolderTimestamps: Map<String, Long>,
         settings: ReaderSettings?,
         settingsUpdatedAtMs: Long
     ): JSONObject {
@@ -687,6 +784,7 @@ class CloudSyncManager(private val repository: AppRepository) {
                 put("ext", b.ext)
                 put("remoteFileName", b.remoteFileName)
                 put("tags", JSONArray().apply { repository.sanitizeTags(b.tags).forEach { put(it) } })
+                put("folderPath", FolderPaths.normalize(b.folderPath))
                 put("lastChapterIndex", b.lastChapterIndex)
                 put("lastCharOffset", b.lastCharOffset)
                 put("lastPageIndex", b.lastPageIndex)
@@ -736,6 +834,7 @@ class CloudSyncManager(private val repository: AppRepository) {
                 put("memoJson", w.memoJson)
                 put("inShelf", w.inShelf)
                 put("tags", JSONArray().apply { repository.sanitizeTags(w.tags).forEach { put(it) } })
+                put("folderPath", FolderPaths.normalize(w.folderPath))
                 put("isMarkedRead", w.isMarkedRead)
                 put("addedTime", w.addedTime)
                 put("lastReadTime", w.lastReadTime)
@@ -769,6 +868,18 @@ class CloudSyncManager(private val repository: AppRepository) {
         val delOnlineArr = JSONArray()
         deletedOnlineWorkKeys.forEach { delOnlineArr.put(it) }
 
+        val folderTsObj = JSONObject()
+        folderTimestamps.forEach { (p, ts) ->
+            val norm = FolderPaths.normalize(p)
+            if (norm.isNotEmpty() && ts > 0L) folderTsObj.put(norm, ts)
+        }
+
+        val delFolderTsObj = JSONObject()
+        deletedFolderTimestamps.forEach { (p, ts) ->
+            val norm = FolderPaths.normalize(p)
+            if (norm.isNotEmpty() && ts > 0L) delFolderTsObj.put(norm, ts)
+        }
+
         return JSONObject().apply {
             put("schemaVersion", 1)
             put("updatedAtMs", System.currentTimeMillis())
@@ -777,6 +888,8 @@ class CloudSyncManager(private val repository: AppRepository) {
             put("deletedBookmarkIds", delArr)
             put("onlineWorks", onlineArr)
             put("deletedOnlineWorkKeys", delOnlineArr)
+            put("folderTimestamps", folderTsObj)
+            put("deletedFolderTimestamps", delFolderTsObj)
             put("settingsUpdatedAtMs", settingsUpdatedAtMs)
             if (settings != null) {
                 put("settings", repository.serializePortableSettings(settings))

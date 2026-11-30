@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "發佈版本號標籤（例如 v1.2.2）"
+        description: "發佈版本號標籤（例如 v1.3.0）"
         required: true
-        default: "v1.2.2"
+        default: "v1.3.0"
       prerelease:
         description: "標記為預覽版（Pre-release）"
         required: false
@@ -336,11 +336,13 @@ jobs:
           ls -lh release-assets/
 
           NOTES_HEADER=$(cat <<'EOF' | sed "s/__TAG__/${TAG}/g"
-          ### ✨ 新增「擴充來源（Extension Sources）」雙平台完整支援
-          - **管理與安裝擴充來源**：Android 與 iOS 雙平台皆支援新增 Tachiyomi / Mihon 相容擴充套件庫（`index.min.json`、`tachiyomi://add-repo`、`mihon://add-repo`）及匯入本機擴充 `.apk` / `.jar` 檔案。
-          - **探索、搜尋與線上閱讀**：支援各來源「熱門 / 最新更新 / 關鍵字搜尋 / 篩選條件」、作品詳情、加入書架、章節進度記錄（翻頁與長條捲動雙模式），並將某章節一鍵離線下載為本機 CBZ 漫畫。
-          - **網站互動登入與驗證支援**：若來源網站需要登入或驗證，可開啟內建互動式瀏覽器完成操作並自動同步 Cookie。
-          - **跨平台雙向雲端同步**：線上收藏作品、標籤、已讀狀態與各章節閱讀頁數進度可透過 WebDAV / Google Drive / OneDrive 在 Android 與 iOS 裝置間自動同步（含開啟書本前與離開閱讀器後自動同步）。
+          ### ✨ 本次更新重點（__TAG__）
+          - **書櫃多層巢狀資料夾管理**：
+            - 書架直接顯示「資料夾卡片」（含 2×2 書封縮圖、本數與已讀狀態），支援建立多層巢狀子資料夾與頂部麵包屑導覽。
+            - 選擇「整個資料夾匯入」時，自動依該資料夾與內部子資料夾名稱建立並歸入對應的書櫃資料夾；在資料夾內匯入單檔也會直接放入該資料夾。
+            - 支援單本與多選批次移動至任意資料夾、重新命名資料夾、移動資料夾位置、解散資料夾（保留書籍移至上一層）或一併刪除，並支援 WebDAV / Google Drive / OneDrive 跨平台雙向雲端同步。
+          - **擴充來源內容檢視支援雙指放大縮小**：在擴充來源作品瀏覽頁面可直接以雙指縮放（或點選右上角網格選單）即時切換「緊湊 / 標準 / 中 / 大 / 特大」書封尺寸。
+          - **擴充來源內容檢視滾動至尾端自動讀取下一頁**：向下捲動接近頁面尾端時自動預先載入下一頁內容，並具備重複項目過濾與載入失敗重試保護。
 
           ### 📦 雙平台安裝檔說明
           - **Android 版 (`Readify-__TAG__-android-debug.apk`)**：適用於 Android 13～16（API 33–36），可直接安裝或覆蓋更新。

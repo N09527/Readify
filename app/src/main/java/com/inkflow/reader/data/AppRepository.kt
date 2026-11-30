@@ -121,6 +121,7 @@ class AppRepository(private val context: Context) {
                     val legacyGroup = obj.optString("groupName", "").trim()
                     if (legacyGroup.isNotBlank() && legacyGroup != "未分類") listOf(legacyGroup) else emptyList()
                 }
+                val parsedFolderPath = FolderPaths.normalize(obj.optString("folderPath", ""))
                 BookItem(
                     id = obj.getString("id"),
                     title = obj.getString("title"),
@@ -130,6 +131,7 @@ class AppRepository(private val context: Context) {
                     localPath = obj.getString("localPath"),
                     coverPath = obj.optString("coverPath").takeIf { it.isNotBlank() },
                     tags = parsedTags,
+                    folderPath = parsedFolderPath,
                     lastChapterIndex = lastCh,
                     lastCharOffset = lastOff,
                     lastPageIndex = lastPg,
@@ -158,6 +160,7 @@ class AppRepository(private val context: Context) {
                 put("localPath", b.localPath)
                 put("coverPath", b.coverPath ?: "")
                 put("tags", JSONArray().apply { sanitizeTags(b.tags).forEach { put(it) } })
+                put("folderPath", FolderPaths.normalize(b.folderPath))
                 put("lastChapterIndex", b.lastChapterIndex)
                 put("lastCharOffset", b.lastCharOffset)
                 put("lastPageIndex", b.lastPageIndex)
@@ -201,7 +204,8 @@ class AppRepository(private val context: Context) {
         uri: Uri,
         displayName: String,
         sizeBytes: Long,
-        format: BookFormat
+        format: BookFormat,
+        folderPath: String = ""
     ): BookItem {
         val ext = displayName.substringAfterLast('.', format.name.lowercase()).lowercase()
         val id = UUID.randomUUID().toString()
@@ -235,6 +239,7 @@ class AppRepository(private val context: Context) {
             localPath = destFile.absolutePath,
             coverPath = coverPath,
             tags = emptyList(),
+            folderPath = FolderPaths.normalize(folderPath),
             lastReadTime = now,
             addedTime = now,
             sourceFileName = displayName,
@@ -245,10 +250,12 @@ class AppRepository(private val context: Context) {
 
     suspend fun importBooksFromUris(
         uris: List<Uri>,
+        targetFolderPath: String = "",
         onProgress: suspend (current: Int, total: Int, fileName: String) -> Unit
     ): BatchImportResult = withContext(Dispatchers.IO) {
         if (uris.isEmpty()) return@withContext BatchImportResult(0, 0, 0, 0)
 
+        val normTargetFolder = FolderPaths.normalize(targetFolderPath)
         val currentBooks = loadBooks().toMutableList()
         var imported = 0
         var skippedDup = 0
@@ -272,7 +279,7 @@ class AppRepository(private val context: Context) {
             }
 
             runCatching {
-                copyAndParseBook(uri, safeName, sizeBytes, format)
+                copyAndParseBook(uri, safeName, sizeBytes, format, normTargetFolder)
             }.onSuccess { item ->
                 currentBooks.add(0, item)
                 imported++
@@ -283,16 +290,50 @@ class AppRepository(private val context: Context) {
             }
         }
 
-        if (imported > 0) saveBooks(currentBooks)
+        if (imported > 0) {
+            saveBooks(currentBooks)
+            if (normTargetFolder.isNotEmpty()) {
+                registerFolders(listOf(normTargetFolder))
+            }
+        }
         BatchImportResult(imported, skippedDup, unsupported, failed, lastTitle)
+    }
+
+    private fun resolveTreeRootFolderName(treeUri: Uri, rootDocId: String): String {
+        val docUri = runCatching { DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId) }.getOrNull()
+        if (docUri != null) {
+            val queried = runCatching {
+                context.contentResolver.query(
+                    docUri,
+                    arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                        if (idx >= 0) cursor.getString(idx)?.trim() else null
+                    } else null
+                }
+            }.getOrNull()
+            if (!queried.isNullOrBlank()) {
+                return FolderPaths.sanitizeSegmentName(queried)
+            }
+        }
+        val fallback = rootDocId.substringAfterLast(':').substringAfterLast('/').trim()
+        return FolderPaths.sanitizeSegmentName(fallback.ifBlank { "匯入資料夾" })
     }
 
     suspend fun importBooksFromFolderUri(
         treeUri: Uri,
+        targetParentFolder: String = "",
         onProgress: suspend (current: Int, total: Int, fileName: String) -> Unit
     ): BatchImportResult = withContext(Dispatchers.IO) {
         val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
             ?: return@withContext BatchImportResult(0, 0, 0, 1)
+
+        val rootFolderName = resolveTreeRootFolderName(treeUri, rootDocId)
+        val baseFolderPath = FolderPaths.joinSegment(targetParentFolder, rootFolderName)
 
         val candidates = mutableListOf<FolderFileCandidate>()
         collectFolderBooksRecursively(treeUri, rootDocId, "", 6, candidates)
@@ -301,6 +342,8 @@ class AppRepository(private val context: Context) {
         candidates.sortWith(compareBy(NaturalSort.COMPARATOR) { it.relativePath })
 
         val currentBooks = loadBooks().toMutableList()
+        val touchedFolders = mutableSetOf<String>()
+        if (baseFolderPath.isNotEmpty()) touchedFolders.add(baseFolderPath)
         var imported = 0
         var skippedDup = 0
         var failed = 0
@@ -309,13 +352,32 @@ class AppRepository(private val context: Context) {
         candidates.forEachIndexed { idx, candidate ->
             onProgress(idx + 1, candidates.size, candidate.displayName)
             val format = resolveSupportedFormat(candidate.displayName) ?: return@forEachIndexed
+            val relativeSubDir = if (candidate.relativePath.contains('/')) {
+                candidate.relativePath.substringBeforeLast('/')
+            } else {
+                ""
+            }
+            val itemFolderPath = FolderPaths.join(baseFolderPath, relativeSubDir)
+            if (itemFolderPath.isNotEmpty()) touchedFolders.add(itemFolderPath)
+
             if (isDuplicateBook(currentBooks, candidate.displayName, candidate.sizeBytes)) {
+                val dupIdx = currentBooks.indexOfFirst { item ->
+                    item.sourceFileName.equals(candidate.displayName, ignoreCase = true) &&
+                        (candidate.sizeBytes <= 0L || item.fileSizeBytes <= 0L || item.fileSizeBytes == candidate.sizeBytes)
+                }
+                if (dupIdx >= 0 && currentBooks[dupIdx].folderPath.isBlank() && itemFolderPath.isNotEmpty()) {
+                    currentBooks[dupIdx] = currentBooks[dupIdx].copy(
+                        folderPath = itemFolderPath,
+                        lastReadTime = System.currentTimeMillis()
+                    )
+                    saveBooks(currentBooks)
+                }
                 skippedDup++
                 return@forEachIndexed
             }
 
             runCatching {
-                copyAndParseBook(candidate.uri, candidate.displayName, candidate.sizeBytes, format)
+                copyAndParseBook(candidate.uri, candidate.displayName, candidate.sizeBytes, format, itemFolderPath)
             }.onSuccess { item ->
                 currentBooks.add(0, item)
                 imported++
@@ -327,6 +389,9 @@ class AppRepository(private val context: Context) {
         }
 
         if (imported > 0) saveBooks(currentBooks)
+        if (touchedFolders.isNotEmpty() && (imported > 0 || skippedDup > 0)) {
+            registerFolders(touchedFolders)
+        }
         BatchImportResult(imported, skippedDup, 0, failed, lastTitle)
     }
 
@@ -536,8 +601,9 @@ class AppRepository(private val context: Context) {
 
     fun updateBookTags(bookId: String, newTags: List<String>) {
         val clean = sanitizeTags(newTags)
+        val now = System.currentTimeMillis()
         val updated = loadBooks().map { book ->
-            if (book.id == bookId) book.copy(tags = clean) else book
+            if (book.id == bookId) book.copy(tags = clean, lastReadTime = now) else book
         }
         saveBooks(updated)
         com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(context)
@@ -547,8 +613,9 @@ class AppRepository(private val context: Context) {
     fun addTagsToBooks(bookIds: Set<String>, tagsToAdd: Collection<String>) {
         val clean = sanitizeTags(tagsToAdd)
         if (bookIds.isEmpty() || clean.isEmpty()) return
+        val now = System.currentTimeMillis()
         val updated = loadBooks().map { book ->
-            if (book.id in bookIds) book.copy(tags = sanitizeTags(book.tags + clean)) else book
+            if (book.id in bookIds) book.copy(tags = sanitizeTags(book.tags + clean), lastReadTime = now) else book
         }
         saveBooks(updated)
         com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(context)
@@ -558,8 +625,9 @@ class AppRepository(private val context: Context) {
     fun removeTagsFromBooks(bookIds: Set<String>, tagsToRemove: Collection<String>) {
         val removeSet = sanitizeTags(tagsToRemove).toSet()
         if (bookIds.isEmpty() || removeSet.isEmpty()) return
+        val now = System.currentTimeMillis()
         val updated = loadBooks().map { book ->
-            if (book.id in bookIds) book.copy(tags = book.tags.filterNot { it in removeSet }) else book
+            if (book.id in bookIds) book.copy(tags = book.tags.filterNot { it in removeSet }, lastReadTime = now) else book
         }
         saveBooks(updated)
         com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(context)
@@ -571,6 +639,225 @@ class AppRepository(private val context: Context) {
             if (book.id == bookId) book.copy(contentType = newType) else book
         }
         saveBooks(updated)
+    }
+
+    // ---------------- Bookshelf Multi-Level Folders ----------------
+
+    fun loadSavedFolderTimestamps(): Map<String, Long> = synchronized(ioLock) {
+        val meta = loadSyncMetaJson()
+        val obj = meta.optJSONObject("savedFolderTimestamps")
+        val out = LinkedHashMap<String, Long>()
+        if (obj != null) {
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val raw = keys.next()
+                val norm = FolderPaths.normalize(raw)
+                if (norm.isNotEmpty()) {
+                    out[norm] = maxOf(out[norm] ?: 0L, obj.optLong(raw, 1L).coerceAtLeast(1L))
+                }
+            }
+        }
+        val legacyArr = meta.optJSONArray("savedFolders")
+        if (legacyArr != null) {
+            for (i in 0 until legacyArr.length()) {
+                val norm = FolderPaths.normalize(legacyArr.optString(i))
+                if (norm.isNotEmpty() && norm !in out) {
+                    out[norm] = 1L
+                }
+            }
+        }
+        out
+    }
+
+    fun saveSavedFolderTimestamps(map: Map<String, Long>) = synchronized(ioLock) {
+        val meta = loadSyncMetaJson()
+        val obj = JSONObject()
+        map.forEach { (path, ts) ->
+            val norm = FolderPaths.normalize(path)
+            if (norm.isNotEmpty() && ts > 0L) {
+                obj.put(norm, ts)
+            }
+        }
+        meta.put("savedFolderTimestamps", obj)
+        meta.remove("savedFolders")
+        saveSyncMetaJson(meta)
+    }
+
+    fun loadDeletedFolderTimestamps(): Map<String, Long> = synchronized(ioLock) {
+        val meta = loadSyncMetaJson()
+        val obj = meta.optJSONObject("deletedFolderTimestamps") ?: return emptyMap()
+        val out = LinkedHashMap<String, Long>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val raw = keys.next()
+            val norm = FolderPaths.normalize(raw)
+            if (norm.isNotEmpty()) {
+                out[norm] = maxOf(out[norm] ?: 0L, obj.optLong(raw, 1L).coerceAtLeast(1L))
+            }
+        }
+        out
+    }
+
+    fun saveDeletedFolderTimestamps(map: Map<String, Long>) = synchronized(ioLock) {
+        val meta = loadSyncMetaJson()
+        val obj = JSONObject()
+        map.forEach { (path, ts) ->
+            val norm = FolderPaths.normalize(path)
+            if (norm.isNotEmpty() && ts > 0L) {
+                obj.put(norm, ts)
+            }
+        }
+        meta.put("deletedFolderTimestamps", obj)
+        saveSyncMetaJson(meta)
+    }
+
+    fun loadSavedFolders(): Set<String> = loadSavedFolderTimestamps().keys
+
+    fun registerFolders(paths: Collection<String>) = synchronized(ioLock) {
+        val expanded = paths.flatMap { FolderPaths.ancestorsAndSelf(it) }.distinct()
+        if (expanded.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val saved = loadSavedFolderTimestamps().toMutableMap()
+        val deleted = loadDeletedFolderTimestamps().toMutableMap()
+        for (p in expanded) {
+            saved[p] = now
+            deleted.remove(p)
+        }
+        saveSavedFolderTimestamps(saved)
+        saveDeletedFolderTimestamps(deleted)
+    }
+
+    fun createFolder(folderPath: String): String {
+        val norm = FolderPaths.normalize(folderPath)
+        if (norm.isEmpty()) return ""
+        registerFolders(listOf(norm))
+        return norm
+    }
+
+    fun moveBooksToFolder(bookIds: Set<String>, targetFolderPath: String) {
+        if (bookIds.isEmpty()) return
+        val normTarget = FolderPaths.normalize(targetFolderPath)
+        if (normTarget.isNotEmpty()) {
+            registerFolders(listOf(normTarget))
+        }
+        val now = System.currentTimeMillis()
+        val updated = loadBooks().map { book ->
+            if (book.id in bookIds) {
+                book.copy(folderPath = normTarget, lastReadTime = now)
+            } else {
+                book
+            }
+        }
+        saveBooks(updated)
+        com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(context)
+            .handleShelfBookFoldersUpdated(bookIds, this)
+    }
+
+    fun renameFolder(oldFolderPath: String, newSegmentName: String): String {
+        val oldNorm = FolderPaths.normalize(oldFolderPath)
+        val cleanSeg = FolderPaths.sanitizeSegmentName(newSegmentName)
+        if (oldNorm.isEmpty() || cleanSeg.isEmpty()) return oldNorm
+        val newNorm = FolderPaths.joinSegment(FolderPaths.parentOf(oldNorm), cleanSeg)
+        if (newNorm == oldNorm) return oldNorm
+        rewriteFolderPrefixInternal(oldNorm, newNorm)
+        return newNorm
+    }
+
+    fun moveFolder(oldFolderPath: String, newParentFolderPath: String): String {
+        val oldNorm = FolderPaths.normalize(oldFolderPath)
+        val parentNorm = FolderPaths.normalize(newParentFolderPath)
+        if (oldNorm.isEmpty()) return ""
+        if (parentNorm == oldNorm || FolderPaths.isStrictDescendant(parentNorm, oldNorm)) {
+            return oldNorm
+        }
+        val newNorm = FolderPaths.joinSegment(parentNorm, FolderPaths.nameOf(oldNorm))
+        if (newNorm == oldNorm) return oldNorm
+        rewriteFolderPrefixInternal(oldNorm, newNorm)
+        return newNorm
+    }
+
+    fun deleteFolder(folderPath: String, deleteBooksInside: Boolean) {
+        val oldNorm = FolderPaths.normalize(folderPath)
+        if (oldNorm.isEmpty()) return
+        if (!deleteBooksInside) {
+            val parentNorm = FolderPaths.parentOf(oldNorm)
+            rewriteFolderPrefixInternal(oldNorm, parentNorm)
+            return
+        }
+        val currentBooks = loadBooks()
+        val targetBookIds = currentBooks
+            .filter { FolderPaths.isInsideOrEqual(it.folderPath, oldNorm) }
+            .map { it.id }
+            .toSet()
+        if (targetBookIds.isNotEmpty()) {
+            deleteBooks(targetBookIds)
+        }
+        synchronized(ioLock) {
+            val now = System.currentTimeMillis()
+            val saved = loadSavedFolderTimestamps().toMutableMap()
+            val deleted = loadDeletedFolderTimestamps().toMutableMap()
+            val allKnown = (
+                saved.keys +
+                    currentBooks.flatMap { FolderPaths.ancestorsAndSelf(it.folderPath) } +
+                    listOf(oldNorm)
+                ).filter { FolderPaths.isInsideOrEqual(it, oldNorm) }.distinct()
+            for (f in allKnown) {
+                saved.remove(f)
+                deleted[f] = now
+            }
+            saveSavedFolderTimestamps(saved)
+            saveDeletedFolderTimestamps(deleted)
+        }
+    }
+
+    private fun rewriteFolderPrefixInternal(oldNorm: String, newNorm: String) {
+        val now = System.currentTimeMillis()
+        val currentBooks = loadBooks()
+        val affectedBookIds = mutableSetOf<String>()
+        val updatedBooks = currentBooks.map { book ->
+            if (FolderPaths.isInsideOrEqual(book.folderPath, oldNorm)) {
+                affectedBookIds.add(book.id)
+                book.copy(
+                    folderPath = FolderPaths.rewritePrefix(book.folderPath, oldNorm, newNorm),
+                    lastReadTime = now
+                )
+            } else {
+                book
+            }
+        }
+        if (affectedBookIds.isNotEmpty()) {
+            saveBooks(updatedBooks)
+            com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(context)
+                .handleShelfBookFoldersUpdated(affectedBookIds, this)
+        }
+
+        synchronized(ioLock) {
+            val saved = loadSavedFolderTimestamps().toMutableMap()
+            val deleted = loadDeletedFolderTimestamps().toMutableMap()
+            val previousSubtree = (
+                saved.keys +
+                    currentBooks.flatMap { FolderPaths.ancestorsAndSelf(it.folderPath) } +
+                    listOf(oldNorm)
+                ).filter { FolderPaths.isInsideOrEqual(it, oldNorm) }.distinct()
+
+            for (f in previousSubtree) {
+                saved.remove(f)
+                deleted[f] = now
+            }
+            for (f in previousSubtree) {
+                val rewritten = FolderPaths.rewritePrefix(f, oldNorm, newNorm)
+                for (anc in FolderPaths.ancestorsAndSelf(rewritten)) {
+                    saved[anc] = now + 1L
+                    deleted.remove(anc)
+                }
+            }
+            for (anc in FolderPaths.ancestorsAndSelf(newNorm)) {
+                saved[anc] = now + 1L
+                deleted.remove(anc)
+            }
+            saveSavedFolderTimestamps(saved)
+            saveDeletedFolderTimestamps(deleted)
+        }
     }
 
     // ---------------- Local Fonts Discovery ----------------

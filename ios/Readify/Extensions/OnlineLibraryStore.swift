@@ -40,23 +40,105 @@ struct OnlineWorkRecord: Codable, Sendable, Equatable, Identifiable, Hashable {
     var sourceName: String
     var workUrl: String
     var title: String
-    var author: String? = nil
-    var artist: String? = nil
-    var description: String? = nil
-    var genre: String? = nil
-    var status: Int = 0
-    var thumbnailUrl: String? = nil
-    var initialized: Bool = false
-    var updateStrategy: String = "ALWAYS_UPDATE"
-    var memoJson: String = "{}"
-    var inShelf: Bool = false
-    var tags: [String] = []
-    var isMarkedRead: Bool = false
-    var addedTime: Int64 = BookItem.nowMs()
-    var lastReadTime: Int64 = 0
-    var lastUpdate: Int64 = 0
-    var chapters: [SourceChapter] = []
-    var chapterProgress: [String: OnlineChapterProgress] = [:]
+    var author: String?
+    var artist: String?
+    var description: String?
+    var genre: String?
+    var status: Int
+    var thumbnailUrl: String?
+    var initialized: Bool
+    var updateStrategy: String
+    var memoJson: String
+    var inShelf: Bool
+    var tags: [String]
+    var folderPath: String
+    var isMarkedRead: Bool
+    var addedTime: Int64
+    var lastReadTime: Int64
+    var lastUpdate: Int64
+    var chapters: [SourceChapter]
+    var chapterProgress: [String: OnlineChapterProgress]
+
+    init(
+        sourceId: String,
+        sourceName: String,
+        workUrl: String,
+        title: String,
+        author: String? = nil,
+        artist: String? = nil,
+        description: String? = nil,
+        genre: String? = nil,
+        status: Int = 0,
+        thumbnailUrl: String? = nil,
+        initialized: Bool = false,
+        updateStrategy: String = "ALWAYS_UPDATE",
+        memoJson: String = "{}",
+        inShelf: Bool = false,
+        tags: [String] = [],
+        folderPath: String = "",
+        isMarkedRead: Bool = false,
+        addedTime: Int64 = BookItem.nowMs(),
+        lastReadTime: Int64 = 0,
+        lastUpdate: Int64 = 0,
+        chapters: [SourceChapter] = [],
+        chapterProgress: [String: OnlineChapterProgress] = [:]
+    ) {
+        self.sourceId = sourceId
+        self.sourceName = sourceName
+        self.workUrl = workUrl
+        self.title = title
+        self.author = author
+        self.artist = artist
+        self.description = description
+        self.genre = genre
+        self.status = status
+        self.thumbnailUrl = thumbnailUrl
+        self.initialized = initialized
+        self.updateStrategy = updateStrategy
+        self.memoJson = memoJson
+        self.inShelf = inShelf
+        self.tags = tags
+        self.folderPath = FolderPaths.normalize(folderPath)
+        self.isMarkedRead = isMarkedRead
+        self.addedTime = addedTime
+        self.lastReadTime = lastReadTime
+        self.lastUpdate = lastUpdate
+        self.chapters = chapters
+        self.chapterProgress = chapterProgress
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sourceId, sourceName, workUrl, title, author, artist, description, genre
+        case status, thumbnailUrl, initialized, updateStrategy, memoJson
+        case inShelf, tags, folderPath, isMarkedRead
+        case addedTime, lastReadTime, lastUpdate, chapters, chapterProgress
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sourceId = try c.decode(String.self, forKey: .sourceId)
+        sourceName = try c.decodeIfPresent(String.self, forKey: .sourceName) ?? sourceId
+        workUrl = try c.decode(String.self, forKey: .workUrl)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? workUrl
+        author = try c.decodeIfPresent(String.self, forKey: .author)
+        artist = try c.decodeIfPresent(String.self, forKey: .artist)
+        description = try c.decodeIfPresent(String.self, forKey: .description)
+        genre = try c.decodeIfPresent(String.self, forKey: .genre)
+        status = try c.decodeIfPresent(Int.self, forKey: .status) ?? 0
+        thumbnailUrl = try c.decodeIfPresent(String.self, forKey: .thumbnailUrl)
+        initialized = try c.decodeIfPresent(Bool.self, forKey: .initialized) ?? false
+        updateStrategy = try c.decodeIfPresent(String.self, forKey: .updateStrategy) ?? "ALWAYS_UPDATE"
+        memoJson = try c.decodeIfPresent(String.self, forKey: .memoJson) ?? "{}"
+        inShelf = try c.decodeIfPresent(Bool.self, forKey: .inShelf) ?? false
+        tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+        folderPath = FolderPaths.normalize(try c.decodeIfPresent(String.self, forKey: .folderPath) ?? "")
+        isMarkedRead = try c.decodeIfPresent(Bool.self, forKey: .isMarkedRead) ?? false
+        addedTime = try c.decodeIfPresent(Int64.self, forKey: .addedTime) ?? BookItem.nowMs()
+        lastReadTime = try c.decodeIfPresent(Int64.self, forKey: .lastReadTime) ?? 0
+        lastUpdate = try c.decodeIfPresent(Int64.self, forKey: .lastUpdate) ?? 0
+        chapters = try c.decodeIfPresent([SourceChapter].self, forKey: .chapters) ?? []
+        chapterProgress = try c.decodeIfPresent([String: OnlineChapterProgress].self, forKey: .chapterProgress) ?? [:]
+    }
 
     var id: String { workKey }
     var workKey: String { OnlineKeys.workKey(sourceId, workUrl) }
@@ -219,6 +301,7 @@ final class OnlineLibraryStore: @unchecked Sendable {
         work: OnlineWorkRecord,
         inShelf: Bool,
         tags: [String]? = nil,
+        folderPath: String? = nil,
         coverData: Data? = nil,
         repository: AppRepository
     ) -> OnlineWorkRecord {
@@ -227,6 +310,15 @@ final class OnlineLibraryStore: @unchecked Sendable {
         updated.inShelf = inShelf
         if let tags {
             updated.tags = repository.sanitizeTags(tags)
+        }
+        if inShelf {
+            if let folderPath {
+                updated.folderPath = FolderPaths.normalize(folderPath)
+            } else {
+                updated.folderPath = FolderPaths.normalize(work.folderPath)
+            }
+        } else {
+            updated.folderPath = ""
         }
         if inShelf && !work.inShelf {
             updated.addedTime = now
@@ -324,6 +416,7 @@ final class OnlineLibraryStore: @unchecked Sendable {
             var changed = false
             for (key, var work) in worksByKey where deletedBookIds.contains(work.bookId) && work.inShelf {
                 work.inShelf = false
+                work.folderPath = ""
                 work.lastReadTime = BookItem.nowMs()
                 worksByKey[key] = work
                 deletedKeys.insert(work.syncKey)
@@ -344,6 +437,27 @@ final class OnlineLibraryStore: @unchecked Sendable {
                     work.lastReadTime = BookItem.nowMs()
                     worksByKey[key] = work
                     changed = true
+                }
+            }
+            if changed { saveLocked() }
+        }
+    }
+
+    func handleShelfBookFoldersUpdated(_ bookIds: Set<String>, repository: AppRepository) {
+        guard !bookIds.isEmpty else { return }
+        let shelfById = Dictionary(uniqueKeysWithValues: repository.loadBooks().map { ($0.id, $0) })
+        let now = BookItem.nowMs()
+        lock.withLock {
+            var changed = false
+            for (key, var work) in worksByKey where bookIds.contains(work.bookId) {
+                if let shelf = shelfById[work.bookId] {
+                    let normFolder = FolderPaths.normalize(shelf.folderPath)
+                    if normFolder != FolderPaths.normalize(work.folderPath) {
+                        work.folderPath = normFolder
+                        work.lastReadTime = now
+                        worksByKey[key] = work
+                        changed = true
+                    }
                 }
             }
             if changed { saveLocked() }
@@ -455,6 +569,9 @@ final class OnlineLibraryStore: @unchecked Sendable {
         let prog = work.computedReadingProgress
         let started = prog > 0 || work.chapterProgress.values.contains(where: { $0.read || $0.lastPageRead > 0 })
         let authorText = (work.author?.isEmpty == false) ? work.author! : work.sourceName
+        let resolvedFolder = FolderPaths.normalize(
+            work.folderPath.isEmpty ? (existing?.folderPath ?? "") : work.folderPath
+        )
         return BookItem(
             id: work.bookId,
             title: work.title,
@@ -464,6 +581,7 @@ final class OnlineLibraryStore: @unchecked Sendable {
             localPath: work.workKey,
             coverPath: resolvedCover,
             tags: repository.sanitizeTags(work.tags),
+            folderPath: resolvedFolder,
             lastChapterIndex: lastChapterIndexOverride ?? existing?.lastChapterIndex ?? 0,
             lastCharOffset: 0,
             lastPageIndex: lastPageOverride ?? existing?.lastPageIndex ?? 0,
@@ -543,6 +661,7 @@ final class OnlineLibraryStore: @unchecked Sendable {
             localPath: "Books/\(fileName)",
             coverPath: coverRelPath,
             tags: repository.sanitizeTags(work.tags + [work.sourceName]),
+            folderPath: FolderPaths.normalize(work.folderPath),
             lastReadTime: BookItem.nowMs(),
             addedTime: BookItem.nowMs(),
             sourceFileName: "\(safeTitle).cbz",
