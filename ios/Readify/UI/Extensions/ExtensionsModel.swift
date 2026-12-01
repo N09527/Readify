@@ -826,9 +826,9 @@ final class ExtensionsModel: ObservableObject {
         let knownRepoKeys = Set((repos.isEmpty ? meta.cachedRepos : repos).compactMap { Self.normalizeRepoBaseUrl($0.indexUrl)?.lowercased() })
         let knownInstalledPkgs = Set((installed.isEmpty ? meta.cachedInstalled : installed).map(\.pkgName))
         let hasRepoDiff = !remoteReposByKey.keys.allSatisfy({ knownRepoKeys.contains($0) }) ||
-            !meta.deletedRepos.keys.isDisjoint(with: knownRepoKeys)
+            !Set(meta.deletedRepos.keys).isDisjoint(with: knownRepoKeys)
         let hasExtDiff = (allowAutoInstallPackages && !remoteExtsByPkg.keys.allSatisfy({ knownInstalledPkgs.contains($0) })) ||
-            !meta.uninstalledExtensions.keys.isDisjoint(with: knownInstalledPkgs) ||
+            !Set(meta.uninstalledExtensions.keys).isDisjoint(with: knownInstalledPkgs) ||
             !pendingPrefImports.isEmpty
 
         guard state != .notIncluded, (state == .ready || hasRepoDiff || hasExtDiff) else {
