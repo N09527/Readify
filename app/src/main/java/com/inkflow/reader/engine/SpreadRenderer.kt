@@ -29,9 +29,10 @@ object SpreadRenderer {
         chapterIndex: Int,
         totalChapters: Int,
         textPaint: Paint,
-        headerPaint: Paint
+        headerPaint: Paint,
+        systemDark: Boolean = false
     ) {
-        val theme = settings.effectiveTheme
+        val theme = settings.resolveReaderTheme(systemDark)
         canvas.drawColor(theme.bgColor)
 
         val metrics = ReaderLayoutMetrics.compute(width, height, density, settings)

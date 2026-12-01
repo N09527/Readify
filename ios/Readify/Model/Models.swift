@@ -370,26 +370,44 @@ enum ChineseConvertMode: String, Codable, CaseIterable {
     }
 }
 
+enum AppThemeMode: String, Codable, CaseIterable, Identifiable {
+    case SYSTEM
+    case LIGHT
+    case DARK
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .SYSTEM: return "跟隨系統"
+        case .LIGHT: return "淺色主題"
+        case .DARK: return "深色主題"
+        }
+    }
+}
+
 enum ReaderTheme: String, Codable, CaseIterable, Identifiable {
+    case SYSTEM
     case DAY
-    case SEPIA
     case NIGHT
+    case SEPIA
     case EINK
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .DAY: return "日間白"
+        case .SYSTEM: return "跟隨系統"
+        case .DAY: return "淺色主題"
+        case .NIGHT: return "深色主題"
         case .SEPIA: return "護眼米黃"
-        case .NIGHT: return "夜間深色"
         case .EINK: return "電子紙高對比"
         }
     }
 
     var bgUIColor: UIColor {
         switch self {
-        case .DAY: return UIColor(hex: 0xFFFFFF)
+        case .SYSTEM, .DAY: return UIColor(hex: 0xFFFFFF)
         case .SEPIA: return UIColor(hex: 0xF5EFE0)
         case .NIGHT: return UIColor(hex: 0x14171A)
         case .EINK: return UIColor(hex: 0xFFFFFF)
@@ -398,7 +416,7 @@ enum ReaderTheme: String, Codable, CaseIterable, Identifiable {
 
     var textUIColor: UIColor {
         switch self {
-        case .DAY: return UIColor(hex: 0x1F2328)
+        case .SYSTEM, .DAY: return UIColor(hex: 0x1F2328)
         case .SEPIA: return UIColor(hex: 0x3B2F23)
         case .NIGHT: return UIColor(hex: 0xC9D1D9)
         case .EINK: return UIColor(hex: 0x000000)
@@ -407,7 +425,7 @@ enum ReaderTheme: String, Codable, CaseIterable, Identifiable {
 
     var subTextUIColor: UIColor {
         switch self {
-        case .DAY: return UIColor(hex: 0x6E7781)
+        case .SYSTEM, .DAY: return UIColor(hex: 0x6E7781)
         case .SEPIA: return UIColor(hex: 0x7C6B5A)
         case .NIGHT: return UIColor(hex: 0x7D8590)
         case .EINK: return UIColor(hex: 0x222222)
@@ -416,7 +434,7 @@ enum ReaderTheme: String, Codable, CaseIterable, Identifiable {
 
     var pageBackUIColor: UIColor {
         switch self {
-        case .DAY: return UIColor(hex: 0xEFEFEF)
+        case .SYSTEM, .DAY: return UIColor(hex: 0xEFEFEF)
         case .SEPIA: return UIColor(hex: 0xE6DBC2)
         case .NIGHT: return UIColor(hex: 0x20262D)
         case .EINK: return UIColor(hex: 0xFFFFFF)
@@ -428,6 +446,35 @@ enum ReaderTheme: String, Codable, CaseIterable, Identifiable {
 
     var isDark: Bool {
         self == .NIGHT
+    }
+}
+
+enum ComicSpreadMath {
+    /// Returns (firstPageIndex, secondPageIndex) without forcing even-index snapping:
+    /// - 1-based Page 3 (startIdx = 2) -> (2, 3) = Pages 3 & 4
+    /// - 1-based Page 6 (startIdx = 5) -> (5, 6) = Pages 6 & 7
+    static func spreadIndices(startIdx: Int, totalPages: Int, isDualPage: Bool) -> (Int, Int?)? {
+        guard totalPages > 0 && startIdx >= 0 && startIdx < totalPages else { return nil }
+        let second = (isDualPage && startIdx + 1 < totalPages) ? (startIdx + 1) : nil
+        return (startIdx, second)
+    }
+
+    static func nextStartIndex(currentIdx: Int, totalPages: Int, isDualPage: Bool) -> Int? {
+        guard totalPages > 0 else { return nil }
+        let step = isDualPage ? 2 : 1
+        let candidate = currentIdx + step
+        return (candidate >= 0 && candidate < totalPages) ? candidate : nil
+    }
+
+    static func prevStartIndex(currentIdx: Int, totalPages: Int, isDualPage: Bool) -> Int? {
+        guard totalPages > 0 && currentIdx > 0 else { return nil }
+        let step = isDualPage ? 2 : 1
+        return max(0, currentIdx - step)
+    }
+
+    static func shiftSinglePage(currentIdx: Int, totalPages: Int, delta: Int) -> Int {
+        guard totalPages > 0 else { return 0 }
+        return min(totalPages - 1, max(0, currentIdx + delta))
     }
 }
 
@@ -452,7 +499,8 @@ struct ReaderSettings: Equatable {
     var showSpineShadow: Bool = true
     var pageTurnAnimation: PageTurnAnimation = .SIMULATION
     var eInkMode: Bool = false
-    var theme: ReaderTheme = .SEPIA
+    var appThemeMode: AppThemeMode = .SYSTEM
+    var theme: ReaderTheme = .SYSTEM
     var fontSizeSp: Float = 20
     var fontBold: Bool = false
     var letterSpacingEm: Float = 0.04
@@ -475,8 +523,45 @@ struct ReaderSettings: Equatable {
     var shelfCoverSize: ShelfCoverSize = .STANDARD
     var tapZones: [TapAction] = ReaderSettings.defaultVerticalTapZones()
 
+    func isEffectiveDarkTheme(systemDark: Bool = false) -> Bool {
+        if eInkMode { return false }
+        switch appThemeMode {
+        case .SYSTEM: return systemDark
+        case .LIGHT: return false
+        case .DARK: return true
+        }
+    }
+
+    func resolveReaderTheme(systemDark: Bool = false) -> ReaderTheme {
+        if eInkMode { return .EINK }
+        switch theme {
+        case .SYSTEM:
+            return isEffectiveDarkTheme(systemDark: systemDark) ? .NIGHT : .DAY
+        default:
+            return theme
+        }
+    }
+
     var effectiveTheme: ReaderTheme {
-        eInkMode ? .EINK : theme
+        resolveReaderTheme(systemDark: false)
+    }
+
+    var preferredSwiftUIColorScheme: ColorScheme? {
+        if eInkMode { return .light }
+        switch appThemeMode {
+        case .SYSTEM: return nil
+        case .LIGHT: return .light
+        case .DARK: return .dark
+        }
+    }
+
+    var readerPreferredColorScheme: ColorScheme? {
+        if eInkMode { return .light }
+        switch theme {
+        case .SYSTEM: return preferredSwiftUIColorScheme
+        case .NIGHT: return .dark
+        case .DAY, .SEPIA, .EINK: return .light
+        }
     }
 
     var effectiveAnimation: PageTurnAnimation {

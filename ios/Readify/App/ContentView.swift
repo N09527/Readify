@@ -43,6 +43,10 @@ struct ContentView: View {
                         initialChapter: readerTarget.chapter,
                         repository: repository,
                         settings: settings,
+                        onSettingsChange: { updated in
+                            settings = updated
+                            repository.saveSettings(updated)
+                        },
                         onMenuVisibilityChange: { vis in
                             isReaderMenuVisible = vis
                         },
@@ -68,7 +72,7 @@ struct ContentView: View {
                         }
                     )
                     .id(work.workKey)
-                    .preferredColorScheme(settings.eInkMode ? .light : nil)
+                    .preferredColorScheme(settings.preferredSwiftUIColorScheme)
                 } else if let browseSource = activeBrowseSource {
                     SourceBrowseScreen(
                         source: browseSource,
@@ -90,7 +94,7 @@ struct ContentView: View {
                         }
                     )
                     .id(browseSource.id)
-                    .preferredColorScheme(settings.eInkMode ? .light : nil)
+                    .preferredColorScheme(settings.preferredSwiftUIColorScheme)
                 } else if showExtensionsHub {
                     ExtensionsHubScreen(
                         eInkMode: settings.eInkMode,
@@ -106,7 +110,7 @@ struct ContentView: View {
                             showExtensionsHub = false
                         }
                     )
-                    .preferredColorScheme(settings.eInkMode ? .light : nil)
+                    .preferredColorScheme(settings.preferredSwiftUIColorScheme)
                 } else if showCloudSync {
                     CloudSyncScreen(
                         repository: repository,
@@ -121,7 +125,7 @@ struct ContentView: View {
                             showCloudSync = false
                         }
                     )
-                    .preferredColorScheme(settings.eInkMode ? .light : nil)
+                    .preferredColorScheme(settings.preferredSwiftUIColorScheme)
                 } else if let current = activeBook {
                     let useVisualReader: Bool = {
                         switch current.contentType {
@@ -190,6 +194,7 @@ struct ContentView: View {
                         currentFolderPath: currentBookshelfFolder,
                         onCurrentFolderChange: { currentBookshelfFolder = $0 },
                         repository: repository,
+                        appThemeMode: settings.appThemeMode,
                         eInkMode: settings.eInkMode,
                         sortField: settings.shelfSortField,
                         sortAscending: settings.shelfSortAscending,
@@ -288,9 +293,19 @@ struct ContentView: View {
                             settings = updated
                             repository.saveSettings(updated)
                         },
-                        onToggleEInkMode: {
+                        onAppThemeChange: { newMode, newEInk in
                             var updated = settings
-                            updated.eInkMode.toggle()
+                            updated.appThemeMode = newMode
+                            updated.eInkMode = newEInk
+                            if newEInk {
+                                updated.theme = .EINK
+                            } else if updated.theme != .SEPIA {
+                                switch newMode {
+                                case .SYSTEM: updated.theme = .SYSTEM
+                                case .LIGHT: updated.theme = .DAY
+                                case .DARK: updated.theme = .NIGHT
+                                }
+                            }
                             settings = updated
                             repository.saveSettings(updated)
                         },
@@ -301,7 +316,7 @@ struct ContentView: View {
                             showExtensionsHub = true
                         }
                     )
-                    .preferredColorScheme(settings.eInkMode ? .light : nil)
+                    .preferredColorScheme(settings.preferredSwiftUIColorScheme)
                 }
             }
 

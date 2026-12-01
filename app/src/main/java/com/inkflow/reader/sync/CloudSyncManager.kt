@@ -1,5 +1,6 @@
 package com.inkflow.reader.sync
 
+import android.net.Uri
 import com.inkflow.reader.data.AppRepository
 import com.inkflow.reader.model.*
 import com.inkflow.reader.parser.BookParser
@@ -10,12 +11,19 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 class CloudSyncManager(private val repository: AppRepository) {
 
     companion object {
         private const val STATE_FILE = "sync_state.json"
+        private const val BACKUP_STATE_FILE = "backup_state.json"
         private const val BOOKS_SUBFOLDER = "books"
+        private const val EXT_APK_CLOUD_PREFIX = "_ext_"
         private val syncMutex = Mutex()
     }
 
@@ -330,6 +338,56 @@ class CloudSyncManager(private val repository: AppRepository) {
                 liveBookFolders = liveBookFolders
             )
 
+            // Step E3: Merge Extension Repositories, Installed Extensions & Source Browse Settings
+            var mergedExtensionsObj: JSONObject? = remoteJson?.optJSONObject("extensionsBackup")
+            if (config.syncExtensions) {
+                val remoteExtObj = remoteJson?.optJSONObject("extensionsBackup")
+                val allowAutoInstall = syncBookFilesOverride != false
+                val (mergedExt, extWarnings) = extManager.mergeAndApplySyncedExtensionsJson(
+                    remoteObj = remoteExtObj,
+                    allowAutoInstallPackages = allowAutoInstall,
+                    downloadFallbackApk = { pkgName ->
+                        val tmpApk = File(repository.getContext().cacheDir, "sync_ext_$pkgName.apk")
+                        val remoteApkName = "$EXT_APK_CLOUD_PREFIX$pkgName.apk"
+                        val dlOk = client.downloadFile("$BOOKS_SUBFOLDER/$remoteApkName", tmpApk).getOrDefault(false)
+                        if (dlOk && tmpApk.exists() && tmpApk.length() > 0L) tmpApk else {
+                            tmpApk.delete()
+                            null
+                        }
+                    },
+                    onProgress = onProgress,
+                )
+                mergedExtensionsObj = mergedExt
+                errors.addAll(extWarnings)
+
+                if (effectiveSyncBookFiles) {
+                    val localApkMap = extManager.getLocalExtensionApkFiles()
+                    for ((pkg, apkFile) in localApkMap) {
+                        val remoteApkName = "$EXT_APK_CLOUD_PREFIX$pkg.apk"
+                        if (remoteApkName !in existingRemoteBookFiles && apkFile.exists()) {
+                            onProgress("正在備份擴充套件檔案：$pkg…")
+                            client.uploadFile("$BOOKS_SUBFOLDER/$remoteApkName", apkFile)
+                                .onFailure { errors.add("上傳擴充套件「$pkg」失敗：${it.message}") }
+                        }
+                    }
+                }
+            }
+
+            // Re-try fetching covers for synced online works now that any newly synced extensions are active
+            if (config.syncExtensions) {
+                for (ow in mergedOnlineWorks) {
+                    if (ow.inShelf && !ow.thumbnailUrl.isNullOrBlank()) {
+                        val coverFile = File(repository.getCoversDir(), "${ow.bookId}.img")
+                        if (!coverFile.exists() || coverFile.length() == 0L) {
+                            val bytes = extManager.fetchImageBytesForUrl(ow.sourceId, ow.thumbnailUrl)
+                            if (bytes != null && bytes.isNotEmpty()) {
+                                runCatching { coverFile.writeBytes(bytes) }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Step F: Persist merged state locally
             repository.saveSavedFolderTimestamps(mergedSavedFolders)
             repository.saveDeletedFolderTimestamps(mergedDeletedFolders)
@@ -350,7 +408,8 @@ class CloudSyncManager(private val repository: AppRepository) {
                 folderTimestamps = mergedSavedFolders,
                 deletedFolderTimestamps = mergedDeletedFolders,
                 settings = if (config.syncReaderSettings) effectiveSettings else null,
-                settingsUpdatedAtMs = effectiveSettingsUpdatedAt
+                settingsUpdatedAtMs = effectiveSettingsUpdatedAt,
+                extensionsBackup = mergedExtensionsObj
             )
             client.uploadBytes(
                 remotePath = STATE_FILE,
@@ -365,6 +424,7 @@ class CloudSyncManager(private val repository: AppRepository) {
                 mergedBooksCount = mergedBooks.size + mergedOnlineWorks.count { it.inShelf },
                 mergedBookmarksCount = mergedBookmarks.size,
                 settingsSynced = settingsSynced || config.syncReaderSettings,
+                extensionsSynced = config.syncExtensions,
                 errors = errors
             )
 
@@ -771,7 +831,8 @@ class CloudSyncManager(private val repository: AppRepository) {
         folderTimestamps: Map<String, Long>,
         deletedFolderTimestamps: Map<String, Long>,
         settings: ReaderSettings?,
-        settingsUpdatedAtMs: Long
+        settingsUpdatedAtMs: Long,
+        extensionsBackup: JSONObject? = null
     ): JSONObject {
         val booksArr = JSONArray()
         books.forEach { b ->
@@ -881,7 +942,7 @@ class CloudSyncManager(private val repository: AppRepository) {
         }
 
         return JSONObject().apply {
-            put("schemaVersion", 1)
+            put("schemaVersion", 2)
             put("updatedAtMs", System.currentTimeMillis())
             put("books", booksArr)
             put("bookmarks", bmArr)
@@ -893,6 +954,314 @@ class CloudSyncManager(private val repository: AppRepository) {
             put("settingsUpdatedAtMs", settingsUpdatedAtMs)
             if (settings != null) {
                 put("settings", repository.serializePortableSettings(settings))
+            }
+            if (extensionsBackup != null) {
+                put("extensionsBackup", extensionsBackup)
+            }
+        }
+    }
+
+    // ---------------- Local ZIP Backup Export & Restore ----------------
+
+    suspend fun exportLocalBackupZip(
+        destUri: Uri,
+        includeBookFiles: Boolean,
+        onProgress: suspend (String) -> Unit
+    ): Result<String> = withContext(Dispatchers.IO) {
+        syncMutex.withLock {
+            runCatching {
+                onProgress("正在收集書架、設定、儲存庫與擴充套件資料…")
+                val ctx = repository.getContext()
+                val onlineRepo = com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(ctx)
+                val extManager = com.inkflow.reader.extensions.ExtensionManager.getInstance(ctx)
+
+                val localBooks = repository.loadBooks()
+                    .filter { it.format != BookFormat.ONLINE }
+                    .map { book ->
+                        val f = File(book.localPath)
+                        if (book.contentHash.isBlank() && f.exists()) {
+                            book.copy(
+                                contentHash = repository.computeFastFingerprint(f),
+                                fileSizeBytes = if (book.fileSizeBytes > 0L) book.fileSizeBytes else f.length()
+                            )
+                        } else book
+                    }
+
+                val extJson = extManager.exportBackupJson()
+                val stateJson = buildSyncStateJson(
+                    books = localBooks.map { toRemoteBookRecord(it) },
+                    bookmarks = repository.loadAllBookmarksPublic(),
+                    deletedBookmarkIds = repository.loadDeletedBookmarkIds(),
+                    onlineWorks = onlineRepo.getAllWorks(),
+                    deletedOnlineWorkKeys = onlineRepo.getDeletedWorkKeys(),
+                    folderTimestamps = repository.loadSavedFolderTimestamps(),
+                    deletedFolderTimestamps = repository.loadDeletedFolderTimestamps(),
+                    settings = repository.loadSettings(),
+                    settingsUpdatedAtMs = repository.loadSettingsUpdatedAtMs().coerceAtLeast(System.currentTimeMillis()),
+                    extensionsBackup = extJson
+                )
+
+                val outStream = ctx.contentResolver.openOutputStream(destUri)
+                    ?: throw IllegalStateException("無法建立備份檔案輸出串流")
+
+                var packedBooks = 0
+                var packedExts = 0
+
+                outStream.use { rawOut ->
+                    ZipOutputStream(rawOut).use { zos ->
+                        zos.putNextEntry(ZipEntry(BACKUP_STATE_FILE))
+                        zos.write(stateJson.toString(2).toByteArray(Charsets.UTF_8))
+                        zos.closeEntry()
+
+                        val extApks = extManager.getLocalExtensionApkFiles()
+                        for ((pkg, apkFile) in extApks) {
+                            if (apkFile.exists() && apkFile.length() > 0L) {
+                                onProgress("正在打包擴充套件：$pkg…")
+                                zos.putNextEntry(ZipEntry("extensions/$pkg.apk"))
+                                FileInputStream(apkFile).use { it.copyTo(zos, 32 * 1024) }
+                                zos.closeEntry()
+                                packedExts++
+                            }
+                        }
+
+                        repository.getCoversDir().listFiles()?.forEach { coverFile ->
+                            if (coverFile.isFile && coverFile.length() > 0L) {
+                                zos.putNextEntry(ZipEntry("covers/${coverFile.name}"))
+                                FileInputStream(coverFile).use { it.copyTo(zos, 32 * 1024) }
+                                zos.closeEntry()
+                            }
+                        }
+
+                        if (includeBookFiles) {
+                            for (book in localBooks) {
+                                val f = File(book.localPath)
+                                if (f.exists() && f.length() > 0L) {
+                                    onProgress("正在打包書檔：${book.title}…")
+                                    zos.putNextEntry(ZipEntry("books/${buildRemoteBookFileName(book)}"))
+                                    FileInputStream(f).use { it.copyTo(zos, 32 * 1024) }
+                                    zos.closeEntry()
+                                    packedBooks++
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val reposCount = extJson.optJSONArray("repos")?.length() ?: 0
+                val onlineCount = onlineRepo.getAllWorks().count { it.inShelf }
+                "備份匯出完成：共包含 ${localBooks.size + onlineCount} 本書目" +
+                    (if (includeBookFiles) "（含 $packedBooks 本書檔）" else "") +
+                    "、$reposCount 個儲存庫、$packedExts 個擴充套件與來源瀏覽設定"
+            }
+        }
+    }
+
+    suspend fun importLocalBackupUri(
+        srcUri: Uri,
+        onProgress: suspend (String) -> Unit
+    ): Result<String> = withContext(Dispatchers.IO) {
+        syncMutex.withLock {
+            val ctx = repository.getContext()
+            val tempDir = File(ctx.cacheDir, "restore_${System.currentTimeMillis()}").apply { mkdirs() }
+            try {
+                runCatching {
+                    onProgress("正在讀取並解壓備份檔案…")
+                    val rawBytes = ctx.contentResolver.openInputStream(srcUri)?.use { it.readBytes() }
+                        ?: throw IllegalArgumentException("無法讀取所選的備份檔案")
+                    if (rawBytes.isEmpty()) throw IllegalArgumentException("備份檔案是空的")
+
+                    val isZip = rawBytes.size >= 4 &&
+                        rawBytes[0] == 0x50.toByte() &&
+                        rawBytes[1] == 0x4B.toByte()
+
+                    val backupJson: JSONObject = if (isZip) {
+                        var stateFile: File? = null
+                        ZipInputStream(rawBytes.inputStream()).use { zis ->
+                            var entry = zis.nextEntry
+                            while (entry != null) {
+                                if (!entry.isDirectory) {
+                                    val cleanName = entry.name.replace('\\', '/').trimStart('/')
+                                    if (!cleanName.contains("..")) {
+                                        val outFile = File(tempDir, cleanName)
+                                        outFile.parentFile?.mkdirs()
+                                        FileOutputStream(outFile).use { out -> zis.copyTo(out, 32 * 1024) }
+                                        if (cleanName == BACKUP_STATE_FILE || cleanName == STATE_FILE) {
+                                            stateFile = outFile
+                                        }
+                                    }
+                                }
+                                zis.closeEntry()
+                                entry = zis.nextEntry
+                            }
+                        }
+                        val targetJsonFile = stateFile ?: throw IllegalArgumentException("備份檔內找不到 $BACKUP_STATE_FILE")
+                        JSONObject(targetJsonFile.readText(Charsets.UTF_8))
+                    } else {
+                        JSONObject(String(rawBytes, Charsets.UTF_8))
+                    }
+
+                    val onlineRepo = com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(ctx)
+                    val extManager = com.inkflow.reader.extensions.ExtensionManager.getInstance(ctx)
+
+                    // Restore covers first
+                    File(tempDir, "covers").listFiles()?.forEach { cf ->
+                        if (cf.isFile && cf.length() > 0L) {
+                            val dst = File(repository.getCoversDir(), cf.name)
+                            if (!dst.exists() || dst.length() == 0L) {
+                                runCatching { cf.copyTo(dst, overwrite = false) }
+                            }
+                        }
+                    }
+
+                    // Merge local & backup books
+                    val localBooks = repository.loadBooks().filter { it.format != BookFormat.ONLINE }
+                    val remoteBooks = parseRemoteBooks(backupJson).filter { it.format != BookFormat.ONLINE }
+                    val remoteSupportsFolders = backupJson.has("folderTimestamps") || backupJson.has("deletedFolderTimestamps")
+                    val matchedRemoteIds = mutableSetOf<String>()
+                    val bookIdRemap = mutableMapOf<String, String>()
+                    val mergedBooks = mutableListOf<BookItem>()
+
+                    for (local in localBooks) {
+                        val match = findMatchingRemoteBook(local, remoteBooks, matchedRemoteIds)
+                        if (match != null) {
+                            matchedRemoteIds.add(match.id)
+                            if (local.id != match.id) bookIdRemap[local.id] = match.id
+                            val merged = if (match.lastReadTime >= local.lastReadTime) {
+                                local.copy(
+                                    id = match.id,
+                                    tags = if (match.tags.isNotEmpty() || remoteSupportsFolders) match.tags else local.tags,
+                                    folderPath = if (match.hasFolderPathKey) match.folderPath else local.folderPath,
+                                    lastChapterIndex = match.lastChapterIndex,
+                                    lastCharOffset = match.lastCharOffset,
+                                    lastPageIndex = match.lastPageIndex,
+                                    lastReadTime = match.lastReadTime,
+                                    readingProgress = match.readingProgress,
+                                    isRead = match.isRead,
+                                    hasStartedReading = match.hasStartedReading
+                                )
+                            } else local.copy(id = match.id)
+                            mergedBooks.add(merged)
+                        } else {
+                            mergedBooks.add(local)
+                        }
+                    }
+
+                    var restoredBookFiles = 0
+                    for (remote in remoteBooks.filter { it.id !in matchedRemoteIds }) {
+                        val bundledBook = File(tempDir, "books/${remote.remoteFileName}")
+                            .takeIf { it.exists() && it.length() > 0L }
+                            ?: File(tempDir, "books/${remote.id}.${remote.ext}").takeIf { it.exists() && it.length() > 0L }
+                        if (bundledBook != null) {
+                            onProgress("正在還原書檔：${remote.title}…")
+                            val destFile = File(repository.getBooksDir(), "${remote.id}.${remote.ext.ifBlank { remote.format.name.lowercase() }}")
+                            bundledBook.copyTo(destFile, overwrite = true)
+                            val coverCandidate = File(repository.getCoversDir(), "${remote.id}.img").takeIf { it.exists() }?.absolutePath
+                            mergedBooks.add(
+                                BookItem(
+                                    id = remote.id,
+                                    title = remote.title,
+                                    author = remote.author,
+                                    format = remote.format,
+                                    contentType = remote.contentType,
+                                    localPath = destFile.absolutePath,
+                                    coverPath = coverCandidate,
+                                    tags = remote.tags,
+                                    folderPath = remote.folderPath,
+                                    lastChapterIndex = remote.lastChapterIndex,
+                                    lastCharOffset = remote.lastCharOffset,
+                                    lastPageIndex = remote.lastPageIndex,
+                                    lastReadTime = remote.lastReadTime,
+                                    addedTime = remote.addedTime,
+                                    sourceFileName = remote.sourceFileName,
+                                    fileSizeBytes = destFile.length(),
+                                    contentHash = remote.contentHash.ifBlank { repository.computeFastFingerprint(destFile) },
+                                    readingProgress = remote.readingProgress,
+                                    isRead = remote.isRead,
+                                    hasStartedReading = remote.hasStartedReading
+                                )
+                            )
+                            restoredBookFiles++
+                        }
+                    }
+
+                    // Merge Bookmarks
+                    val mergedDeletedBookmarks = repository.loadDeletedBookmarkIds() + parseRemoteStringSet(backupJson, "deletedBookmarkIds")
+                    val bmMap = LinkedHashMap<String, BookmarkItem>()
+                    for (bm in parseRemoteBookmarks(backupJson)) {
+                        if (bm.id !in mergedDeletedBookmarks) bmMap[bm.id] = bm
+                    }
+                    for (bm in repository.loadAllBookmarksPublic()) {
+                        if (bm.id !in mergedDeletedBookmarks) {
+                            bmMap[bm.id] = bm.copy(bookId = bookIdRemap[bm.bookId] ?: bm.bookId)
+                        }
+                    }
+
+                    // Merge Settings
+                    backupJson.optJSONObject("settings")?.let { sObj ->
+                        val updatedSettings = repository.applySyncedSettingsJson(repository.loadSettings(), sObj)
+                        repository.saveSettings(updatedSettings)
+                    }
+
+                    // Merge Online Works & Folders
+                    val (mergedOnline, mergedDeletedOnline) = mergeOnlineWorks(
+                        localWorks = onlineRepo.getAllWorks(),
+                        remoteWorks = parseRemoteOnlineWorks(backupJson),
+                        localDeleted = onlineRepo.getDeletedWorkKeys(),
+                        remoteDeleted = parseRemoteStringSet(backupJson, "deletedOnlineWorkKeys"),
+                        remoteSupportsFolders = remoteSupportsFolders
+                    )
+
+                    val liveFolders = (mergedBooks.map { it.folderPath } + mergedOnline.filter { it.inShelf }.map { it.folderPath })
+                        .flatMap { FolderPaths.ancestorsAndSelf(it) }.toSet()
+                    val (mergedSavedFolders, mergedDeletedFolders) = mergeFolderTimestamps(
+                        localSaved = repository.loadSavedFolderTimestamps(),
+                        remoteSaved = parseRemoteFolderTimestamps(backupJson, "folderTimestamps"),
+                        localDeleted = repository.loadDeletedFolderTimestamps(),
+                        remoteDeleted = parseRemoteFolderTimestamps(backupJson, "deletedFolderTimestamps"),
+                        liveBookFolders = liveFolders
+                    )
+
+                    // Merge Extensions, Repos & Source Browse
+                    val (_, extWarnings) = extManager.mergeAndApplySyncedExtensionsJson(
+                        remoteObj = backupJson.optJSONObject("extensionsBackup"),
+                        allowAutoInstallPackages = true,
+                        downloadFallbackApk = { pkgName ->
+                            val bundled = File(tempDir, "extensions/$pkgName.apk")
+                            if (bundled.exists() && bundled.length() > 0L) {
+                                val copy = File(tempDir, "install_$pkgName.apk")
+                                bundled.copyTo(copy, overwrite = true)
+                                copy
+                            } else null
+                        },
+                        onProgress = onProgress
+                    )
+
+                    for (ow in mergedOnline) {
+                        if (ow.inShelf && !ow.thumbnailUrl.isNullOrBlank()) {
+                            val coverFile = File(repository.getCoversDir(), "${ow.bookId}.img")
+                            if (!coverFile.exists() || coverFile.length() == 0L) {
+                                val bytes = extManager.fetchImageBytesForUrl(ow.sourceId, ow.thumbnailUrl)
+                                if (bytes != null && bytes.isNotEmpty()) {
+                                    runCatching { coverFile.writeBytes(bytes) }
+                                }
+                            }
+                        }
+                    }
+
+                    repository.saveSavedFolderTimestamps(mergedSavedFolders)
+                    repository.saveDeletedFolderTimestamps(mergedDeletedFolders)
+                    repository.saveBooks(mergedBooks)
+                    onlineRepo.replaceSyncedState(mergedOnline, mergedDeletedOnline, repository)
+                    repository.saveAllBookmarksPublic(bmMap.values.sortedByDescending { it.createdAt })
+                    repository.saveDeletedBookmarkIds(mergedDeletedBookmarks)
+
+                    val warnSuffix = if (extWarnings.isNotEmpty()) "（提示：${extWarnings.joinToString("；")}）" else ""
+                    "備份還原完成！已還原書架共 ${mergedBooks.size + mergedOnline.count { it.inShelf }} 本" +
+                        (if (restoredBookFiles > 0) "（含 $restoredBookFiles 本書檔）" else "") +
+                        "、儲存庫、擴充套件與來源瀏覽設定$warnSuffix"
+                }
+            } finally {
+                tempDir.deleteRecursively()
             }
         }
     }

@@ -30,6 +30,7 @@ struct BookshelfScreen: View {
     let currentFolderPath: String
     let onCurrentFolderChange: (String) -> Void
     let repository: AppRepository
+    let appThemeMode: AppThemeMode
     let eInkMode: Bool
     let sortField: ShelfSortField
     let sortAscending: Bool
@@ -56,7 +57,7 @@ struct BookshelfScreen: View {
     let onUpdateBookContentType: (BookItem, BookContentType) -> Void
     let onSortChange: (ShelfSortField, Bool) -> Void
     let onCoverSizeChange: (ShelfCoverSize) -> Void
-    let onToggleEInkMode: () -> Void
+    let onAppThemeChange: (AppThemeMode, Bool) -> Void
     let onOpenCloudSync: () -> Void
     let onOpenExtensions: () -> Void
 
@@ -932,7 +933,12 @@ struct BookshelfScreen: View {
                         .minimumScaleFactor(0.85)
                         .fixedSize(horizontal: true, vertical: false)
 
-                    Text("\(countText) · \(sortField.label)\(arrow)\(eInkMode ? " · 電子紙" : "")")
+                    let themeSuffix: String = {
+                        if eInkMode { return " · 電子紙" }
+                        if appThemeMode != .SYSTEM { return " · \(appThemeMode.label)" }
+                        return ""
+                    }()
+                    Text("\(countText) · \(sortField.label)\(arrow)\(themeSuffix)")
                         .font(.caption)
                         .foregroundStyle(fgColor.opacity(0.65))
                         .lineLimit(1)
@@ -1024,12 +1030,44 @@ struct BookshelfScreen: View {
                             .frame(width: btnW, height: btnH)
                     }
 
-                    Button(action: onToggleEInkMode) {
-                        Image(systemName: eInkMode ? "circle.lefthalf.filled.inverse" : "circle.lefthalf.filled")
+                    Menu {
+                        ForEach(AppThemeMode.allCases) { mode in
+                            let selected = !eInkMode && appThemeMode == mode
+                            Button {
+                                onAppThemeChange(mode, false)
+                            } label: {
+                                if selected {
+                                    Label(mode.label, systemImage: "checkmark")
+                                } else {
+                                    Text(mode.label)
+                                }
+                            }
+                        }
+                        Divider()
+                        Button {
+                            onAppThemeChange(appThemeMode, !eInkMode)
+                        } label: {
+                            if eInkMode {
+                                Label("電子紙模式（E-Ink 高對比）", systemImage: "checkmark")
+                            } else {
+                                Label("電子紙模式（E-Ink 高對比）", systemImage: "circle.lefthalf.filled")
+                            }
+                        }
+                    } label: {
+                        let themeIcon: String = {
+                            if eInkMode { return "circle.lefthalf.filled.inverse" }
+                            switch appThemeMode {
+                            case .DARK: return "moon.fill"
+                            case .LIGHT: return "sun.max.fill"
+                            case .SYSTEM: return "circle.lefthalf.filled"
+                            }
+                        }()
+                        Image(systemName: themeIcon)
                             .font(.system(size: iconPt, weight: .medium))
                             .foregroundStyle(fgColor)
                             .frame(width: btnW, height: btnH)
                     }
+                    .accessibilityLabel("主題與電子紙設定")
 
                     Menu {
                         Button {

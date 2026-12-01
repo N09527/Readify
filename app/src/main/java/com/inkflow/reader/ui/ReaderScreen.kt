@@ -916,12 +916,29 @@ fun ReaderScreen(
                 HorizontalDivider()
 
                 Text("背景主題", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ReaderTheme.entries.forEach { theme ->
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(ReaderTheme.entries) { theme ->
+                        val isSelected = if (theme == ReaderTheme.EINK) {
+                            settings.eInkMode
+                        } else {
+                            !settings.eInkMode && settings.theme == theme
+                        }
                         FilterChip(
-                            selected = settings.theme == theme && !settings.eInkMode,
+                            selected = isSelected,
                             onClick = {
-                                onSettingsChange(settings.copy(theme = theme, eInkMode = theme == ReaderTheme.EINK))
+                                val nextAppTheme = when (theme) {
+                                    ReaderTheme.SYSTEM -> AppThemeMode.SYSTEM
+                                    ReaderTheme.DAY -> AppThemeMode.LIGHT
+                                    ReaderTheme.NIGHT -> AppThemeMode.DARK
+                                    else -> settings.appThemeMode
+                                }
+                                onSettingsChange(
+                                    settings.copy(
+                                        theme = theme,
+                                        appThemeMode = nextAppTheme,
+                                        eInkMode = theme == ReaderTheme.EINK
+                                    )
+                                )
                             },
                             label = { Text(theme.label) }
                         )

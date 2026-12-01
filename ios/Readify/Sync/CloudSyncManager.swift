@@ -1,4 +1,5 @@
 import Foundation
+import ZIPFoundation
 
 private actor CloudSyncGate {
     static let shared = CloudSyncGate()
@@ -27,7 +28,9 @@ private actor CloudSyncGate {
 
 final class CloudSyncManager {
     private static let stateFile = "sync_state.json"
+    private static let backupStateFile = "backup_state.json"
     private static let booksSubfolder = "books"
+    private static let extApkCloudPrefix = "_ext_"
 
     private let repository: AppRepository
 
@@ -377,6 +380,62 @@ final class CloudSyncManager {
             liveBookFolders: liveBookFolders
         )
 
+        // Step E3: Merge Extension Repositories, Installed Extensions & Source Browse Settings
+        var mergedExtensionsObj: [String: Any]? = remoteJson?["extensionsBackup"] as? [String: Any]
+        if config.syncExtensions {
+            let clientBox = UncheckedSendableClient(client: client)
+            let allowPkgInstall = syncBookFilesOverride != false
+            let (mergedExt, extWarnings) = await ExtensionsModel.shared.mergeAndApplySyncedExtensionsDict(
+                remoteObj: mergedExtensionsObj,
+                allowAutoInstallPackages: allowPkgInstall,
+                downloadFallbackApk: { pkgName in
+                    let remoteApkPath = "\(Self.booksSubfolder)/\(Self.extApkCloudPrefix)\(pkgName).apk"
+                    let tmpURL = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("sync_ext_\(pkgName)_\(UUID().uuidString).apk")
+                    let ok = (try? await clientBox.client.downloadFile(remotePath: remoteApkPath, destURL: tmpURL)) ?? false
+                    let sz = ((try? FileManager.default.attributesOfItem(atPath: tmpURL.path))?[.size] as? NSNumber)?.int64Value ?? 0
+                    if ok && sz > 0 {
+                        return tmpURL
+                    }
+                    try? FileManager.default.removeItem(at: tmpURL)
+                    return nil
+                },
+                onProgress: onProgress
+            )
+            mergedExtensionsObj = mergedExt
+            errors.append(contentsOf: extWarnings)
+
+            if effectiveSyncBookFiles {
+                let localApkMap = await ExtensionsModel.shared.getLocalExtensionApkFiles()
+                for (pkg, apkURL) in localApkMap {
+                    let remoteApkName = "\(Self.extApkCloudPrefix)\(pkg).apk"
+                    if !remoteBookFileSet.contains(remoteApkName) && fm.fileExists(atPath: apkURL.path) {
+                        await onProgress("正在備份擴充套件檔案：\(pkg)…")
+                        do {
+                            try await client.uploadFile(
+                                remotePath: "\(Self.booksSubfolder)/\(remoteApkName)",
+                                sourceURL: apkURL,
+                                contentType: "application/vnd.android.package-archive"
+                            )
+                        } catch {
+                            errors.append("上傳擴充套件「\(pkg)」失敗：\(error.localizedDescription)")
+                        }
+                    }
+                }
+            }
+
+            // Re-try fetching covers for synced online works now that newly synced extensions are active
+            for ow in mergedOnlineWorks where ow.inShelf {
+                guard let thumb = ow.thumbnailUrl, !thumb.isEmpty else { continue }
+                let coverURL = repository.coversDir.appendingPathComponent("\(ow.bookId).img")
+                let coverSize = ((try? fm.attributesOfItem(atPath: coverURL.path))?[.size] as? NSNumber)?.int64Value ?? 0
+                guard !fm.fileExists(atPath: coverURL.path) || coverSize <= 0 else { continue }
+                if let coverData = await fetchOnlineWorkCover(sourceId: ow.sourceId, url: thumb), !coverData.isEmpty {
+                    try? coverData.write(to: coverURL, options: .atomic)
+                }
+            }
+        }
+
         // Step F: Persist merged state locally
         repository.saveSavedFolderTimestamps(mergedSavedFolders)
         repository.saveDeletedFolderTimestamps(mergedDeletedFolders)
@@ -401,7 +460,8 @@ final class CloudSyncManager {
             folderTimestamps: mergedSavedFolders,
             deletedFolderTimestamps: mergedDeletedFolders,
             settings: config.syncReaderSettings ? effectiveSettings : nil,
-            settingsUpdatedAtMs: effectiveSettingsUpdatedAt
+            settingsUpdatedAtMs: effectiveSettingsUpdatedAt,
+            extensionsBackup: mergedExtensionsObj
         )
         let stateData = try JSONSerialization.data(withJSONObject: stateObj, options: [.prettyPrinted])
         try await client.uploadBytes(
@@ -417,6 +477,7 @@ final class CloudSyncManager {
             mergedBooksCount: mergedBooks.count + mergedOnlineWorks.filter(\.inShelf).count,
             mergedBookmarksCount: mergedBookmarks.count,
             settingsSynced: settingsSynced || config.syncReaderSettings,
+            extensionsSynced: config.syncExtensions,
             errors: errors
         )
 
@@ -857,7 +918,8 @@ final class CloudSyncManager {
         folderTimestamps: [String: Int64],
         deletedFolderTimestamps: [String: Int64],
         settings: ReaderSettings?,
-        settingsUpdatedAtMs: Int64
+        settingsUpdatedAtMs: Int64,
+        extensionsBackup: [String: Any]? = nil
     ) -> [String: Any] {
         let booksArr: [[String: Any]] = books.map { b in
             [
@@ -978,6 +1040,393 @@ final class CloudSyncManager {
         if let settings {
             root["settings"] = repository.serializePortableSettings(settings)
         }
+        if let extensionsBackup {
+            root["extensionsBackup"] = extensionsBackup
+        }
         return root
     }
+
+    // MARK: - Local ZIP Backup Export & Restore (Cross-Platform Compatible with Android)
+
+    private static func addFileToArchive(_ archive: ZIPFoundation.Archive, entryPath: String, fileURL: URL) throws {
+        let fh = try FileHandle(forReadingFrom: fileURL)
+        defer { try? fh.close() }
+        let fileSize = Int64((try? fh.seekToEnd()) ?? 0)
+        try? fh.seek(toOffset: 0)
+        try archive.addEntry(
+            with: entryPath,
+            type: .file,
+            uncompressedSize: fileSize,
+            compressionMethod: .none
+        ) { position, size in
+            try? fh.seek(toOffset: UInt64(position))
+            return (try? fh.read(upToCount: size)) ?? Data()
+        }
+    }
+
+    func exportLocalBackupZip(
+        includeBookFiles: Bool,
+        onProgress: @escaping @Sendable (String) async -> Void
+    ) async throws -> (URL, String) {
+        await CloudSyncGate.shared.acquire()
+        do {
+            let result = try await performExportLocalBackupZip(includeBookFiles: includeBookFiles, onProgress: onProgress)
+            await CloudSyncGate.shared.release()
+            return result
+        } catch {
+            await CloudSyncGate.shared.release()
+            throw error
+        }
+    }
+
+    private func performExportLocalBackupZip(
+        includeBookFiles: Bool,
+        onProgress: @escaping @Sendable (String) async -> Void
+    ) async throws -> (URL, String) {
+        await onProgress("正在收集書架、設定、儲存庫與擴充套件資料…")
+        let fm = FileManager.default
+        let localBooks: [BookItem] = repository.loadBooks()
+            .filter { $0.format != .ONLINE }
+            .map { book in
+                let fileURL = repository.resolveBookFileURL(book)
+                if book.contentHash.isEmpty && fm.fileExists(atPath: fileURL.path) {
+                    var copy = book
+                    copy.contentHash = repository.computeFastFingerprint(fileURL: fileURL)
+                    if copy.fileSizeBytes <= 0,
+                       let sz = (try? fm.attributesOfItem(atPath: fileURL.path)[.size] as? NSNumber)?.int64Value {
+                        copy.fileSizeBytes = sz
+                    }
+                    return copy
+                }
+                return book
+            }
+
+        let extDict = await ExtensionsModel.shared.exportBackupDict()
+        let onlineWorks = OnlineLibraryStore.shared.getAllWorks()
+        let stateObj = buildSyncStateJson(
+            books: localBooks.map { toRemoteBookRecord($0) },
+            bookmarks: repository.loadAllBookmarks(),
+            deletedBookmarkIds: repository.loadDeletedBookmarkIds(),
+            onlineWorks: onlineWorks,
+            deletedOnlineWorkKeys: OnlineLibraryStore.shared.getDeletedWorkKeys(),
+            folderTimestamps: repository.loadSavedFolderTimestamps(),
+            deletedFolderTimestamps: repository.loadDeletedFolderTimestamps(),
+            settings: repository.loadSettings(),
+            settingsUpdatedAtMs: max(repository.loadSettingsUpdatedAtMs(), BookItem.nowMs()),
+            extensionsBackup: extDict
+        )
+        let stateData = try JSONSerialization.data(withJSONObject: stateObj, options: [.prettyPrinted])
+
+        let df = DateFormatter()
+        df.dateFormat = "yyyyMMdd-HHmm"
+        let stamp = df.string(from: Date())
+        let zipURL = fm.temporaryDirectory.appendingPathComponent("Readify-Backup-\(stamp).zip")
+        try? fm.removeItem(at: zipURL)
+
+        let archive = try ZIPFoundation.Archive(url: zipURL, accessMode: .create, pathEncoding: .utf8)
+        try archive.addEntry(
+            with: Self.backupStateFile,
+            type: .file,
+            uncompressedSize: Int64(stateData.count),
+            compressionMethod: .deflate
+        ) { pos, size in
+            let start = Int(pos)
+            let end = min(stateData.count, start + size)
+            return stateData.subdata(in: start..<end)
+        }
+
+        var packedExts = 0
+        let extApks = await ExtensionsModel.shared.getLocalExtensionApkFiles()
+        for (pkg, apkURL) in extApks {
+            if fm.fileExists(atPath: apkURL.path) {
+                await onProgress("正在打包擴充套件：\(pkg)…")
+                try Self.addFileToArchive(archive, entryPath: "extensions/\(pkg).apk", fileURL: apkURL)
+                packedExts += 1
+            }
+        }
+
+        if let coverFiles = try? fm.contentsOfDirectory(at: repository.coversDir, includingPropertiesForKeys: nil) {
+            for cf in coverFiles {
+                var isDir: ObjCBool = false
+                if fm.fileExists(atPath: cf.path, isDirectory: &isDir), !isDir.boolValue {
+                    try? Self.addFileToArchive(archive, entryPath: "covers/\(cf.lastPathComponent)", fileURL: cf)
+                }
+            }
+        }
+
+        var packedBooks = 0
+        if includeBookFiles {
+            for book in localBooks {
+                let fileURL = repository.resolveBookFileURL(book)
+                if fm.fileExists(atPath: fileURL.path) {
+                    await onProgress("正在打包書檔：\(book.title)…")
+                    try Self.addFileToArchive(archive, entryPath: "books/\(buildRemoteBookFileName(book))", fileURL: fileURL)
+                    packedBooks += 1
+                }
+            }
+        }
+
+        let reposCount = (extDict["repos"] as? [[String: Any]])?.count ?? 0
+        let instCount = max((extDict["installedExtensions"] as? [[String: Any]])?.count ?? 0, packedExts)
+        let onlineShelfCount = onlineWorks.filter(\.inShelf).count
+        let bookPart = includeBookFiles ? "（含 \(packedBooks) 本書檔）" : ""
+        let summary = "備份匯出完成：共包含 \(localBooks.count + onlineShelfCount) 本書目\(bookPart)、\(reposCount) 個儲存庫、\(instCount) 個擴充套件與來源瀏覽設定"
+        return (zipURL, summary)
+    }
+
+    func importLocalBackupURL(
+        _ srcURL: URL,
+        onProgress: @escaping @Sendable (String) async -> Void
+    ) async throws -> String {
+        await CloudSyncGate.shared.acquire()
+        do {
+            let summary = try await performImportLocalBackupURL(srcURL, onProgress: onProgress)
+            await CloudSyncGate.shared.release()
+            return summary
+        } catch {
+            await CloudSyncGate.shared.release()
+            throw error
+        }
+    }
+
+    private func performImportLocalBackupURL(
+        _ srcURL: URL,
+        onProgress: @escaping @Sendable (String) async -> Void
+    ) async throws -> String {
+        let fm = FileManager.default
+        let scoped = srcURL.startAccessingSecurityScopedResource()
+        defer { if scoped { srcURL.stopAccessingSecurityScopedResource() } }
+
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("restore_\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        await onProgress("正在讀取並解壓備份檔案…")
+        let headData = try Data(contentsOf: srcURL, options: [.mappedIfSafe])
+        guard !headData.isEmpty else {
+            throw CloudSyncError("所選的備份檔案是空的")
+        }
+
+        let isZip = headData.count >= 4 && headData[0] == 0x50 && headData[1] == 0x4B
+        let backupJson: [String: Any]
+        if isZip {
+            guard let archive = try? ZIPFoundation.Archive(url: srcURL, accessMode: .read, pathEncoding: .utf8) else {
+                throw CloudSyncError("無法開啟備份壓縮檔 (.zip)")
+            }
+            var stateFileURL: URL?
+            for entry in archive where entry.type == .file {
+                let cleanPath = entry.path.replacingOccurrences(of: "\\", with: "/")
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                guard !cleanPath.isEmpty && !cleanPath.contains("..") else { continue }
+                let outFile = tempDir.appendingPathComponent(cleanPath)
+                try fm.createDirectory(at: outFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? fm.removeItem(at: outFile)
+                _ = try archive.extract(entry, to: outFile)
+                if cleanPath == Self.backupStateFile || cleanPath == Self.stateFile {
+                    stateFileURL = outFile
+                }
+            }
+            guard let targetJson = stateFileURL,
+                  let jsonData = try? Data(contentsOf: targetJson),
+                  let parsed = (try? JSONSerialization.jsonObject(with: jsonData)) as? [String: Any] else {
+                throw CloudSyncError("備份檔內找不到有效的 \(Self.backupStateFile)")
+            }
+            backupJson = parsed
+        } else {
+            guard let parsed = (try? JSONSerialization.jsonObject(with: headData)) as? [String: Any] else {
+                throw CloudSyncError("無法解析備份 JSON 內容")
+            }
+            backupJson = parsed
+        }
+
+        // Restore covers
+        let extractedCoversDir = tempDir.appendingPathComponent("covers", isDirectory: true)
+        if let coverFiles = try? fm.contentsOfDirectory(at: extractedCoversDir, includingPropertiesForKeys: nil) {
+            for cf in coverFiles {
+                let dst = repository.coversDir.appendingPathComponent(cf.lastPathComponent)
+                let dstSize = ((try? fm.attributesOfItem(atPath: dst.path))?[.size] as? NSNumber)?.int64Value ?? 0
+                if !fm.fileExists(atPath: dst.path) || dstSize <= 0 {
+                    try? fm.removeItem(at: dst)
+                    try? fm.copyItem(at: cf, to: dst)
+                }
+            }
+        }
+
+        // Merge Books
+        let localBooks = repository.loadBooks().filter { $0.format != .ONLINE }
+        let remoteBooks = parseRemoteBooks(backupJson).filter { $0.format != .ONLINE }
+        let remoteSupportsFolders = (backupJson["folderTimestamps"] != nil) || (backupJson["deletedFolderTimestamps"] != nil)
+        var matchedRemoteIds: Set<String> = []
+        var bookIdRemap: [String: String] = [:]
+        var mergedBooks: [BookItem] = []
+
+        for local in localBooks {
+            if let match = findMatchingRemoteBook(local: local, remoteBooks: remoteBooks, alreadyMatchedIds: matchedRemoteIds) {
+                matchedRemoteIds.insert(match.id)
+                var merged = local
+                if local.id != match.id {
+                    bookIdRemap[local.id] = match.id
+                    merged.id = match.id
+                }
+                if match.lastReadTime >= local.lastReadTime {
+                    if !match.tags.isEmpty || remoteSupportsFolders { merged.tags = match.tags }
+                    if match.hasFolderPathKey { merged.folderPath = match.folderPath }
+                    merged.lastChapterIndex = match.lastChapterIndex
+                    merged.lastCharOffset = match.lastCharOffset
+                    merged.lastPageIndex = match.lastPageIndex
+                    merged.lastReadTime = match.lastReadTime
+                    merged.contentType = match.contentType
+                    merged.readingProgress = match.readingProgress
+                    merged.isRead = match.isRead
+                    merged.hasStartedReading = match.hasStartedReading
+                }
+                mergedBooks.append(merged)
+            } else {
+                mergedBooks.append(local)
+            }
+        }
+
+        var restoredBookFiles = 0
+        for remote in remoteBooks where !matchedRemoteIds.contains(remote.id) {
+            let safeExt = remote.ext.isEmpty ? remote.format.rawValue.lowercased() : remote.ext
+            let primaryBundled = tempDir.appendingPathComponent("books/\(remote.remoteFileName)")
+            let altBundled = tempDir.appendingPathComponent("books/\(remote.id).\(safeExt)")
+            let bundled: URL? = {
+                if fm.fileExists(atPath: primaryBundled.path) { return primaryBundled }
+                if fm.fileExists(atPath: altBundled.path) { return altBundled }
+                return nil
+            }()
+            if let bundled {
+                await onProgress("正在還原書檔：\(remote.title)…")
+                let relBookPath = "Books/\(remote.id).\(safeExt)"
+                let destURL = repository.booksDir.appendingPathComponent("\(remote.id).\(safeExt)")
+                try? fm.removeItem(at: destURL)
+                try fm.copyItem(at: bundled, to: destURL)
+                let sizeBytes = ((try? fm.attributesOfItem(atPath: destURL.path))?[.size] as? NSNumber)?.int64Value ?? 0
+
+                let coverRel = "Covers/\(remote.id).img"
+                let coverURL = repository.appSupportDir.appendingPathComponent(coverRel)
+                var resolvedCover: String? = fm.fileExists(atPath: coverURL.path) ? coverRel : nil
+                if resolvedCover == nil {
+                    let parsed = BookParser.parseMetadataAndCover(
+                        fileURL: destURL,
+                        format: remote.format,
+                        fallbackTitle: remote.title.isEmpty ? remote.sourceFileName : remote.title
+                    )
+                    if let cb = parsed.coverBytes, !cb.isEmpty, (try? cb.write(to: coverURL, options: .atomic)) != nil {
+                        resolvedCover = coverRel
+                    }
+                }
+
+                mergedBooks.append(
+                    BookItem(
+                        id: remote.id,
+                        title: remote.title,
+                        author: remote.author,
+                        format: remote.format,
+                        contentType: remote.contentType,
+                        localPath: relBookPath,
+                        coverPath: resolvedCover,
+                        tags: remote.tags,
+                        folderPath: remote.folderPath,
+                        lastChapterIndex: remote.lastChapterIndex,
+                        lastCharOffset: remote.lastCharOffset,
+                        lastPageIndex: remote.lastPageIndex,
+                        lastReadTime: remote.lastReadTime,
+                        addedTime: remote.addedTime,
+                        sourceFileName: remote.sourceFileName,
+                        fileSizeBytes: sizeBytes,
+                        contentHash: remote.contentHash.isEmpty ? repository.computeFastFingerprint(fileURL: destURL) : remote.contentHash,
+                        readingProgress: remote.readingProgress,
+                        isRead: remote.isRead,
+                        hasStartedReading: remote.hasStartedReading
+                    )
+                )
+                restoredBookFiles += 1
+            }
+        }
+
+        // Merge Bookmarks
+        let mergedDeletedBookmarks = repository.loadDeletedBookmarkIds().union(parseRemoteStringSet(backupJson, key: "deletedBookmarkIds"))
+        var bmMap: [String: BookmarkItem] = [:]
+        for bm in parseRemoteBookmarks(backupJson) where !mergedDeletedBookmarks.contains(bm.id) {
+            bmMap[bm.id] = bm
+        }
+        for bm in repository.loadAllBookmarks() where !mergedDeletedBookmarks.contains(bm.id) {
+            var copy = bm
+            if let mapped = bookIdRemap[bm.bookId] { copy.bookId = mapped }
+            bmMap[copy.id] = copy
+        }
+
+        // Merge Settings
+        if let sObj = backupJson["settings"] as? [String: Any] {
+            let updatedSettings = repository.applySyncedSettingsJson(local: repository.loadSettings(), obj: sObj)
+            repository.saveSettings(updatedSettings)
+        }
+
+        // Merge Online Works & Folders
+        let (mergedOnline, mergedDeletedOnline) = mergeOnlineWorks(
+            localWorks: OnlineLibraryStore.shared.getAllWorks(),
+            remoteWorks: parseRemoteOnlineWorks(backupJson),
+            localDeleted: OnlineLibraryStore.shared.getDeletedWorkKeys(),
+            remoteDeleted: parseRemoteStringSet(backupJson, key: "deletedOnlineWorkKeys"),
+            remoteSupportsFolders: remoteSupportsFolders
+        )
+        let liveFolders = Set(
+            (mergedBooks.map(\.folderPath) + mergedOnline.filter(\.inShelf).map(\.folderPath))
+                .flatMap { FolderPaths.ancestorsAndSelf($0) }
+        )
+        let (mergedSavedFolders, mergedDeletedFolders) = mergeFolderTimestamps(
+            localSaved: repository.loadSavedFolderTimestamps(),
+            remoteSaved: parseRemoteFolderTimestamps(backupJson, key: "folderTimestamps"),
+            localDeleted: repository.loadDeletedFolderTimestamps(),
+            remoteDeleted: parseRemoteFolderTimestamps(backupJson, key: "deletedFolderTimestamps"),
+            liveBookFolders: liveFolders
+        )
+
+        // Merge Extensions, Repos & Source Browse
+        let (_, extWarnings) = await ExtensionsModel.shared.mergeAndApplySyncedExtensionsDict(
+            remoteObj: backupJson["extensionsBackup"] as? [String: Any],
+            allowAutoInstallPackages: true,
+            downloadFallbackApk: { pkgName in
+                let bundled = tempDir.appendingPathComponent("extensions/\(pkgName).apk")
+                if FileManager.default.fileExists(atPath: bundled.path) {
+                    let copy = tempDir.appendingPathComponent("install_\(pkgName)_\(UUID().uuidString).apk")
+                    try? FileManager.default.copyItem(at: bundled, to: copy)
+                    return copy
+                }
+                return nil
+            },
+            onProgress: onProgress
+        )
+
+        for ow in mergedOnline where ow.inShelf {
+            guard let thumb = ow.thumbnailUrl, !thumb.isEmpty else { continue }
+            let coverURL = repository.coversDir.appendingPathComponent("\(ow.bookId).img")
+            let coverSize = ((try? fm.attributesOfItem(atPath: coverURL.path))?[.size] as? NSNumber)?.int64Value ?? 0
+            guard !fm.fileExists(atPath: coverURL.path) || coverSize <= 0 else { continue }
+            if let coverData = await fetchOnlineWorkCover(sourceId: ow.sourceId, url: thumb), !coverData.isEmpty {
+                try? coverData.write(to: coverURL, options: .atomic)
+            }
+        }
+
+        repository.saveSavedFolderTimestamps(mergedSavedFolders)
+        repository.saveDeletedFolderTimestamps(mergedDeletedFolders)
+        repository.saveBooks(mergedBooks)
+        OnlineLibraryStore.shared.replaceSyncedState(
+            mergedWorks: mergedOnline,
+            mergedDeletedSyncKeys: mergedDeletedOnline,
+            repository: repository
+        )
+        repository.saveAllBookmarks(bmMap.values.sorted { $0.createdAt > $1.createdAt })
+        repository.saveDeletedBookmarkIds(mergedDeletedBookmarks)
+
+        let warnSuffix = extWarnings.isEmpty ? "" : "（提示：\(extWarnings.joined(separator: "；"))）"
+        let bookPart = restoredBookFiles > 0 ? "（含 \(restoredBookFiles) 本書檔）" : ""
+        return "備份還原完成！已還原書架共 \(mergedBooks.count + mergedOnline.filter(\.inShelf).count) 本\(bookPart)、儲存庫、擴充套件與來源瀏覽設定\(warnSuffix)"
+    }
+}
+
+private struct UncheckedSendableClient: @unchecked Sendable {
+    let client: CloudStorageClient
 }

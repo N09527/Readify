@@ -54,6 +54,7 @@ final class ExtensionRuntime: ExtensionTransport, @unchecked Sendable {
     }
 
     private static let customUserAgentDefaultsKey = "readify_extension_custom_ua"
+    private static let customUserAgentUpdatedAtKey = "readify_extension_custom_ua_updated_at"
     static let fallbackUserAgent =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 
@@ -65,10 +66,18 @@ final class ExtensionRuntime: ExtensionTransport, @unchecked Sendable {
     private var detectedSystemWebViewUA: String?
     private var observedHostUserAgents: [String: String] = [:]
 
-    var effectiveUserAgent: String {
-        let saved = UserDefaults.standard.string(forKey: Self.customUserAgentDefaultsKey)?
+    var customUserAgentOverride: String {
+        UserDefaults.standard.string(forKey: Self.customUserAgentDefaultsKey)?
             .replacingOccurrences(of: "\n", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    var customUserAgentUpdatedAtMs: Int64 {
+        (UserDefaults.standard.object(forKey: Self.customUserAgentUpdatedAtKey) as? NSNumber)?.int64Value ?? 0
+    }
+
+    var effectiveUserAgent: String {
+        let saved = customUserAgentOverride
         if !saved.isEmpty { return saved }
         if let detected = lock.withLock({ detectedSystemWebViewUA }), !detected.isEmpty {
             return detected
@@ -117,12 +126,17 @@ final class ExtensionRuntime: ExtensionTransport, @unchecked Sendable {
     }
 
     func updateCustomUserAgent(_ ua: String) async {
+        await applySyncedCustomUserAgent(ua, updatedAtMs: BookItem.nowMs())
+    }
+
+    func applySyncedCustomUserAgent(_ ua: String, updatedAtMs: Int64) async {
         let cleaned = ua.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.isEmpty {
             UserDefaults.standard.removeObject(forKey: Self.customUserAgentDefaultsKey)
         } else {
             UserDefaults.standard.set(cleaned, forKey: Self.customUserAgentDefaultsKey)
         }
+        UserDefaults.standard.set(updatedAtMs, forKey: Self.customUserAgentUpdatedAtKey)
         lock.withLock {
             observedHostUserAgents.removeAll()
         }

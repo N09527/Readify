@@ -57,7 +57,26 @@ data class ExtensionRepoItem(
     val shortName: String? = null,
     val website: String = "",
     val signingKeyFingerprint: String = "",
+    val enabled: Boolean = true,
     val addedTimeMs: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class InstalledExtensionMetaRecord(
+    val pkgName: String,
+    val repoUrl: String = "",
+    val updatedAtMs: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class ExtensionBackupMeta(
+    val deletedRepos: Map<String, Long> = emptyMap(),
+    val installedMeta: Map<String, InstalledExtensionMetaRecord> = emptyMap(),
+    val uninstalledExtensions: Map<String, Long> = emptyMap(),
+    val pinnedSources: Map<String, Long> = emptyMap(),
+    val unpinnedSources: Map<String, Long> = emptyMap(),
+    val sourcePrefTimestamps: Map<String, Long> = emptyMap(),
+    val showNsfwUpdatedAtMs: Long = 0L,
 )
 
 @Serializable

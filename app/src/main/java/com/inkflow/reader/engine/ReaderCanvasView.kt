@@ -167,9 +167,14 @@ class ReaderCanvasView(context: Context) : View(context) {
         }
     }
 
+    private fun isSystemDark(): Boolean {
+        return (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+    }
+
     private fun configurePaints() {
         val dm = resources.displayMetrics
-        val theme = settings.effectiveTheme
+        val theme = settings.resolveReaderTheme(isSystemDark())
 
         if (cachedFontPath != settings.customFontPath) {
             cachedFontPath = settings.customFontPath
@@ -201,6 +206,7 @@ class ReaderCanvasView(context: Context) : View(context) {
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (w <= 0 || h <= 0) return
+
         currentBitmap?.recycle()
         targetBitmap?.recycle()
         currentBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -248,7 +254,8 @@ class ReaderCanvasView(context: Context) : View(context) {
             chapterIndex = spread?.chapterIndex ?: 0,
             totalChapters = totalChapters,
             textPaint = textPaint,
-            headerPaint = headerPaint
+            headerPaint = headerPaint,
+            systemDark = isSystemDark()
         )
     }
 
@@ -603,7 +610,8 @@ class ReaderCanvasView(context: Context) : View(context) {
         }
 
         val flapDepth = abs(nx * (effAx - dx) + ny * (effAy - dy)).coerceAtLeast(10f)
-        val isDark = Color.luminance(settings.effectiveTheme.bgColor) < 0.25f
+        val resolvedTheme = settings.resolveReaderTheme(isSystemDark())
+        val isDark = Color.luminance(resolvedTheme.bgColor) < 0.25f
 
         // Build Path0: entire lifted region (curled flap + revealed next page)
         path0.reset()
@@ -673,7 +681,7 @@ class ReaderCanvasView(context: Context) : View(context) {
         canvas.save()
         canvas.clipPath(path1)
 
-        backFillPaint.color = settings.effectiveTheme.pageBackColor
+        backFillPaint.color = resolvedTheme.pageBackColor
         canvas.drawRect(0f, 0f, w, h, backFillPaint)
 
         // Exact geometric reflection across fold line E -> H

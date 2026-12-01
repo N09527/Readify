@@ -1,6 +1,27 @@
 import Foundation
 import SwiftUI
 
+private struct InstalledExtBackupRecord: Codable, Equatable {
+    var pkgName: String
+    var repoUrl: String
+    var updatedAtMs: Int64
+}
+
+private struct ExtensionBackupMetaPayload: Codable {
+    var repoTimestamps: [String: Int64] = [:]
+    var deletedRepos: [String: Int64] = [:]
+    var installedMeta: [String: InstalledExtBackupRecord] = [:]
+    var uninstalledExtensions: [String: Int64] = [:]
+    var trustedSignatures: Set<String> = []
+    var pinnedSources: [String: Int64] = [:]
+    var unpinnedSources: [String: Int64] = [:]
+    var sourcePrefTimestamps: [String: Int64] = [:]
+    var cachedSourcePrefs: [String: [ExtensionHostClient.PreferenceValueImportItem]] = [:]
+    var showNsfwUpdatedAtMs: Int64 = 0
+    var cachedRepos: [ExtensionRepo] = []
+    var cachedInstalled: [InstalledExtension] = []
+}
+
 @MainActor
 final class ExtensionsModel: ObservableObject {
     static let shared = ExtensionsModel()
@@ -21,6 +42,7 @@ final class ExtensionsModel: ObservableObject {
     @Published private(set) var available: [AvailableExtension] = []
     @Published private(set) var installed: [InstalledExtension] = []
     @Published private(set) var sources: [ExtensionSource] = ExtensionsModel.loadCachedSources()
+    @Published private(set) var pinnedSourceIds: Set<String> = []
     @Published private(set) var progress: [String: ExtensionProgress] = [:]
     @Published var showNsfw: Bool = {
         if UserDefaults.standard.object(forKey: ExtensionsModel.showNsfwDefaultsKey) == nil {
@@ -33,9 +55,25 @@ final class ExtensionsModel: ObservableObject {
 
     private let runtime = ExtensionRuntime.shared
     private var observer: NSObjectProtocol?
+    private let metaFileURL: URL
+    private let extensionApksDir: URL
+    private var pendingLocalImportURL: URL?
+    private var recentFailedInstalls: [String: String] = [:]
 
     private init() {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Readify", isDirectory: true)
+        try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        self.metaFileURL = support.appendingPathComponent("extension_backup_meta.json")
+        self.extensionApksDir = support.appendingPathComponent("extension_apks", isDirectory: true)
+        try? FileManager.default.createDirectory(at: extensionApksDir, withIntermediateDirectories: true)
+
         state = ExtensionRuntime.shared.isIncluded ? .idle : .notIncluded
+        let initialMeta = Self.loadMetaFromDisk(url: metaFileURL)
+        self.repos = initialMeta.cachedRepos
+        self.installed = initialMeta.cachedInstalled
+        self.pinnedSourceIds = Self.computeEffectivePinnedIds(from: initialMeta)
+
         observer = NotificationCenter.default.addObserver(
             forName: .extensionHostEvent,
             object: nil,
@@ -51,9 +89,118 @@ final class ExtensionsModel: ObservableObject {
 
     private var client: ExtensionHostClient { runtime.client }
 
+    // MARK: - Backup Metadata Helpers
+
+    private static func loadMetaFromDisk(url: URL) -> ExtensionBackupMetaPayload {
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode(ExtensionBackupMetaPayload.self, from: data) else {
+            return ExtensionBackupMetaPayload()
+        }
+        return decoded
+    }
+
+    private func loadMeta() -> ExtensionBackupMetaPayload {
+        Self.loadMetaFromDisk(url: metaFileURL)
+    }
+
+    private func saveMeta(_ meta: ExtensionBackupMetaPayload) {
+        if let data = try? JSONEncoder().encode(meta) {
+            try? data.write(to: metaFileURL, options: .atomic)
+        }
+        pinnedSourceIds = Self.computeEffectivePinnedIds(from: meta)
+    }
+
+    private func updateMeta(_ transform: (inout ExtensionBackupMetaPayload) -> Void) {
+        var meta = loadMeta()
+        transform(&meta)
+        saveMeta(meta)
+    }
+
+    private static func computeEffectivePinnedIds(from meta: ExtensionBackupMetaPayload) -> Set<String> {
+        var out = Set<String>()
+        for (sid, pTs) in meta.pinnedSources {
+            let uTs = meta.unpinnedSources[sid] ?? 0
+            if pTs > 0 && pTs >= uTs {
+                out.insert(sid)
+            }
+        }
+        return out
+    }
+
+    static func normalizeRepoBaseUrl(_ raw: String) -> String? {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return nil }
+        let lower = s.lowercased()
+        guard lower.hasPrefix("http://") || lower.hasPrefix("https://") else { return nil }
+        while s.hasSuffix("/") { s.removeLast() }
+        for suffix in ["/index.min.json", "/index.json", "/index.pb", "/repo.json"] {
+            if s.lowercased().hasSuffix(suffix) {
+                s = String(s.dropLast(suffix.count))
+                break
+            }
+        }
+        while s.hasSuffix("/") { s.removeLast() }
+        return s.isEmpty ? nil : s
+    }
+
+    // MARK: - User Actions
+
     func setShowNsfw(_ enabled: Bool) {
         showNsfw = enabled
         UserDefaults.standard.set(enabled, forKey: Self.showNsfwDefaultsKey)
+        updateMeta { meta in
+            meta.showNsfwUpdatedAtMs = BookItem.nowMs()
+        }
+    }
+
+    func togglePinSource(_ sourceId: String) {
+        let now = BookItem.nowMs()
+        updateMeta { meta in
+            let currentlyPinned = Self.computeEffectivePinnedIds(from: meta).contains(sourceId)
+            if currentlyPinned {
+                meta.unpinnedSources[sourceId] = now
+                meta.pinnedSources.removeValue(forKey: sourceId)
+            } else {
+                meta.pinnedSources[sourceId] = now
+                meta.unpinnedSources.removeValue(forKey: sourceId)
+            }
+        }
+    }
+
+    func recordSourcePreferencesChanged(sourceId: String, preferences: [SourcePreference]) {
+        let prefName = "source_\(sourceId)"
+        let items = Self.extractImportItems(from: preferences)
+        let now = BookItem.nowMs()
+        updateMeta { meta in
+            meta.sourcePrefTimestamps[prefName] = now
+            meta.cachedSourcePrefs[prefName] = items
+        }
+    }
+
+    private static func extractImportItems(from preferences: [SourcePreference]) -> [ExtensionHostClient.PreferenceValueImportItem] {
+        var out: [ExtensionHostClient.PreferenceValueImportItem] = []
+        for pref in preferences {
+            guard let key = pref.key?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !key.isEmpty,
+                  let val = pref.value else { continue }
+            switch val {
+            case .bool:
+                out.append(.init(key: key, type: "boolean", value: val))
+            case let .number(num):
+                if num.rounded() == num {
+                    out.append(.init(key: key, type: "int", value: val))
+                } else {
+                    out.append(.init(key: key, type: "float", value: val))
+                }
+            case .string:
+                out.append(.init(key: key, type: "string", value: val))
+            case .array:
+                out.append(.init(key: key, type: "stringSet", value: val))
+            case .null, .object:
+                break
+            }
+        }
+        return out
     }
 
     func load() async {
@@ -83,15 +230,47 @@ final class ExtensionsModel: ObservableObject {
         busy = true
         defer { busy = false }
         do {
-            repos = try await client.repos()
-            installed = try await client.installedExtensions().sorted {
+            let loadedRepos = try await client.repos()
+            let loadedInstalled = try await client.installedExtensions().sorted {
                 $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
             }
-            available = try await client.availableExtensions(includeNsfw: true)
-            sources = try await client.sources().sorted {
+            let loadedAvailable = try await client.availableExtensions(includeNsfw: true)
+            let loadedSources = try await client.sources().sorted {
                 $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
             }
-            Self.saveCachedSources(sources)
+            repos = loadedRepos
+            installed = loadedInstalled
+            available = loadedAvailable
+            sources = loadedSources
+            Self.saveCachedSources(loadedSources)
+
+            updateMeta { meta in
+                meta.cachedRepos = loadedRepos
+                meta.cachedInstalled = loadedInstalled
+                for r in loadedRepos {
+                    if let base = Self.normalizeRepoBaseUrl(r.indexUrl)?.lowercased(),
+                       meta.repoTimestamps[base] == nil {
+                        meta.repoTimestamps[base] = 1
+                    }
+                    let fp = r.signingKeyFingerprint.lowercased().replacingOccurrences(of: ":", with: "")
+                    if !fp.isEmpty {
+                        meta.trustedSignatures.insert(fp)
+                    }
+                }
+                for ext in loadedInstalled {
+                    if ext.isTrusted, let sig = ext.signatureHash?.lowercased(), !sig.isEmpty {
+                        meta.trustedSignatures.insert(sig)
+                    }
+                    if meta.installedMeta[ext.pkgName] == nil {
+                        let base = ext.repoIndexUrl.flatMap { Self.normalizeRepoBaseUrl($0) } ?? ""
+                        meta.installedMeta[ext.pkgName] = InstalledExtBackupRecord(
+                            pkgName: ext.pkgName,
+                            repoUrl: base,
+                            updatedAtMs: 1
+                        )
+                    }
+                }
+            }
         } catch {
             message = Self.describe(error)
         }
@@ -124,7 +303,16 @@ final class ExtensionsModel: ObservableObject {
         guard !address.isEmpty else { return false }
         do {
             try await ensureReady()
-            _ = try await client.addRepo(address)
+            let added = try await client.addRepo(address)
+            let now = BookItem.nowMs()
+            if let key = Self.normalizeRepoBaseUrl(added.indexUrl)?.lowercased() {
+                updateMeta { meta in
+                    meta.repoTimestamps[key] = now
+                    meta.deletedRepos.removeValue(forKey: key)
+                    let fp = added.signingKeyFingerprint.lowercased().replacingOccurrences(of: ":", with: "")
+                    if !fp.isEmpty { meta.trustedSignatures.insert(fp) }
+                }
+            }
             _ = try await client.refreshRepos()
             await reload()
             return true
@@ -135,11 +323,30 @@ final class ExtensionsModel: ObservableObject {
     }
 
     func removeRepo(_ repo: ExtensionRepo) async {
-        await perform { try await self.client.removeRepo(repo.indexUrl) }
+        let key = Self.normalizeRepoBaseUrl(repo.indexUrl)?.lowercased()
+        let now = BookItem.nowMs()
+        await perform {
+            try await self.client.removeRepo(repo.indexUrl)
+            if let key {
+                self.updateMeta { meta in
+                    meta.deletedRepos[key] = now
+                    meta.repoTimestamps.removeValue(forKey: key)
+                }
+            }
+        }
     }
 
     func setRepoEnabled(_ repo: ExtensionRepo, _ enabled: Bool) async {
-        await perform { _ = try await self.client.setRepoEnabled(repo.indexUrl, enabled) }
+        let key = Self.normalizeRepoBaseUrl(repo.indexUrl)?.lowercased()
+        let now = BookItem.nowMs()
+        await perform {
+            _ = try await self.client.setRepoEnabled(repo.indexUrl, enabled)
+            if let key {
+                self.updateMeta { meta in
+                    meta.repoTimestamps[key] = now
+                }
+            }
+        }
     }
 
     func refresh() async {
@@ -161,6 +368,16 @@ final class ExtensionsModel: ObservableObject {
         progress[offer.pkgName] = ExtensionProgress(jobId: "", pkgName: offer.pkgName, phase: .queued)
         do {
             try await ensureReady()
+            let now = BookItem.nowMs()
+            let baseRepo = Self.normalizeRepoBaseUrl(offer.repoIndexUrl) ?? offer.repoIndexUrl
+            updateMeta { meta in
+                meta.installedMeta[offer.pkgName] = InstalledExtBackupRecord(
+                    pkgName: offer.pkgName,
+                    repoUrl: baseRepo,
+                    updatedAtMs: now
+                )
+                meta.uninstalledExtensions.removeValue(forKey: offer.pkgName)
+            }
             _ = try await client.install(offer.pkgName, repoIndexUrl: offer.repoIndexUrl)
         } catch {
             progress[offer.pkgName] = nil
@@ -179,12 +396,14 @@ final class ExtensionsModel: ObservableObject {
 
         do {
             try FileManager.default.copyItem(at: pickedURL, to: dst)
+            pendingLocalImportURL = dst
             busy = true
             defer { busy = false }
             try await ensureReady()
             _ = try await client.installFile(dst.path)
             message = "正在安裝匯入的擴充套件「\(pickedURL.lastPathComponent)」…"
         } catch {
+            pendingLocalImportURL = nil
             message = "匯入擴充檔案失敗：\(Self.describe(error))"
         }
     }
@@ -193,6 +412,17 @@ final class ExtensionsModel: ObservableObject {
         progress[ext.pkgName] = ExtensionProgress(jobId: "", pkgName: ext.pkgName, phase: .queued)
         do {
             try await ensureReady()
+            let now = BookItem.nowMs()
+            updateMeta { meta in
+                let prevRepo = meta.installedMeta[ext.pkgName]?.repoUrl
+                    ?? ext.repoIndexUrl.flatMap { Self.normalizeRepoBaseUrl($0) }
+                    ?? ""
+                meta.installedMeta[ext.pkgName] = InstalledExtBackupRecord(
+                    pkgName: ext.pkgName,
+                    repoUrl: prevRepo,
+                    updatedAtMs: now
+                )
+            }
             _ = try await client.update(ext.pkgName)
         } catch {
             progress[ext.pkgName] = nil
@@ -201,13 +431,33 @@ final class ExtensionsModel: ObservableObject {
     }
 
     func uninstall(_ ext: InstalledExtension) async {
-        await perform { try await self.client.uninstall(ext.pkgName) }
+        let now = BookItem.nowMs()
+        let pkg = ext.pkgName
+        await perform {
+            try await self.client.uninstall(pkg)
+            try? FileManager.default.removeItem(at: self.extensionApksDir.appendingPathComponent("\(pkg).apk"))
+            self.updateMeta { meta in
+                meta.uninstalledExtensions[pkg] = now
+                meta.installedMeta.removeValue(forKey: pkg)
+            }
+        }
     }
 
     func trust(_ ext: InstalledExtension) async {
         guard let signature = ext.signatureHash else { return }
+        let now = BookItem.nowMs()
         await perform {
             _ = try await self.client.trust(ext.pkgName, versionCode: ext.versionCode, signatureHash: signature)
+            self.updateMeta { meta in
+                meta.trustedSignatures.insert(signature.lowercased())
+                var entry = meta.installedMeta[ext.pkgName] ?? InstalledExtBackupRecord(
+                    pkgName: ext.pkgName,
+                    repoUrl: ext.repoIndexUrl.flatMap { Self.normalizeRepoBaseUrl($0) } ?? "",
+                    updatedAtMs: now
+                )
+                entry.updatedAtMs = now
+                meta.installedMeta[ext.pkgName] = entry
+            }
         }
     }
 
@@ -228,7 +478,31 @@ final class ExtensionsModel: ObservableObject {
             if update.phase.isFinished {
                 progress[name] = nil
                 if update.phase == .failed {
-                    message = update.error.map { Self.describe($0) } ?? "擴充套件安裝失敗"
+                    let errStr = update.error.map { Self.describe($0) } ?? "擴充套件安裝失敗"
+                    recentFailedInstalls[name] = errStr
+                    message = errStr
+                } else if update.phase == .done {
+                    recentFailedInstalls.removeValue(forKey: name)
+                    if let pending = pendingLocalImportURL, FileManager.default.fileExists(atPath: pending.path) {
+                        let archiveDst = extensionApksDir.appendingPathComponent("\(name).apk")
+                        try? FileManager.default.removeItem(at: archiveDst)
+                        try? FileManager.default.copyItem(at: pending, to: archiveDst)
+                        pendingLocalImportURL = nil
+                    }
+                    let now = BookItem.nowMs()
+                    updateMeta { meta in
+                        let repoUrl = update.extension?.repoIndexUrl.flatMap { Self.normalizeRepoBaseUrl($0) }
+                            ?? meta.installedMeta[name]?.repoUrl
+                            ?? ""
+                        if meta.installedMeta[name] == nil {
+                            meta.installedMeta[name] = InstalledExtBackupRecord(
+                                pkgName: name,
+                                repoUrl: repoUrl,
+                                updatedAtMs: now
+                            )
+                        }
+                        meta.uninstalledExtensions.removeValue(forKey: name)
+                    }
                 }
                 Task { await reload() }
             } else {
@@ -240,6 +514,533 @@ final class ExtensionsModel: ObservableObject {
             break
         }
     }
+
+    // MARK: - Backup & Cloud Sync Integration (1:1 Compatible with Android ExtensionManager)
+
+    func getLocalExtensionApkFiles() -> [String: URL] {
+        let fm = FileManager.default
+        let meta = loadMeta()
+        let activePkgs = Set((installed.isEmpty ? meta.cachedInstalled : installed).map(\.pkgName))
+        var out: [String: URL] = [:]
+        for pkg in activePkgs {
+            let candidate = extensionApksDir.appendingPathComponent("\(pkg).apk")
+            if fm.fileExists(atPath: candidate.path),
+               let sz = (try? fm.attributesOfItem(atPath: candidate.path)[.size] as? NSNumber)?.int64Value,
+               sz > 0 {
+                out[pkg] = candidate
+            }
+        }
+        return out
+    }
+
+    func exportBackupDict() async -> [String: Any] {
+        if state == .ready {
+            // Refresh live snapshots from host when already running
+            if let liveRepos = try? await client.repos() {
+                repos = liveRepos
+            }
+            if let liveInstalled = try? await client.installedExtensions() {
+                installed = liveInstalled
+            }
+            let liveSources = (try? await client.sources()) ?? sources
+            for src in liveSources where src.isConfigurable {
+                if let prefs = try? await client.preferences(src.id) {
+                    let items = Self.extractImportItems(from: prefs)
+                    if !items.isEmpty {
+                        let prefName = "source_\(src.id)"
+                        updateMeta { meta in
+                            meta.cachedSourcePrefs[prefName] = items
+                            if meta.sourcePrefTimestamps[prefName] == nil {
+                                meta.sourcePrefTimestamps[prefName] = 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let meta = loadMeta()
+        let effectiveRepos = repos.isEmpty ? meta.cachedRepos : repos
+        let effectiveInstalled = installed.isEmpty ? meta.cachedInstalled : installed
+
+        let reposArr: [[String: Any]] = effectiveRepos.map { r in
+            let baseUrl = Self.normalizeRepoBaseUrl(r.indexUrl) ?? r.indexUrl
+            let key = baseUrl.lowercased()
+            let ts = meta.repoTimestamps[key] ?? 1
+            return [
+                "baseUrl": baseUrl,
+                "indexUrl": r.indexUrl,
+                "name": r.name,
+                "website": r.website,
+                "signingKeyFingerprint": r.signingKeyFingerprint,
+                "enabled": r.enabled,
+                "updatedAtMs": ts
+            ]
+        }
+
+        var trustedSet = meta.trustedSignatures
+        for r in effectiveRepos {
+            let fp = r.signingKeyFingerprint.lowercased().replacingOccurrences(of: ":", with: "")
+            if !fp.isEmpty { trustedSet.insert(fp) }
+        }
+        for ext in effectiveInstalled {
+            if ext.isTrusted, let sig = ext.signatureHash?.lowercased(), !sig.isEmpty {
+                trustedSet.insert(sig)
+            }
+        }
+
+        let availByPkg = Dictionary(available.map { ($0.pkgName, $0) }, uniquingKeysWith: { first, _ in first })
+        let installedArr: [[String: Any]] = effectiveInstalled.map { ext in
+            let m = meta.installedMeta[ext.pkgName]
+            let rawRepo = (m?.repoUrl.isEmpty == false)
+                ? m!.repoUrl
+                : (ext.repoIndexUrl ?? availByPkg[ext.pkgName]?.repoIndexUrl ?? "")
+            let normRepo = Self.normalizeRepoBaseUrl(rawRepo) ?? rawRepo
+            let ts = m?.updatedAtMs ?? 1
+            return [
+                "pkgName": ext.pkgName,
+                "name": ext.name,
+                "versionName": ext.versionName,
+                "versionCode": ext.versionCode,
+                "repoUrl": normRepo,
+                "signatureHash": ext.signatureHash ?? "",
+                "isTrusted": ext.isTrusted,
+                "updatedAtMs": ts
+            ]
+        }
+
+        var sourcePrefsDict: [String: Any] = [:]
+        for (prefName, items) in meta.cachedSourcePrefs where !items.isEmpty {
+            let ts = meta.sourcePrefTimestamps[prefName] ?? 1
+            let entriesArr: [[String: Any]] = items.compactMap { item in
+                guard let anyVal = Self.jsonValueToFoundation(item.value) else { return nil }
+                return [
+                    "key": item.key,
+                    "type": item.type,
+                    "value": anyVal
+                ]
+            }
+            if !entriesArr.isEmpty {
+                sourcePrefsDict[prefName] = [
+                    "updatedAtMs": ts,
+                    "entries": entriesArr
+                ]
+            }
+        }
+
+        let sourceBrowseObj: [String: Any] = [
+            "showNsfw": showNsfw,
+            "showNsfwUpdatedAtMs": meta.showNsfwUpdatedAtMs,
+            "customUserAgent": runtime.customUserAgentOverride,
+            "customUserAgentUpdatedAtMs": runtime.customUserAgentUpdatedAtMs,
+            "pinnedSources": meta.pinnedSources,
+            "unpinnedSources": meta.unpinnedSources,
+            "sourcePreferences": sourcePrefsDict
+        ]
+
+        return [
+            "repos": reposArr,
+            "deletedRepos": meta.deletedRepos,
+            "installedExtensions": installedArr,
+            "uninstalledExtensions": meta.uninstalledExtensions,
+            "trustedSignatures": Array(trustedSet).sorted(),
+            "sourceBrowse": sourceBrowseObj
+        ]
+    }
+
+    func mergeAndApplySyncedExtensionsDict(
+        remoteObj: [String: Any]?,
+        allowAutoInstallPackages: Bool,
+        downloadFallbackApk: @escaping @Sendable (String) async -> URL?,
+        onProgress: @escaping @Sendable (String) async -> Void
+    ) async -> ([String: Any], [String]) {
+        guard let remoteObj else {
+            return (await exportBackupDict(), [])
+        }
+
+        var warnings: [String] = []
+        var meta = loadMeta()
+
+        // 1. Merge Trusted Signatures
+        if let remoteSigs = remoteObj["trustedSignatures"] as? [String] {
+            for sig in remoteSigs {
+                let cleaned = sig.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !cleaned.isEmpty {
+                    meta.trustedSignatures.insert(cleaned)
+                }
+            }
+        }
+
+        // 2. Merge Source Browse lightweight settings first (works even before JVM starts)
+        var pendingPrefImports: [ExtensionHostClient.SourcePreferencesImportItem] = []
+        if let sb = remoteObj["sourceBrowse"] as? [String: Any] {
+            let remoteNsfwTs = (sb["showNsfwUpdatedAtMs"] as? NSNumber)?.int64Value ?? 0
+            if remoteNsfwTs > meta.showNsfwUpdatedAtMs, let remoteNsfw = sb["showNsfw"] as? Bool {
+                showNsfw = remoteNsfw
+                UserDefaults.standard.set(remoteNsfw, forKey: Self.showNsfwDefaultsKey)
+                meta.showNsfwUpdatedAtMs = remoteNsfwTs
+            }
+
+            let remoteUaTs = (sb["customUserAgentUpdatedAtMs"] as? NSNumber)?.int64Value ?? 0
+            if remoteUaTs > runtime.customUserAgentUpdatedAtMs, let remoteUa = sb["customUserAgent"] as? String {
+                await runtime.applySyncedCustomUserAgent(remoteUa, updatedAtMs: remoteUaTs)
+            }
+
+            if let pMap = sb["pinnedSources"] as? [String: Any] {
+                for (sid, rawTs) in pMap {
+                    let ts = (rawTs as? NSNumber)?.int64Value ?? 0
+                    if !sid.isEmpty && ts > (meta.pinnedSources[sid] ?? 0) {
+                        meta.pinnedSources[sid] = ts
+                    }
+                }
+            }
+            if let uMap = sb["unpinnedSources"] as? [String: Any] {
+                for (sid, rawTs) in uMap {
+                    let ts = (rawTs as? NSNumber)?.int64Value ?? 0
+                    if !sid.isEmpty && ts > (meta.unpinnedSources[sid] ?? 0) {
+                        meta.unpinnedSources[sid] = ts
+                    }
+                }
+            }
+            let allPinKeys = Set(meta.pinnedSources.keys).union(meta.unpinnedSources.keys)
+            for sid in allPinKeys {
+                let pTs = meta.pinnedSources[sid] ?? 0
+                let uTs = meta.unpinnedSources[sid] ?? 0
+                if pTs >= uTs && pTs > 0 {
+                    meta.unpinnedSources.removeValue(forKey: sid)
+                } else {
+                    meta.pinnedSources.removeValue(forKey: sid)
+                }
+            }
+
+            if let spRoot = sb["sourcePreferences"] as? [String: Any] {
+                for (prefName, rawPrefObj) in spRoot {
+                    guard prefName.hasPrefix("source_"),
+                          let prefObj = rawPrefObj as? [String: Any],
+                          let entriesArr = prefObj["entries"] as? [[String: Any]] else { continue }
+                    let remoteTs = (prefObj["updatedAtMs"] as? NSNumber)?.int64Value ?? 1
+                    let localTs = meta.sourcePrefTimestamps[prefName] ?? 0
+                    guard remoteTs > localTs else { continue }
+                    let parsedValues: [ExtensionHostClient.PreferenceValueImportItem] = entriesArr.compactMap { entry in
+                        guard let k = (entry["key"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                              !k.isEmpty,
+                              let t = (entry["type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                              let rawVal = entry["value"],
+                              let jv = Self.foundationToJsonValue(rawVal) else {
+                            return nil
+                        }
+                        return .init(key: k, type: t, value: jv)
+                    }
+                    if !parsedValues.isEmpty {
+                        meta.sourcePrefTimestamps[prefName] = remoteTs
+                        meta.cachedSourcePrefs[prefName] = parsedValues
+                        pendingPrefImports.append(.init(sourceKey: prefName, values: parsedValues))
+                    }
+                }
+            }
+        }
+
+        // 3. Merge Repo & Extension Desired State
+        if let delRepos = remoteObj["deletedRepos"] as? [String: Any] {
+            for (rawK, rawTs) in delRepos {
+                let key = (Self.normalizeRepoBaseUrl(rawK) ?? rawK.trimmingCharacters(in: .whitespacesAndNewlines)).lowercased()
+                let ts = (rawTs as? NSNumber)?.int64Value ?? 0
+                if !key.isEmpty && ts > (meta.deletedRepos[key] ?? 0) {
+                    meta.deletedRepos[key] = ts
+                }
+            }
+        }
+
+        if let uninstObj = remoteObj["uninstalledExtensions"] as? [String: Any] {
+            for (pkg, rawTs) in uninstObj {
+                let ts = (rawTs as? NSNumber)?.int64Value ?? 0
+                if !pkg.isEmpty && ts > (meta.uninstalledExtensions[pkg] ?? 0) {
+                    meta.uninstalledExtensions[pkg] = ts
+                }
+            }
+        }
+
+        struct RemoteRepoSpec {
+            var baseUrl: String
+            var indexUrl: String
+            var enabled: Bool
+            var updatedAtMs: Int64
+        }
+        var remoteReposByKey: [String: RemoteRepoSpec] = [:]
+        if let reposArr = remoteObj["repos"] as? [[String: Any]] {
+            for item in reposArr {
+                let rawBase = (item["baseUrl"] as? String) ?? ""
+                let rawIndex = (item["indexUrl"] as? String) ?? ""
+                guard let baseUrl = Self.normalizeRepoBaseUrl(rawBase.isEmpty ? rawIndex : rawBase) else { continue }
+                let key = baseUrl.lowercased()
+                let indexUrl = rawIndex.isEmpty ? "\(baseUrl)/index.min.json" : rawIndex
+                let enabled = (item["enabled"] as? Bool) ?? true
+                let ts = (item["updatedAtMs"] as? NSNumber)?.int64Value ?? 1
+                if let fp = (item["signingKeyFingerprint"] as? String)?.lowercased().replacingOccurrences(of: ":", with: ""),
+                   !fp.isEmpty {
+                    meta.trustedSignatures.insert(fp)
+                }
+                remoteReposByKey[key] = RemoteRepoSpec(
+                    baseUrl: baseUrl,
+                    indexUrl: indexUrl,
+                    enabled: enabled,
+                    updatedAtMs: ts
+                )
+            }
+        }
+
+        struct DesiredExtSpec {
+            var pkgName: String
+            var name: String
+            var repoUrl: String
+            var signatureHash: String
+            var isTrusted: Bool
+            var updatedAtMs: Int64
+        }
+        var remoteExtsByPkg: [String: DesiredExtSpec] = [:]
+        if let extArr = remoteObj["installedExtensions"] as? [[String: Any]] {
+            for item in extArr {
+                guard let pkg = (item["pkgName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !pkg.isEmpty else { continue }
+                let ts = (item["updatedAtMs"] as? NSNumber)?.int64Value ?? 1
+                let sig = ((item["signatureHash"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let trusted = (item["isTrusted"] as? Bool) ?? true
+                if trusted && !sig.isEmpty {
+                    meta.trustedSignatures.insert(sig)
+                }
+                let rawRepo = (item["repoUrl"] as? String) ?? ""
+                remoteExtsByPkg[pkg] = DesiredExtSpec(
+                    pkgName: pkg,
+                    name: (item["name"] as? String) ?? pkg,
+                    repoUrl: Self.normalizeRepoBaseUrl(rawRepo) ?? rawRepo,
+                    signatureHash: sig,
+                    isTrusted: trusted,
+                    updatedAtMs: ts
+                )
+            }
+        }
+
+        saveMeta(meta)
+
+        // Check whether we need to interact with the embedded JVM runtime
+        let knownRepoKeys = Set((repos.isEmpty ? meta.cachedRepos : repos).compactMap { Self.normalizeRepoBaseUrl($0.indexUrl)?.lowercased() })
+        let knownInstalledPkgs = Set((installed.isEmpty ? meta.cachedInstalled : installed).map(\.pkgName))
+        let hasRepoDiff = !remoteReposByKey.keys.allSatisfy({ knownRepoKeys.contains($0) }) ||
+            !meta.deletedRepos.keys.isDisjoint(with: knownRepoKeys)
+        let hasExtDiff = (allowAutoInstallPackages && !remoteExtsByPkg.keys.allSatisfy({ knownInstalledPkgs.contains($0) })) ||
+            !meta.uninstalledExtensions.keys.isDisjoint(with: knownInstalledPkgs) ||
+            !pendingPrefImports.isEmpty
+
+        guard state != .notIncluded, (state == .ready || hasRepoDiff || hasExtDiff) else {
+            return (await exportBackupDict(), warnings)
+        }
+
+        do {
+            try await ensureReady()
+        } catch {
+            warnings.append("擴充執行環境啟動失敗：\(error.localizedDescription)")
+            return (await exportBackupDict(), warnings)
+        }
+
+        // 4. Apply Repository Sync in JVM Host
+        var currentRepos = (try? await client.repos()) ?? []
+        var currentReposByKey: [String: ExtensionRepo] = [:]
+        for r in currentRepos {
+            if let k = Self.normalizeRepoBaseUrl(r.indexUrl)?.lowercased() {
+                currentReposByKey[k] = r
+            }
+        }
+
+        var reposModified = false
+        for (key, spec) in remoteReposByKey {
+            let delTs = meta.deletedRepos[key] ?? 0
+            guard spec.updatedAtMs >= delTs else { continue }
+            meta.deletedRepos.removeValue(forKey: key)
+            let localTs = meta.repoTimestamps[key] ?? 0
+            if let existing = currentReposByKey[key] {
+                if spec.updatedAtMs > localTs && existing.enabled != spec.enabled {
+                    _ = try? await client.setRepoEnabled(existing.indexUrl, spec.enabled)
+                    meta.repoTimestamps[key] = spec.updatedAtMs
+                    reposModified = true
+                }
+            } else {
+                await onProgress("正在新增同步儲存庫：\(spec.baseUrl)…")
+                if let added = try? await client.addRepo(spec.indexUrl) {
+                    if !spec.enabled {
+                        _ = try? await client.setRepoEnabled(added.indexUrl, false)
+                    }
+                    meta.repoTimestamps[key] = spec.updatedAtMs
+                    reposModified = true
+                } else if let addedFallback = try? await client.addRepo(spec.baseUrl) {
+                    if !spec.enabled {
+                        _ = try? await client.setRepoEnabled(addedFallback.indexUrl, false)
+                    }
+                    meta.repoTimestamps[key] = spec.updatedAtMs
+                    reposModified = true
+                }
+            }
+        }
+
+        // Remove locally present repos that were deleted more recently
+        currentRepos = (try? await client.repos()) ?? currentRepos
+        for r in currentRepos {
+            guard let key = Self.normalizeRepoBaseUrl(r.indexUrl)?.lowercased() else { continue }
+            let delTs = meta.deletedRepos[key] ?? 0
+            let addTs = meta.repoTimestamps[key] ?? 1
+            if delTs > addTs {
+                try? await client.removeRepo(r.indexUrl)
+                meta.repoTimestamps.removeValue(forKey: key)
+                reposModified = true
+            }
+        }
+
+        // 5. Apply Extension Uninstalls & Auto-Installs
+        var liveInstalled = (try? await client.installedExtensions()) ?? []
+        for ext in liveInstalled {
+            let uninstTs = meta.uninstalledExtensions[ext.pkgName] ?? 0
+            let instTs = meta.installedMeta[ext.pkgName]?.updatedAtMs ?? 1
+            let remoteTs = remoteExtsByPkg[ext.pkgName]?.updatedAtMs ?? 0
+            if uninstTs > max(instTs, remoteTs) {
+                try? await client.uninstall(ext.pkgName)
+                try? FileManager.default.removeItem(at: extensionApksDir.appendingPathComponent("\(ext.pkgName).apk"))
+                meta.installedMeta.removeValue(forKey: ext.pkgName)
+            }
+        }
+
+        liveInstalled = (try? await client.installedExtensions()) ?? []
+        let installedMap = Dictionary(liveInstalled.map { ($0.pkgName, $0) }, uniquingKeysWith: { _, last in last })
+
+        var missingSpecs: [DesiredExtSpec] = []
+        for (pkg, spec) in remoteExtsByPkg {
+            let uninstTs = meta.uninstalledExtensions[pkg] ?? 0
+            guard spec.updatedAtMs >= uninstTs else { continue }
+            meta.uninstalledExtensions.removeValue(forKey: pkg)
+            meta.installedMeta[pkg] = InstalledExtBackupRecord(
+                pkgName: pkg,
+                repoUrl: spec.repoUrl,
+                updatedAtMs: spec.updatedAtMs
+            )
+            if let existing = installedMap[pkg] {
+                if !existing.isTrusted,
+                   let sig = existing.signatureHash,
+                   (spec.isTrusted || meta.trustedSignatures.contains(sig.lowercased())) {
+                    _ = try? await client.trust(existing.pkgName, versionCode: existing.versionCode, signatureHash: sig)
+                }
+            } else if allowAutoInstallPackages {
+                missingSpecs.append(spec)
+            }
+        }
+
+        if reposModified || !missingSpecs.isEmpty {
+            await onProgress("正在重新整理擴充儲存庫索引…")
+            _ = try? await client.refreshRepos()
+        }
+
+        if allowAutoInstallPackages && !missingSpecs.isEmpty {
+            let allAvail = (try? await client.availableExtensions(includeNsfw: true)) ?? []
+            let availByPkg = Dictionary(allAvail.map { ($0.pkgName, $0) }, uniquingKeysWith: { a, b in
+                a.versionCode >= b.versionCode ? a : b
+            })
+
+            for missing in missingSpecs {
+                await onProgress("正在安裝還原擴充套件：\(missing.name)…")
+                recentFailedInstalls.removeValue(forKey: missing.pkgName)
+                var restoredExt: InstalledExtension?
+
+                if let offer = availByPkg[missing.pkgName] {
+                    if (try? await client.install(offer.pkgName, repoIndexUrl: offer.repoIndexUrl)) != nil {
+                        restoredExt = await waitForExtensionInstall(pkgName: missing.pkgName, timeoutSeconds: 45)
+                    }
+                }
+
+                if restoredExt == nil {
+                    if let fallbackURL = await downloadFallbackApk(missing.pkgName),
+                       FileManager.default.fileExists(atPath: fallbackURL.path) {
+                        let keptCopy = extensionApksDir.appendingPathComponent("\(missing.pkgName).apk")
+                        try? FileManager.default.removeItem(at: keptCopy)
+                        try? FileManager.default.copyItem(at: fallbackURL, to: keptCopy)
+                        try? FileManager.default.removeItem(at: fallbackURL)
+
+                        recentFailedInstalls.removeValue(forKey: missing.pkgName)
+                        if (try? await client.installFile(keptCopy.path)) != nil {
+                            restoredExt = await waitForExtensionInstall(pkgName: missing.pkgName, timeoutSeconds: 45)
+                        }
+                    }
+                }
+
+                if let ext = restoredExt {
+                    if !ext.isTrusted,
+                       let sig = ext.signatureHash,
+                       (missing.isTrusted || meta.trustedSignatures.contains(sig.lowercased())) {
+                        _ = try? await client.trust(ext.pkgName, versionCode: ext.versionCode, signatureHash: sig)
+                    }
+                } else {
+                    warnings.append("擴充套件「\(missing.name)」暫時無法自動下載安裝")
+                }
+            }
+        }
+
+        // 6. Import Source Preferences into JVM Host
+        if !pendingPrefImports.isEmpty {
+            _ = try? await client.importPreferences(pendingPrefImports)
+        }
+
+        saveMeta(meta)
+        await reload()
+        return (await exportBackupDict(), warnings)
+    }
+
+    private func waitForExtensionInstall(pkgName: String, timeoutSeconds: Double) async -> InstalledExtension? {
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while Date() < deadline {
+            if recentFailedInstalls[pkgName] != nil {
+                return nil
+            }
+            if let list = try? await client.installedExtensions(),
+               let found = list.first(where: { $0.pkgName == pkgName }) {
+                return found
+            }
+            try? await Task.sleep(nanoseconds: 400_000_000)
+        }
+        return (try? await client.installedExtensions())?.first(where: { $0.pkgName == pkgName })
+    }
+
+    private static func jsonValueToFoundation(_ val: JSONValue) -> Any? {
+        switch val {
+        case .null: return nil
+        case let .bool(b): return b
+        case let .number(d):
+            if d.rounded() == d, abs(d) < 9.0e15 { return Int64(d) }
+            return d
+        case let .string(s): return s
+        case let .array(arr): return arr.compactMap { jsonValueToFoundation($0) }
+        case let .object(obj):
+            var dict: [String: Any] = [:]
+            for (k, v) in obj {
+                if let converted = jsonValueToFoundation(v) {
+                    dict[k] = converted
+                }
+            }
+            return dict
+        }
+    }
+
+    private static func foundationToJsonValue(_ raw: Any) -> JSONValue? {
+        if let b = raw as? Bool { return .bool(b) }
+        if let s = raw as? String { return .string(s) }
+        if let n = raw as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() {
+                return .bool(n.boolValue)
+            }
+            return .number(n.doubleValue)
+        }
+        if let arr = raw as? [Any] {
+            return .array(arr.compactMap { foundationToJsonValue($0) })
+        }
+        return nil
+    }
+
+    // MARK: - Helpers
 
     private static func loadCachedSources() -> [ExtensionSource] {
         guard let data = UserDefaults.standard.data(forKey: sourcesDefaultsKey) else { return [] }

@@ -3,6 +3,8 @@ package com.inkflow.reader.ui
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -49,6 +51,61 @@ fun CloudSyncScreen(
     var showPassword by remember { mutableStateOf(false) }
     var showGuide by remember { mutableStateOf(false) }
     var remoteFilesPreview by remember { mutableStateOf<List<RemoteFileEntry>?>(null) }
+    var localBackupIncludeBooks by remember { mutableStateOf(true) }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { destUri ->
+        if (destUri != null) {
+            scope.launch {
+                isBusy = true
+                statusIsError = false
+                statusMessage = "準備匯出本機完整備份…"
+                val res = syncManager.exportLocalBackupZip(
+                    destUri = destUri,
+                    includeBookFiles = localBackupIncludeBooks,
+                    onProgress = { msg ->
+                        withContext(Dispatchers.Main) { statusMessage = msg }
+                    }
+                )
+                res.onSuccess { summary ->
+                    statusIsError = false
+                    statusMessage = summary
+                }.onFailure { err ->
+                    statusIsError = true
+                    statusMessage = "匯出備份失敗：${err.message}"
+                }
+                isBusy = false
+            }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { srcUri ->
+        if (srcUri != null) {
+            scope.launch {
+                isBusy = true
+                statusIsError = false
+                statusMessage = "準備還原備份檔案…"
+                val res = syncManager.importLocalBackupUri(
+                    srcUri = srcUri,
+                    onProgress = { msg ->
+                        withContext(Dispatchers.Main) { statusMessage = msg }
+                    }
+                )
+                res.onSuccess { summary ->
+                    statusIsError = false
+                    statusMessage = summary
+                    onSyncCompleted()
+                }.onFailure { err ->
+                    statusIsError = true
+                    statusMessage = "還原備份失敗：${err.message}"
+                }
+                isBusy = false
+            }
+        }
+    }
 
     BackHandler {
         OAuthPkceHelper.cancelActiveSession()
@@ -86,9 +143,9 @@ fun CloudSyncScreen(
                 },
                 title = {
                     Column {
-                        Text("雲端同步設定", fontWeight = FontWeight.Bold)
+                        Text("雲端同步與備份", fontWeight = FontWeight.Bold)
                         Text(
-                            text = "WebDAV · Google Drive · OneDrive",
+                            text = "WebDAV · Google Drive · OneDrive · 本機備份",
                             style = MaterialTheme.typography.labelSmall,
                             color = textColor.copy(alpha = 0.65f)
                         )
@@ -563,6 +620,25 @@ fun CloudSyncScreen(
                         )
                     }
 
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("同步儲存庫、擴充套件與來源瀏覽", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = "同步儲存庫清單、已安裝擴充套件（含安裝包備份）、已釘選來源、18+ 開關與來源偏好設定",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = textColor.copy(alpha = 0.65f)
+                            )
+                        }
+                        Switch(
+                            checked = config.syncExtensions,
+                            onCheckedChange = { updateConfig(config.copy(syncExtensions = it)) }
+                        )
+                    }
+
                     if (config.lastSyncTimeMs > 0L) {
                         val timeStr = remember(config.lastSyncTimeMs) {
                             SimpleDateFormat("yyyy/MM/dd HH:mm:ss", Locale.getDefault()).format(Date(config.lastSyncTimeMs))
@@ -666,6 +742,80 @@ fun CloudSyncScreen(
                         Icon(Icons.Default.CloudQueue, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("檢視雲端檔案清單")
+                    }
+                }
+            }
+
+            // ---------------- Local Backup & Restore Card ----------------
+            OutlinedCard(
+                colors = cardColors,
+                border = cardBorder,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "本機檔案備份與還原 (.zip)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "一鍵匯出完整備份檔，包含書架書籍與資料夾結構、閱讀進度、書籤、擴充套件儲存庫、已安裝擴充套件（含 .apk 安裝包）及來源瀏覽設定。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = textColor.copy(alpha = 0.72f)
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("包含本地電子書／漫畫書檔本體", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = "關閉時僅打包進度、書架結構、儲存庫、擴充套件與來源設定",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = textColor.copy(alpha = 0.65f)
+                            )
+                        }
+                        Switch(
+                            checked = localBackupIncludeBooks,
+                            onCheckedChange = { localBackupIncludeBooks = it }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            enabled = !isBusy,
+                            onClick = {
+                                val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.getDefault()).format(Date())
+                                exportBackupLauncher.launch("Readify-Backup-$stamp.zip")
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.SaveAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("匯出備份檔")
+                        }
+
+                        OutlinedButton(
+                            enabled = !isBusy,
+                            onClick = {
+                                importBackupLauncher.launch(
+                                    arrayOf("application/zip", "application/octet-stream", "application/json", "*/*")
+                                )
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.RestorePage, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("從備份還原")
+                        }
                     }
                 }
             }

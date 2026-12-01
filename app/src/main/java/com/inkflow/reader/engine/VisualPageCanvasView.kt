@@ -266,22 +266,37 @@ class VisualPageCanvasView(context: Context) : View(context) {
         renderSpreadToBuffer(currentBuffer, currentSpread)
     }
 
+    private fun isSystemDark(): Boolean {
+        return (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+    }
+
+    private fun isCanvasDark(): Boolean {
+        return !settings.eInkMode && (invertColors || settings.isEffectiveDarkTheme(isSystemDark()))
+    }
+
     private fun renderSpreadToBuffer(buffer: Bitmap?, spread: VisualSpreadBitmaps?) {
         val bmp = buffer ?: return
         val canvas = Canvas(bmp)
         val density = resources.displayMetrics.density
+        val darkCanvas = isCanvasDark()
 
         val bgColor = when {
             settings.eInkMode -> Color.WHITE
             invertColors -> Color.parseColor("#121212")
-            else -> Color.parseColor("#1A1D21")
+            darkCanvas -> Color.parseColor("#14171A")
+            else -> Color.parseColor("#F4F5F7")
         }
         canvas.drawColor(bgColor)
         imagePaint.colorFilter = if (invertColors) invertFilter else null
 
         if (spread == null || (spread.firstBitmap == null && spread.secondBitmap == null)) {
             footerPaint.apply {
-                color = if (settings.eInkMode) Color.BLACK else Color.LTGRAY
+                color = when {
+                    settings.eInkMode -> Color.BLACK
+                    darkCanvas -> Color.LTGRAY
+                    else -> Color.parseColor("#4B5563")
+                }
                 textSize = 15f * resources.displayMetrics.scaledDensity
                 textAlign = Paint.Align.CENTER
             }
@@ -292,20 +307,60 @@ class VisualPageCanvasView(context: Context) : View(context) {
         val footerReserve = 18f * density
         val drawHeight = (height - footerReserve).coerceAtLeast(100f)
 
+        fun drawLoadingSlot(rect: RectF, pageNumberOneBased: Int) {
+            footerPaint.apply {
+                color = when {
+                    settings.eInkMode -> Color.BLACK
+                    darkCanvas -> Color.LTGRAY
+                    else -> Color.parseColor("#6B7280")
+                }
+                textSize = 13f * resources.displayMetrics.scaledDensity
+                textAlign = Paint.Align.CENTER
+            }
+            canvas.drawText("載入第 $pageNumberOneBased 頁…", rect.centerX(), rect.centerY(), footerPaint)
+        }
+
         if (!isDualPage) {
             val dest = RectF(0f, 0f, width.toFloat(), drawHeight)
-            spread.firstBitmap?.let { drawBitmapFitCenter(canvas, it, dest, alignRight = false, alignLeft = false) }
+            val first = spread.firstBitmap
+            if (first != null) {
+                drawBitmapFitCenter(canvas, first, dest, alignRight = false, alignLeft = false)
+            } else {
+                drawLoadingSlot(dest, spread.firstPageIndex + 1)
+            }
         } else {
             val centerX = width / 2f
             val leftRect = RectF(0f, 0f, centerX, drawHeight)
             val rightRect = RectF(centerX, 0f, width.toFloat(), drawHeight)
 
             if (isRtlFlow) {
-                spread.firstBitmap?.let { drawBitmapFitCenter(canvas, it, rightRect, alignRight = false, alignLeft = true) }
-                spread.secondBitmap?.let { drawBitmapFitCenter(canvas, it, leftRect, alignRight = true, alignLeft = false) }
+                val first = spread.firstBitmap
+                if (first != null) {
+                    drawBitmapFitCenter(canvas, first, rightRect, alignRight = false, alignLeft = true)
+                } else {
+                    drawLoadingSlot(rightRect, spread.firstPageIndex + 1)
+                }
+                val secondIdx = spread.secondPageIndex
+                val second = spread.secondBitmap
+                if (second != null) {
+                    drawBitmapFitCenter(canvas, second, leftRect, alignRight = true, alignLeft = false)
+                } else if (secondIdx != null) {
+                    drawLoadingSlot(leftRect, secondIdx + 1)
+                }
             } else {
-                spread.firstBitmap?.let { drawBitmapFitCenter(canvas, it, leftRect, alignRight = true, alignLeft = false) }
-                spread.secondBitmap?.let { drawBitmapFitCenter(canvas, it, rightRect, alignRight = false, alignLeft = true) }
+                val first = spread.firstBitmap
+                if (first != null) {
+                    drawBitmapFitCenter(canvas, first, leftRect, alignRight = true, alignLeft = false)
+                } else {
+                    drawLoadingSlot(leftRect, spread.firstPageIndex + 1)
+                }
+                val secondIdx = spread.secondPageIndex
+                val second = spread.secondBitmap
+                if (second != null) {
+                    drawBitmapFitCenter(canvas, second, rightRect, alignRight = false, alignLeft = true)
+                } else if (secondIdx != null) {
+                    drawLoadingSlot(rightRect, secondIdx + 1)
+                }
             }
 
             if (settings.effectiveSpineShadow) {
@@ -320,7 +375,11 @@ class VisualPageCanvasView(context: Context) : View(context) {
         }
 
         footerPaint.apply {
-            color = if (settings.eInkMode) Color.DKGRAY else Color.parseColor("#9AA4B2")
+            color = when {
+                settings.eInkMode -> Color.DKGRAY
+                darkCanvas -> Color.parseColor("#9AA4B2")
+                else -> Color.parseColor("#64748B")
+            }
             textSize = 11f * resources.displayMetrics.scaledDensity
             textAlign = Paint.Align.RIGHT
         }
@@ -784,7 +843,11 @@ class VisualPageCanvasView(context: Context) : View(context) {
 
         canvas.save()
         canvas.clipPath(path1)
-        backFillPaint.color = if (settings.eInkMode) Color.WHITE else Color.parseColor("#E8E6E1")
+        backFillPaint.color = when {
+            settings.eInkMode -> Color.WHITE
+            isCanvasDark() -> Color.parseColor("#24292F")
+            else -> Color.parseColor("#E8E6E1")
+        }
         canvas.drawRect(0f, 0f, w, h, backFillPaint)
 
         val angleDeg = Math.toDegrees(atan2((hy - ey).toDouble(), (hx - ex).toDouble())).toFloat()

@@ -118,7 +118,7 @@ struct OnlineWorkScreen: View {
                                             work = OnlineLibraryStore.shared.setInShelf(
                                                 work: work,
                                                 inShelf: true,
-                                                tags: [work.sourceName],
+                                                tags: work.tags,
                                                 coverData: coverBytes,
                                                 repository: repository
                                             )
@@ -392,15 +392,19 @@ struct OnlineWorkScreen: View {
     }
 }
 
-// MARK: - Online Reader Screen (Respects iPhone Top Status Bar Safe Area per v1.1.7!)
+// MARK: - Unified Online Comic Reader Screen (Respects iPhone Top Status Bar Safe Area + Full Spread/Curl Engine)
 
 struct OnlineReaderScreen: View {
     let initialWork: OnlineWorkRecord
     let initialChapter: SourceChapter
     let repository: AppRepository
     let settings: ReaderSettings
+    let onSettingsChange: (ReaderSettings) -> Void
     let onMenuVisibilityChange: (Bool) -> Void
     let onExitReader: () -> Void
+
+    @Environment(\.colorScheme) private var systemColorScheme
+    @StateObject private var turnController = ReaderTurnController()
 
     @State private var currentWork: OnlineWorkRecord
     @State private var currentChapter: SourceChapter
@@ -408,16 +412,27 @@ struct OnlineReaderScreen: View {
     @State private var currentPageIndex: Int = 0
     @State private var isLoading = true
     @State private var errorMessage: String?
+
+    @State private var viewportW: CGFloat = 0
+    @State private var viewportH: CGFloat = 0
+    @State private var isDualPage = false
+    @State private var imageCache: [Int: UIImage] = [:]
+
     @State private var showMenu = false
+    @State private var showSettingsSheet = false
+    @State private var showTapZoneSheet = false
+    @State private var toastMessage: String?
     @State private var isVerticalScrollMode = false
     @State private var stripScale: CGFloat = 1.0
     @State private var stripBaseScale: CGFloat = 1.0
+    @State private var hasExited = false
 
     init(
         initialWork: OnlineWorkRecord,
         initialChapter: SourceChapter,
         repository: AppRepository,
         settings: ReaderSettings,
+        onSettingsChange: @escaping (ReaderSettings) -> Void,
         onMenuVisibilityChange: @escaping (Bool) -> Void,
         onExitReader: @escaping () -> Void
     ) {
@@ -425,10 +440,17 @@ struct OnlineReaderScreen: View {
         self.initialChapter = initialChapter
         self.repository = repository
         self.settings = settings
+        self.onSettingsChange = onSettingsChange
         self.onMenuVisibilityChange = onMenuVisibilityChange
         self.onExitReader = onExitReader
         _currentWork = State(initialValue: initialWork)
         _currentChapter = State(initialValue: initialChapter)
+    }
+
+    private var totalPages: Int { pages.count }
+    private var isRtlFlow: Bool { settings.comicRtl }
+    private var useDarkCanvas: Bool {
+        settings.isEffectiveDarkTheme(systemDark: systemColorScheme == .dark)
     }
 
     private var chapterPos: Int? {
@@ -445,9 +467,37 @@ struct OnlineReaderScreen: View {
         return currentWork.chapters[pos - 1]
     }
 
-    private var canvasBg: Color { settings.eInkMode ? .white : .black }
-    private var hudBg: Color { settings.eInkMode ? .white : Color(red: 0.08, green: 0.09, blue: 0.11).opacity(0.92) }
-    private var hudFg: Color { settings.eInkMode ? .black : .white }
+    private var canvasBg: Color {
+        if settings.eInkMode { return .white }
+        return Color(uiColor: UIColor(hex: useDarkCanvas ? 0x14171A : 0xF4F5F7))
+    }
+
+    private var canvasFg: Color {
+        if settings.eInkMode { return .black }
+        return useDarkCanvas ? .white : Color(uiColor: UIColor(hex: 0x1F2328))
+    }
+
+    private var prefetchKey: String {
+        "\(currentChapter.url)|\(pages.count)|\(currentPageIndex)|\(isDualPage)|\(isVerticalScrollMode)"
+    }
+
+    private func buildSpread(startIdx: Int?) -> VisualSpreadImages? {
+        guard let idx = startIdx,
+              let (firstIdx, secondIdx) = ComicSpreadMath.spreadIndices(
+                  startIdx: idx,
+                  totalPages: totalPages,
+                  isDualPage: isDualPage
+              ) else {
+            return nil
+        }
+        return VisualSpreadImages(
+            firstPageIndex: firstIdx,
+            secondPageIndex: secondIdx,
+            firstImage: imageCache[firstIdx],
+            secondImage: secondIdx.flatMap { imageCache[$0] },
+            totalPages: totalPages
+        )
+    }
 
     var body: some View {
         ZStack {
@@ -457,31 +507,46 @@ struct OnlineReaderScreen: View {
             VolumePageTurnBridge(
                 enabled: settings.volumeKeyPageTurn,
                 onVolumeNext: {
-                    if !pages.isEmpty && currentPageIndex + 1 < pages.count {
-                        currentPageIndex += 1
-                        persistProgress(currentPageIndex)
+                    if isVerticalScrollMode {
+                        if !pages.isEmpty && currentPageIndex + 1 < pages.count {
+                            currentPageIndex += 1
+                            persistProgress(currentPageIndex)
+                        }
+                    } else {
+                        turnController.triggerNext?()
                     }
                 },
                 onVolumePrev: {
-                    if !pages.isEmpty && currentPageIndex > 0 {
-                        currentPageIndex -= 1
-                        persistProgress(currentPageIndex)
+                    if isVerticalScrollMode {
+                        if !pages.isEmpty && currentPageIndex > 0 {
+                            currentPageIndex -= 1
+                            persistProgress(currentPageIndex)
+                        }
+                    } else {
+                        turnController.triggerPrev?()
                     }
                 }
             )
-            .frame(width: 0, height: 0)
+            .frame(width: 1, height: 1)
+            .allowsHitTesting(false)
 
             if isLoading {
-                ProgressView()
-                    .tint(hudFg)
+                VStack(spacing: 12) {
+                    ProgressView()
+                        .tint(canvasFg)
+                    Text("正在載入「\(currentChapter.name)」…")
+                        .font(.subheadline)
+                        .foregroundStyle(canvasFg)
+                        .lineLimit(1)
+                }
             } else if let err = errorMessage {
                 VStack(spacing: 14) {
                     Text(err)
-                        .foregroundStyle(hudFg)
+                        .foregroundStyle(canvasFg)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 24)
                     HStack(spacing: 12) {
-                        Button("返回", action: onExitReader)
+                        Button("返回", action: exitSafely)
                             .buttonStyle(.bordered)
                         Button("重試") {
                             Task { await loadChapterPages() }
@@ -496,11 +561,14 @@ struct OnlineReaderScreen: View {
                             ScrollView(stripScale > 1.02 ? [.vertical, .horizontal] : .vertical) {
                                 LazyVStack(spacing: 0) {
                                     ForEach(pages) { page in
-                                        OnlineZoomablePageView(
+                                        OnlineStripPageView(
                                             sourceId: currentWork.sourceId,
                                             page: page,
-                                            eInkMode: settings.eInkMode,
-                                            fitHeight: false,
+                                            cachedImage: imageCache[page.index],
+                                            fgColor: canvasFg,
+                                            onImageLoaded: { img in
+                                                imageCache[page.index] = img
+                                            },
                                             onDoubleTapStrip: {
                                                 withAnimation(.easeInOut(duration: 0.2)) {
                                                     let next: CGFloat = stripScale > 1.05 ? 1.0 : 2.0
@@ -549,119 +617,319 @@ struct OnlineReaderScreen: View {
                         }
                     }
                 } else {
-                    TabView(selection: $currentPageIndex) {
-                        ForEach(pages) { page in
-                            OnlineZoomablePageView(
-                                sourceId: currentWork.sourceId,
-                                page: page,
-                                eInkMode: settings.eInkMode,
-                                fitHeight: true,
-                                onDoubleTapStrip: nil,
-                                onToggleMenu: toggleMenu
-                            )
-                            .tag(page.index)
+                    VisualPageCanvasRepresentable(
+                        settings: settings,
+                        rtlFlow: isRtlFlow,
+                        invertPdfColors: false,
+                        currentSpread: buildSpread(startIdx: currentPageIndex),
+                        nextSpread: buildSpread(startIdx: ComicSpreadMath.nextStartIndex(
+                            currentIdx: currentPageIndex,
+                            totalPages: totalPages,
+                            isDualPage: isDualPage
+                        )),
+                        prevSpread: buildSpread(startIdx: ComicSpreadMath.prevStartIndex(
+                            currentIdx: currentPageIndex,
+                            totalPages: totalPages,
+                            isDualPage: isDualPage
+                        )),
+                        turnController: turnController,
+                        onRequestNextSpread: {
+                            if let nextIdx = ComicSpreadMath.nextStartIndex(
+                                currentIdx: currentPageIndex,
+                                totalPages: totalPages,
+                                isDualPage: isDualPage
+                            ) {
+                                currentPageIndex = nextIdx
+                                return true
+                            } else {
+                                if let next = nextStoryChapter {
+                                    showToast("本話已結束（點擊選單可前往下一話：\(next.name)）")
+                                } else {
+                                    showToast("已經是最後一頁了")
+                                }
+                                return false
+                            }
+                        },
+                        onRequestPrevSpread: {
+                            if let prevIdx = ComicSpreadMath.prevStartIndex(
+                                currentIdx: currentPageIndex,
+                                totalPages: totalPages,
+                                isDualPage: isDualPage
+                            ) {
+                                currentPageIndex = prevIdx
+                                return true
+                            } else {
+                                showToast("已經是第一頁了")
+                                return false
+                            }
+                        },
+                        onToggleMenu: toggleMenu,
+                        onBoundaryReached: { isEnd in
+                            if isEnd {
+                                if let next = nextStoryChapter {
+                                    showToast("本話已結束（可在選單前往下一話：\(next.name)）")
+                                } else {
+                                    showToast("已經是最後一頁了")
+                                }
+                            } else if isRtlFlow {
+                                showToast("已經是第一頁（右翻左模式：向右滑＝下一頁）")
+                            } else {
+                                showToast("已經是第一頁了")
+                            }
+                        },
+                        onViewportReady: { w, h, dual in
+                            viewportW = w
+                            viewportH = h
+                            isDualPage = dual
                         }
-                    }
-                    .tabViewStyle(.page(indexDisplayMode: .never))
-                    .onChange(of: currentPageIndex) { newIdx in
-                        persistProgress(newIdx)
-                    }
+                    )
+                }
+            }
+
+            if let toast = toastMessage {
+                VStack {
+                    Spacer()
+                    ToastBannerView(message: toast)
+                        .padding(.bottom, showMenu ? 140 : 48)
                 }
             }
 
             if showMenu {
-                VStack(spacing: 0) {
-                    HStack(spacing: 8) {
-                        Button(action: onExitReader) {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 17, weight: .semibold))
-                                .foregroundStyle(hudFg)
-                                .frame(width: 38, height: 38)
-                        }
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: currentWork.title)
-                                .font(.subheadline.weight(.bold))
-                                .foregroundStyle(hudFg)
-                                .lineLimit(1)
-                            Text(verbatim: currentChapter.name)
-                                .font(.caption)
-                                .foregroundStyle(hudFg.opacity(0.75))
-                                .lineLimit(1)
-                        }
-
-                        Spacer()
-
-                        Button {
-                            isVerticalScrollMode.toggle()
-                        } label: {
-                            Label(isVerticalScrollMode ? "條漫捲動" : "左右翻頁", systemImage: "arrow.up.and.down.text.horizontal")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(hudFg)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(hudFg.opacity(0.14))
-                                .clipShape(Capsule())
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(hudBg)
-
-                    Spacer()
-
-                    VStack(spacing: 10) {
-                        if pages.count > 1 {
-                            Text("第 \(min(currentPageIndex + 1, pages.count)) / \(pages.count) 頁")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(hudFg)
-
-                            Slider(
-                                value: Binding(
-                                    get: { Double(min(max(0, currentPageIndex), max(0, pages.count - 1))) },
-                                    set: { val in
-                                        let idx = min(max(0, Int(val.rounded())), max(0, pages.count - 1))
-                                        currentPageIndex = idx
-                                        persistProgress(idx)
-                                    }
-                                ),
-                                in: 0...Double(max(1, pages.count - 1)),
-                                step: 1
-                            )
-                        }
-
-                        HStack {
-                            Button("上一話") {
-                                if let prev = prevStoryChapter {
-                                    currentChapter = prev
-                                    Task { await loadChapterPages() }
-                                }
-                            }
-                            .buttonStyle(.bordered)
-                            .tint(hudFg)
-                            .disabled(prevStoryChapter == nil)
-
-                            Spacer()
-
-                            Button("下一話") {
-                                if let next = nextStoryChapter {
-                                    currentChapter = next
-                                    Task { await loadChapterPages() }
-                                }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(nextStoryChapter == nil)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    .background(hudBg)
-                }
+                menuOverlay
             }
         }
-        .preferredColorScheme(settings.eInkMode ? .light : .dark)
-        .task {
+        .preferredColorScheme(settings.preferredSwiftUIColorScheme)
+        .onAppear {
+            onMenuVisibilityChange(showMenu)
+        }
+        .onDisappear {
+            imageCache.removeAll()
+        }
+        .onChange(of: currentPageIndex) { newIdx in
+            persistProgress(newIdx)
+        }
+        .onChange(of: isDualPage) { _ in
+            // Keep currentPageIndex intact on rotation:
+            // Page 3 (idx 2) -> Pages 3 & 4; Page 6 (idx 5) -> Pages 6 & 7.
+            persistProgress(currentPageIndex)
+        }
+        .task(id: currentChapter.url) {
             await loadChapterPages()
+        }
+        .task(id: prefetchKey) {
+            if !isVerticalScrollMode {
+                await prefetchSpreadPages()
+            }
+        }
+        .sheet(isPresented: $showSettingsSheet) {
+            VisualSettingsSheet(
+                isPdf: false,
+                settings: settings,
+                onSettingsChange: onSettingsChange,
+                onSwitchToPdfReflow: nil,
+                isVerticalScrollMode: isVerticalScrollMode,
+                onToggleVerticalScrollMode: { isVerticalScrollMode = $0 }
+            )
+        }
+        .sheet(isPresented: $showTapZoneSheet) {
+            TapZoneEditorSheet(
+                tapZones: settings.tapZones,
+                leftPresetTitle: "左翻右預設",
+                rightPresetTitle: "日漫右翻左",
+                onUpdateTapZones: { updated in
+                    var copy = settings
+                    copy.tapZones = updated
+                    onSettingsChange(copy)
+                }
+            )
+        }
+    }
+
+    private var menuOverlay: some View {
+        let barBg: Color = settings.eInkMode ? .white : Color(uiColor: .systemBackground).opacity(0.96)
+        let barFg: Color = settings.eInkMode ? .black : .primary
+        let spreadText: String = {
+            if !isVerticalScrollMode, isDualPage, currentPageIndex + 1 < totalPages {
+                return "\(currentPageIndex + 1)-\(currentPageIndex + 2)"
+            }
+            return "\(min(currentPageIndex + 1, max(1, totalPages)))"
+        }()
+
+        return VStack(spacing: 0) {
+            VStack(spacing: 6) {
+                HStack(spacing: 8) {
+                    Button(action: exitSafely) {
+                        Image(systemName: "chevron.left")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(barFg)
+                            .frame(width: 38, height: 38)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: currentWork.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(barFg)
+                            .lineLimit(1)
+                        Text("\(currentChapter.name) · 第 \(spreadText) / \(totalPages) 頁")
+                            .font(.caption2)
+                            .foregroundStyle(barFg.opacity(0.7))
+                            .lineLimit(1)
+                    }
+
+                    Spacer()
+                }
+                .padding(.horizontal, 8)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        if !isVerticalScrollMode {
+                            SelectableChip(
+                                label: settings.comicRtl ? "右翻左(日漫)" : "左翻右",
+                                selected: settings.comicRtl,
+                                eInkMode: settings.eInkMode
+                            ) {
+                                var copy = settings
+                                copy.comicRtl.toggle()
+                                onSettingsChange(copy)
+                            }
+
+                            SelectableChip(
+                                label: settings.dualPageMode.label,
+                                selected: settings.dualPageMode == .DUAL || isDualPage,
+                                eInkMode: settings.eInkMode
+                            ) {
+                                var copy = settings
+                                switch settings.dualPageMode {
+                                case .AUTO: copy.dualPageMode = .DUAL
+                                case .DUAL: copy.dualPageMode = .SINGLE
+                                case .SINGLE: copy.dualPageMode = .AUTO
+                                }
+                                onSettingsChange(copy)
+                            }
+
+                            if isDualPage && totalPages > 1 {
+                                SelectableChip(
+                                    label: "跨頁-1頁",
+                                    selected: false,
+                                    eInkMode: settings.eInkMode
+                                ) {
+                                    currentPageIndex = ComicSpreadMath.shiftSinglePage(
+                                        currentIdx: currentPageIndex,
+                                        totalPages: totalPages,
+                                        delta: -1
+                                    )
+                                }
+                                SelectableChip(
+                                    label: "跨頁+1頁",
+                                    selected: false,
+                                    eInkMode: settings.eInkMode
+                                ) {
+                                    currentPageIndex = ComicSpreadMath.shiftSinglePage(
+                                        currentIdx: currentPageIndex,
+                                        totalPages: totalPages,
+                                        delta: 1
+                                    )
+                                }
+                            }
+
+                            SelectableChip(
+                                label: settings.pageTurnAnimation.label,
+                                selected: !settings.eInkMode && settings.pageTurnAnimation != .NONE,
+                                eInkMode: settings.eInkMode
+                            ) {
+                                var copy = settings
+                                switch settings.pageTurnAnimation {
+                                case .SIMULATION: copy.pageTurnAnimation = .SLIDE
+                                case .SLIDE: copy.pageTurnAnimation = .NONE
+                                case .NONE: copy.pageTurnAnimation = .SIMULATION
+                                }
+                                onSettingsChange(copy)
+                            }
+                        }
+
+                        SelectableChip(
+                            label: isVerticalScrollMode ? "條漫捲動:開" : "條漫捲動",
+                            selected: isVerticalScrollMode,
+                            eInkMode: settings.eInkMode
+                        ) {
+                            isVerticalScrollMode.toggle()
+                        }
+
+                        SelectableChip(
+                            label: "電子紙",
+                            selected: settings.eInkMode,
+                            eInkMode: settings.eInkMode
+                        ) {
+                            var copy = settings
+                            copy.eInkMode.toggle()
+                            onSettingsChange(copy)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+                }
+            }
+            .padding(.top, 4)
+            .background(barBg)
+            .overlay(alignment: .bottom) { Divider() }
+
+            Spacer()
+
+            VStack(spacing: 10) {
+                HStack(spacing: 10) {
+                    Button("上一話") {
+                        if let prev = prevStoryChapter {
+                            currentChapter = prev
+                        }
+                    }
+                    .font(.footnote.weight(.medium))
+                    .disabled(prevStoryChapter == nil)
+
+                    if totalPages > 1 {
+                        Slider(
+                            value: Binding(
+                                get: { Double(min(max(0, currentPageIndex), max(1, totalPages - 1))) },
+                                set: { val in
+                                    let idx = min(max(0, Int(val.rounded())), max(0, totalPages - 1))
+                                    currentPageIndex = idx
+                                }
+                            ),
+                            in: 0...Double(max(1, totalPages - 1))
+                        )
+                    } else {
+                        Spacer()
+                    }
+
+                    Button("下一話") {
+                        if let next = nextStoryChapter {
+                            currentChapter = next
+                        }
+                    }
+                    .font(.footnote.weight(.medium))
+                    .disabled(nextStoryChapter == nil)
+                }
+                .padding(.horizontal, 14)
+
+                HStack {
+                    Spacer()
+                    BottomMenuActionButton(systemImage: "slider.horizontal.3", label: "閱讀設定", tint: barFg) {
+                        showSettingsSheet = true
+                    }
+                    Spacer()
+                    BottomMenuActionButton(systemImage: "square.grid.3x3", label: "點擊區域", tint: barFg) {
+                        showTapZoneSheet = true
+                    }
+                    Spacer()
+                    BottomMenuActionButton(systemImage: "xmark", label: "隱藏選單", tint: barFg) {
+                        toggleMenu()
+                    }
+                    Spacer()
+                }
+            }
+            .padding(.top, 10)
+            .padding(.bottom, 8)
+            .background(barBg)
+            .overlay(alignment: .top) { Divider() }
         }
     }
 
@@ -670,10 +938,30 @@ struct OnlineReaderScreen: View {
         onMenuVisibilityChange(showMenu)
     }
 
+    private func exitSafely() {
+        guard !hasExited else { return }
+        hasExited = true
+        if !isLoading && !pages.isEmpty {
+            persistProgress(currentPageIndex)
+        }
+        onExitReader()
+    }
+
+    private func showToast(_ msg: String) {
+        toastMessage = msg
+        Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if toastMessage == msg {
+                toastMessage = nil
+            }
+        }
+    }
+
     private func loadChapterPages() async {
         isLoading = true
         errorMessage = nil
         pages = []
+        imageCache.removeAll()
         stripScale = 1.0
         stripBaseScale = 1.0
         do {
@@ -699,13 +987,68 @@ struct OnlineReaderScreen: View {
         isLoading = false
     }
 
+    private func prefetchSpreadPages() async {
+        guard !pages.isEmpty else { return }
+        let total = pages.count
+        var candidates: [Int] = [currentPageIndex]
+        if isDualPage { candidates.append(currentPageIndex + 1) }
+        if let nxt = ComicSpreadMath.nextStartIndex(currentIdx: currentPageIndex, totalPages: total, isDualPage: isDualPage) {
+            candidates.append(nxt)
+            if isDualPage { candidates.append(nxt + 1) }
+        }
+        if let prv = ComicSpreadMath.prevStartIndex(currentIdx: currentPageIndex, totalPages: total, isDualPage: isDualPage) {
+            candidates.append(prv)
+            if isDualPage { candidates.append(prv + 1) }
+        }
+
+        var neededIndices: [Int] = []
+        var seen = Set<Int>()
+        for idx in candidates where idx >= 0 && idx < total {
+            if seen.insert(idx).inserted {
+                neededIndices.append(idx)
+            }
+        }
+
+        let sourceId = currentWork.sourceId
+        let pageSnapshot = pages
+        for idx in neededIndices {
+            if Task.isCancelled { return }
+            if imageCache[idx] != nil { continue }
+            guard idx < pageSnapshot.count else { continue }
+            let page = pageSnapshot[idx]
+            do {
+                let file = try await ExtensionRuntime.shared.client.fetchImage(sourceId, page: page)
+                let loaded = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                    defer { try? FileManager.default.removeItem(atPath: file.path) }
+                    return UIImage(contentsOfFile: file.path)
+                }.value
+                if Task.isCancelled { return }
+                if let loaded {
+                    imageCache[idx] = loaded
+                }
+            } catch {
+                // Individual page retry happens automatically when navigated again
+            }
+        }
+
+        // Keep nearby pages in memory without unbounded growth
+        let keepSet = Set(neededIndices + [max(0, currentPageIndex - 3), min(total - 1, currentPageIndex + 4)])
+        if imageCache.count > 12 {
+            for key in Array(imageCache.keys) where !keepSet.contains(key) {
+                imageCache.removeValue(forKey: key)
+            }
+        }
+    }
+
     private func persistProgress(_ pageIdx: Int) {
         guard !pages.isEmpty else { return }
-        let clamped = min(max(0, pageIdx), pages.count - 1)
+        let step = (!isVerticalScrollMode && isDualPage) ? 2 : 1
+        // Mark as reaching the end when the second page of a dual spread is the final page
+        let effectiveLastIdx = min(pages.count - 1, max(0, pageIdx + step - 1))
         if let updated = OnlineLibraryStore.shared.saveChapterProgress(
             workKey: currentWork.workKey,
             chapterUrl: currentChapter.url,
-            pageIndex: clamped,
+            pageIndex: effectiveLastIdx,
             pageCount: pages.count,
             repository: repository
         ) {
@@ -714,45 +1057,33 @@ struct OnlineReaderScreen: View {
     }
 }
 
-private struct OnlineZoomablePageView: View {
+private struct OnlineStripPageView: View {
     let sourceId: String
     let page: SourcePage
-    let eInkMode: Bool
-    let fitHeight: Bool
-    let onDoubleTapStrip: (() -> Void)?
+    let cachedImage: UIImage?
+    let fgColor: Color
+    let onImageLoaded: (UIImage) -> Void
+    let onDoubleTapStrip: () -> Void
     let onToggleMenu: () -> Void
 
-    @State private var image: UIImage?
+    @State private var localImage: UIImage?
     @State private var errorText: String?
     @State private var reloadTick = 0
 
-    private var fg: Color { eInkMode ? .black : .white }
-
     var body: some View {
+        let displayImg = localImage ?? cachedImage
         Group {
-            if let image {
-                if fitHeight {
-                    OnlineNativeZoomScrollView(
-                        image: image,
-                        pageKey: "\(sourceId)#\(page.index)#\(reloadTick)",
-                        onToggleMenu: onToggleMenu
-                    )
-                } else {
-                    Image(uiImage: image)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .onTapGesture(count: 2) {
-                            onDoubleTapStrip?()
-                        }
-                        .onTapGesture(count: 1) {
-                            onToggleMenu()
-                        }
-                }
+            if let displayImg {
+                Image(uiImage: displayImg)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .onTapGesture(count: 2, perform: onDoubleTapStrip)
+                    .onTapGesture(count: 1, perform: onToggleMenu)
             } else if let errorText {
                 VStack(spacing: 10) {
                     Text("第 \(page.index + 1) 頁：\(errorText)")
                         .font(.caption)
-                        .foregroundStyle(fg)
+                        .foregroundStyle(fgColor)
                         .multilineTextAlignment(.center)
                     Button("重試") { reloadTick += 1 }
                         .buttonStyle(.bordered)
@@ -760,22 +1091,23 @@ private struct OnlineZoomablePageView: View {
                 .padding(24)
                 .frame(maxWidth: .infinity, minHeight: 220)
                 .contentShape(Rectangle())
-                .onTapGesture { onToggleMenu() }
+                .onTapGesture(perform: onToggleMenu)
             } else {
                 VStack(spacing: 8) {
-                    ProgressView().tint(fg)
+                    ProgressView().tint(fgColor)
                     Text("第 \(page.index + 1) 頁")
                         .font(.caption2)
-                        .foregroundStyle(fg.opacity(0.7))
+                        .foregroundStyle(fgColor.opacity(0.7))
                 }
                 .padding(32)
                 .frame(maxWidth: .infinity, minHeight: 240)
                 .contentShape(Rectangle())
-                .onTapGesture { onToggleMenu() }
+                .onTapGesture(perform: onToggleMenu)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: fitHeight ? .infinity : nil)
+        .frame(maxWidth: .infinity)
         .task(id: reloadTick) {
+            if cachedImage != nil || localImage != nil { return }
             errorText = nil
             do {
                 let file = try await ExtensionRuntime.shared.client.fetchImage(sourceId, page: page)
@@ -784,7 +1116,8 @@ private struct OnlineZoomablePageView: View {
                     return UIImage(contentsOfFile: file.path)
                 }.value
                 if let loaded {
-                    image = loaded
+                    localImage = loaded
+                    onImageLoaded(loaded)
                 } else {
                     errorText = "無法解碼圖片"
                 }
@@ -792,125 +1125,5 @@ private struct OnlineZoomablePageView: View {
                 errorText = ExtensionsModel.describe(error)
             }
         }
-    }
-}
-
-private struct OnlineNativeZoomScrollView: UIViewRepresentable {
-    let image: UIImage
-    let pageKey: String
-    let onToggleMenu: () -> Void
-
-    func makeUIView(context: Context) -> ZoomableImageScrollView {
-        let view = ZoomableImageScrollView()
-        view.configure(image: image, pageKey: pageKey, onToggleMenu: onToggleMenu)
-        return view
-    }
-
-    func updateUIView(_ uiView: ZoomableImageScrollView, context: Context) {
-        uiView.configure(image: image, pageKey: pageKey, onToggleMenu: onToggleMenu)
-    }
-}
-
-private final class ZoomableImageScrollView: UIScrollView, UIScrollViewDelegate {
-    private let imageView = UIImageView()
-    private var currentKey: String = ""
-    var onToggleMenu: (() -> Void)?
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        delegate = self
-        minimumZoomScale = 1.0
-        maximumZoomScale = 4.0
-        bouncesZoom = true
-        bounces = false
-        showsHorizontalScrollIndicator = false
-        showsVerticalScrollIndicator = false
-        backgroundColor = .clear
-        contentInsetAdjustmentBehavior = .never
-
-        imageView.contentMode = .scaleAspectFit
-        imageView.clipsToBounds = true
-        imageView.backgroundColor = .clear
-        addSubview(imageView)
-
-        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
-        doubleTap.numberOfTapsRequired = 2
-        addGestureRecognizer(doubleTap)
-
-        let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap))
-        singleTap.numberOfTapsRequired = 1
-        singleTap.require(toFail: doubleTap)
-        addGestureRecognizer(singleTap)
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    func configure(image: UIImage, pageKey: String, onToggleMenu: @escaping () -> Void) {
-        self.onToggleMenu = onToggleMenu
-        if currentKey != pageKey {
-            currentKey = pageKey
-            setZoomScale(1.0, animated: false)
-            contentOffset = .zero
-            bounces = false
-        }
-        if imageView.image !== image {
-            imageView.image = image
-            setNeedsLayout()
-        }
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        guard bounds.size.width > 0 && bounds.size.height > 0 else { return }
-        if zoomScale <= 1.01 && imageView.frame.size != bounds.size {
-            imageView.frame = bounds
-            contentSize = bounds.size
-        }
-    }
-
-    func viewForZooming(in scrollView: UIScrollView) -> UIView? {
-        imageView
-    }
-
-    func scrollViewDidZoom(_ scrollView: UIScrollView) {
-        bounces = scrollView.zoomScale > 1.02
-        let offsetX = max((scrollView.bounds.width - scrollView.contentSize.width) * 0.5, 0)
-        let offsetY = max((scrollView.bounds.height - scrollView.contentSize.height) * 0.5, 0)
-        imageView.center = CGPoint(
-            x: scrollView.contentSize.width * 0.5 + offsetX,
-            y: scrollView.contentSize.height * 0.5 + offsetY
-        )
-    }
-
-    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
-        if scale < 1.03 {
-            scrollView.setZoomScale(1.0, animated: true)
-            bounces = false
-        }
-    }
-
-    @objc private func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
-        if zoomScale > 1.05 {
-            setZoomScale(1.0, animated: true)
-            bounces = false
-        } else {
-            let location = recognizer.location(in: imageView)
-            let targetScale: CGFloat = 2.4
-            let w = max(1, bounds.width / targetScale)
-            let h = max(1, bounds.height / targetScale)
-            let rect = CGRect(
-                x: location.x - w * 0.5,
-                y: location.y - h * 0.5,
-                width: w,
-                height: h
-            )
-            zoom(to: rect, animated: true)
-        }
-    }
-
-    @objc private func handleSingleTap() {
-        onToggleMenu?()
     }
 }
