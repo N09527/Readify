@@ -256,7 +256,7 @@ fun OnlineWorkScreen(
                                         work = onlineRepository.setInShelf(
                                             work = work,
                                             inShelf = true,
-                                            tags = listOf(work.sourceName),
+                                            tags = work.tags,
                                             coverBytes = coverBytes,
                                             appRepository = appRepository,
                                         )

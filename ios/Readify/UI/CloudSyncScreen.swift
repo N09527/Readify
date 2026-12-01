@@ -1,4 +1,12 @@
 import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+private struct ExportBackupFileItem: Identifiable {
+    let id = UUID()
+    let fileURL: URL
+    let summaryText: String
+}
 
 struct CloudSyncScreen: View {
     let repository: AppRepository
@@ -13,6 +21,9 @@ struct CloudSyncScreen: View {
     @State private var showPassword = false
     @State private var showGuide = false
     @State private var remoteFilesPreview: [RemoteFileEntry]?
+    @State private var localBackupIncludeBooks = true
+    @State private var exportBackupItem: ExportBackupFileItem?
+    @State private var showImportBackupPicker = false
 
     private var bgColor: Color {
         eInkMode ? .white : Color(uiColor: .systemBackground)
@@ -49,6 +60,8 @@ struct CloudSyncScreen: View {
 
                         syncScopeAndActionsCard
 
+                        localBackupAndRestoreCard
+
                         if let files = remoteFilesPreview {
                             cloudFilesPreviewCard(files)
                         }
@@ -60,6 +73,24 @@ struct CloudSyncScreen: View {
         }
         .onAppear {
             config = repository.loadCloudSyncConfig()
+        }
+        .sheet(item: $exportBackupItem) { item in
+            BackupExportDocumentPicker(fileURL: item.fileURL) { saved in
+                try? FileManager.default.removeItem(at: item.fileURL)
+                if saved {
+                    statusIsError = false
+                    statusMessage = item.summaryText
+                }
+                exportBackupItem = nil
+            }
+        }
+        .sheet(isPresented: $showImportBackupPicker) {
+            BackupImportDocumentPicker { pickedURL in
+                showImportBackupPicker = false
+                if let pickedURL {
+                    runImportLocalBackup(pickedURL)
+                }
+            }
         }
     }
 
@@ -90,11 +121,11 @@ struct CloudSyncScreen: View {
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("雲端同步設定")
+                Text("雲端同步與備份")
                     .font(.title3.weight(.bold))
                     .foregroundStyle(fgColor)
                     .lineLimit(1)
-                Text("WebDAV · Google Drive · OneDrive（與 Android 版雙向互通）")
+                Text("WebDAV · Google Drive · OneDrive · 本機備份（雙平台互通）")
                     .font(.caption)
                     .foregroundStyle(fgColor.opacity(0.65))
                     .lineLimit(1)
@@ -507,6 +538,20 @@ struct CloudSyncScreen: View {
                 }
             }
 
+            Toggle(isOn: Binding(
+                get: { config.syncExtensions },
+                set: { val in var c = config; c.syncExtensions = val; updateConfig(c) }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("同步儲存庫、擴充套件與來源瀏覽")
+                        .font(.subheadline)
+                        .foregroundStyle(fgColor)
+                    Text("同步儲存庫清單、已安裝擴充套件（含安裝包備份）、已釘選來源、18+ 開關與來源偏好設定")
+                        .font(.caption2)
+                        .foregroundStyle(fgColor.opacity(0.65))
+                }
+            }
+
             if config.lastSyncTimeMs > 0 {
                 Divider()
                 Text("上次同步：\(formatTimestamp(config.lastSyncTimeMs))\n\(config.lastSyncSummary)")
@@ -549,6 +594,64 @@ struct CloudSyncScreen: View {
             }
             .buttonStyle(.bordered)
             .disabled(isBusy)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cardBgColor)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(cardBorderColor, lineWidth: 1)
+        }
+    }
+
+    // MARK: - Local ZIP Backup & Restore Card
+
+    private var localBackupAndRestoreCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("本機檔案備份與還原 (.zip)")
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(fgColor)
+
+            Text("一鍵匯出完整備份檔（可儲存至「檔案」或 iCloud Drive，並與 Android 版互通），包含書架書籍與資料夾結構、閱讀進度、書籤、擴充套件儲存庫、已安裝擴充套件及來源瀏覽設定。")
+                .font(.caption)
+                .foregroundStyle(fgColor.opacity(0.72))
+
+            Toggle(isOn: $localBackupIncludeBooks) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("包含本地電子書／漫畫書檔本體")
+                        .font(.subheadline)
+                        .foregroundStyle(fgColor)
+                    Text("關閉時僅打包進度、書架結構、儲存庫、擴充套件與來源設定")
+                        .font(.caption2)
+                        .foregroundStyle(fgColor.opacity(0.65))
+                }
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    runExportLocalBackup()
+                } label: {
+                    Label("匯出備份檔", systemImage: "square.and.arrow.up")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(eInkMode ? .black : .accentColor)
+                .disabled(isBusy)
+
+                Button {
+                    showImportBackupPicker = true
+                } label: {
+                    Label("從備份還原", systemImage: "arrow.counterclockwise")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.bordered)
+                .disabled(isBusy)
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -662,6 +765,71 @@ struct CloudSyncScreen: View {
     }
 
     // MARK: - Async Actions
+
+    private func runExportLocalBackup() {
+        let includeBooks = localBackupIncludeBooks
+        let repo = repository
+        Task {
+            await MainActor.run {
+                isBusy = true
+                statusIsError = false
+                statusMessage = "準備建立本機完整備份檔…"
+            }
+            let manager = CloudSyncManager(repository: repo)
+            do {
+                let (zipURL, summary) = try await manager.exportLocalBackupZip(
+                    includeBookFiles: includeBooks,
+                    onProgress: { msg in
+                        await MainActor.run { statusMessage = msg }
+                    }
+                )
+                await MainActor.run {
+                    statusIsError = false
+                    statusMessage = summary
+                    isBusy = false
+                    exportBackupItem = ExportBackupFileItem(fileURL: zipURL, summaryText: summary)
+                }
+            } catch {
+                await MainActor.run {
+                    statusIsError = true
+                    statusMessage = "匯出備份失敗：\(error.localizedDescription)"
+                    isBusy = false
+                }
+            }
+        }
+    }
+
+    private func runImportLocalBackup(_ pickedURL: URL) {
+        let repo = repository
+        Task {
+            await MainActor.run {
+                isBusy = true
+                statusIsError = false
+                statusMessage = "準備還原備份檔案…"
+            }
+            let manager = CloudSyncManager(repository: repo)
+            do {
+                let summary = try await manager.importLocalBackupURL(
+                    pickedURL,
+                    onProgress: { msg in
+                        await MainActor.run { statusMessage = msg }
+                    }
+                )
+                await MainActor.run {
+                    statusIsError = false
+                    statusMessage = summary
+                    onSyncCompleted()
+                    isBusy = false
+                }
+            } catch {
+                await MainActor.run {
+                    statusIsError = true
+                    statusMessage = "還原備份失敗：\(error.localizedDescription)"
+                    isBusy = false
+                }
+            }
+        }
+    }
 
     private func startGoogleOAuth() {
         Task { @MainActor in
@@ -820,5 +988,65 @@ struct CloudSyncScreen: View {
         let kb = Double(bytes) / 1024.0
         if kb < 1024.0 { return String(format: "%.1f KB", kb) }
         return String(format: "%.2f MB", kb / 1024.0)
+    }
+}
+
+private struct BackupExportDocumentPicker: UIViewControllerRepresentable {
+    let fileURL: URL
+    let onComplete: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onComplete: onComplete)
+    }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forExporting: [fileURL], asCopy: true)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onComplete: (Bool) -> Void
+        init(onComplete: @escaping (Bool) -> Void) { self.onComplete = onComplete }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            onComplete(!urls.isEmpty)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onComplete(false)
+        }
+    }
+}
+
+private struct BackupImportDocumentPicker: UIViewControllerRepresentable {
+    let onComplete: (URL?) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onComplete: onComplete)
+    }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.zip, .json, .data], asCopy: true)
+        picker.allowsMultipleSelection = false
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onComplete: (URL?) -> Void
+        init(onComplete: @escaping (URL?) -> Void) { self.onComplete = onComplete }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            onComplete(urls.first)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onComplete(nil)
+        }
     }
 }

@@ -18,6 +18,7 @@ struct ReaderScreen: View {
     let onMenuVisibilityChange: (Bool) -> Void
     let onExitReader: () -> Void
 
+    @Environment(\.colorScheme) private var systemColorScheme
     @StateObject private var turnController = ReaderTurnController()
 
     @State private var isLoading = true
@@ -186,6 +187,7 @@ struct ReaderScreen: View {
     }
 
     var body: some View {
+        let resolvedTheme = settings.resolveReaderTheme(systemDark: systemColorScheme == .dark)
         ZStack {
             ReaderCanvasRepresentable(
                 settings: settings,
@@ -225,12 +227,12 @@ struct ReaderScreen: View {
 
             if isLoading {
                 ZStack {
-                    settings.effectiveTheme.bgSwiftUIColor.ignoresSafeArea()
+                    resolvedTheme.bgSwiftUIColor.ignoresSafeArea()
                     VStack(spacing: 12) {
                         ProgressView()
                         Text(book.format == .PDF ? "正在擷取 PDF 文字重排…" : "正在解析電子書…")
                             .font(.subheadline)
-                            .foregroundStyle(settings.effectiveTheme.textSwiftUIColor)
+                            .foregroundStyle(resolvedTheme.textSwiftUIColor)
                     }
                 }
             }
@@ -248,8 +250,8 @@ struct ReaderScreen: View {
                 menuOverlay
             }
         }
-        .background(settings.effectiveTheme.bgSwiftUIColor.ignoresSafeArea())
-        .preferredColorScheme(settings.effectiveTheme.isDark ? .dark : .light)
+        .background(resolvedTheme.bgSwiftUIColor.ignoresSafeArea())
+        .preferredColorScheme(settings.readerPreferredColorScheme)
         .onAppear {
             bookmarks = repository.loadBookmarksForBook(book.id)
             onMenuVisibilityChange(showMenu)

@@ -62,6 +62,7 @@ struct CloudSyncConfig: Equatable, Sendable {
     var autoSyncOnBookOpenClose: Bool = true
     var syncBookFiles: Bool = true
     var syncReaderSettings: Bool = true
+    var syncExtensions: Bool = true
     var lastSyncTimeMs: Int64 = 0
     var lastSyncSummary: String = ""
     var webDav: WebDavConfig = WebDavConfig()
@@ -100,6 +101,7 @@ struct SyncReport: Equatable, Sendable {
     var mergedBooksCount: Int
     var mergedBookmarksCount: Int
     var settingsSynced: Bool
+    var extensionsSynced: Bool = false
     var errors: [String] = []
 
     func toDisplaySummary() -> String {
@@ -109,6 +111,7 @@ struct SyncReport: Equatable, Sendable {
         parts.append("已同步 \(mergedBooksCount) 本進度")
         parts.append("\(mergedBookmarksCount) 筆書籤")
         if settingsSynced { parts.append("已同步閱讀設定") }
+        if extensionsSynced { parts.append("已同步儲存庫與擴充來源") }
         if !errors.isEmpty { parts.append("\(errors.count) 項異常") }
         return "[\(provider.label)] " + parts.joined(separator: " · ")
     }

@@ -47,6 +47,7 @@ data class CloudSyncConfig(
     val autoSyncOnBookOpenClose: Boolean = true,
     val syncBookFiles: Boolean = true,
     val syncReaderSettings: Boolean = true,
+    val syncExtensions: Boolean = true,
     val lastSyncTimeMs: Long = 0L,
     val lastSyncSummary: String = "",
     val webDav: WebDavConfig = WebDavConfig(),
@@ -79,6 +80,7 @@ data class SyncReport(
     val mergedBooksCount: Int,
     val mergedBookmarksCount: Int,
     val settingsSynced: Boolean,
+    val extensionsSynced: Boolean = false,
     val errors: List<String> = emptyList()
 ) {
     fun toDisplaySummary(): String {
@@ -88,6 +90,7 @@ data class SyncReport(
         parts.add("已同步 $mergedBooksCount 本進度")
         parts.add("$mergedBookmarksCount 筆書籤")
         if (settingsSynced) parts.add("已同步閱讀設定")
+        if (extensionsSynced) parts.add("已同步儲存庫與擴充來源")
         if (errors.isNotEmpty()) parts.add("${errors.size} 項異常")
         return "[${provider.label}] ${parts.joinToString(" · ")}"
     }

@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.inkflow.reader.model.AppThemeMode
 import com.inkflow.reader.model.BookContentType
 import com.inkflow.reader.model.BookFormat
 import com.inkflow.reader.model.BookItem
@@ -66,6 +67,7 @@ fun BookshelfScreen(
     savedFolders: Set<String>,
     currentFolderPath: String,
     onCurrentFolderChange: (String) -> Unit,
+    appThemeMode: AppThemeMode,
     eInkMode: Boolean,
     sortField: ShelfSortField,
     sortAscending: Boolean,
@@ -92,7 +94,7 @@ fun BookshelfScreen(
     onUpdateBookContentType: (BookItem, BookContentType) -> Unit,
     onSortChange: (ShelfSortField, Boolean) -> Unit,
     onCoverSizeChange: (ShelfCoverSize) -> Unit,
-    onToggleEInkMode: () -> Unit,
+    onAppThemeChange: (AppThemeMode, Boolean) -> Unit,
     onOpenCloudSync: () -> Unit
 ) {
     var isGridView by remember { mutableStateOf(true) }
@@ -110,6 +112,7 @@ fun BookshelfScreen(
     var isSearchActive by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var showSortMenu by remember { mutableStateOf(false) }
+    var showThemeMenu by remember { mutableStateOf(false) }
     var showViewMenu by remember { mutableStateOf(false) }
     var zoomToastText by remember { mutableStateOf<String?>(null) }
     var zoomToastTick by remember { mutableIntStateOf(0) }
@@ -381,8 +384,13 @@ fun BookshelfScreen(
                             } else {
                                 "${books.size} 本"
                             }
+                            val themeSuffix = when {
+                                eInkMode -> " · 電子紙"
+                                appThemeMode != AppThemeMode.SYSTEM -> " · ${appThemeMode.label}"
+                                else -> ""
+                            }
                             Text(
-                                text = "$countText · ${sortField.label}$sortArrow" + if (eInkMode) " · 電子紙" else "",
+                                text = "$countText · ${sortField.label}$sortArrow$themeSuffix",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = textColor.copy(alpha = 0.65f),
                                 maxLines = 1,
@@ -489,10 +497,61 @@ fun BookshelfScreen(
                             Icon(Icons.Default.Extension, contentDescription = "擴充來源")
                         }
                         IconButton(onClick = onOpenCloudSync, modifier = Modifier.size(38.dp)) {
-                            Icon(Icons.Default.CloudSync, contentDescription = "雲端同步")
+                            Icon(Icons.Default.CloudSync, contentDescription = "雲端同步與備份")
                         }
-                        IconButton(onClick = onToggleEInkMode, modifier = Modifier.size(38.dp)) {
-                            Icon(Icons.Default.Contrast, contentDescription = "電子紙模式")
+                        Box {
+                            IconButton(onClick = { showThemeMenu = true }, modifier = Modifier.size(38.dp)) {
+                                val themeIcon = when {
+                                    eInkMode -> Icons.Default.Contrast
+                                    appThemeMode == AppThemeMode.DARK -> Icons.Default.DarkMode
+                                    appThemeMode == AppThemeMode.LIGHT -> Icons.Default.LightMode
+                                    else -> Icons.Default.BrightnessAuto
+                                }
+                                Icon(themeIcon, contentDescription = "主題與電子紙設定")
+                            }
+                            DropdownMenu(
+                                expanded = showThemeMenu,
+                                onDismissRequest = { showThemeMenu = false }
+                            ) {
+                                AppThemeMode.entries.forEach { mode ->
+                                    val selected = !eInkMode && appThemeMode == mode
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = mode.label,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            if (selected) {
+                                                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            }
+                                        },
+                                        onClick = {
+                                            onAppThemeChange(mode, false)
+                                            showThemeMenu = false
+                                        }
+                                    )
+                                }
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "電子紙模式（E-Ink 高對比）",
+                                            fontWeight = if (eInkMode) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        if (eInkMode) {
+                                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        }
+                                    },
+                                    onClick = {
+                                        onAppThemeChange(appThemeMode, !eInkMode)
+                                        showThemeMenu = false
+                                    }
+                                )
+                            }
                         }
                         Box {
                             IconButton(onClick = { showViewMenu = true }, modifier = Modifier.size(38.dp)) {

@@ -49,6 +49,7 @@ fun ExtensionsHubScreen(
     val installed by extensionManager.installedFlow.collectAsState()
     val available by extensionManager.availableFlow.collectAsState()
     val showNsfw by extensionManager.showNsfwFlow.collectAsState()
+    val pinnedSourceIds by extensionManager.pinnedSourceIdsFlow.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
@@ -289,7 +290,11 @@ fun ExtensionsHubScreen(
                 0 -> SourcesListTab(
                     installed = installed,
                     showNsfw = showNsfw,
+                    pinnedSourceIds = pinnedSourceIds,
                     query = searchQuery,
+                    onTogglePinSource = { sourceId ->
+                        extensionManager.togglePinSource(sourceId)
+                    },
                     onOpenSource = onOpenSource,
                     onConfigureSource = { configuringSource = it },
                     onOpenWebView = { name, url -> webViewSource = name to url },
@@ -331,6 +336,11 @@ fun ExtensionsHubScreen(
                 2 -> RepositoriesManageTab(
                     repos = repos,
                     onAddRepoClick = { showAddRepoDialog = true },
+                    onToggleRepoEnabled = { repo, enabled ->
+                        scope.launch {
+                            extensionManager.setRepositoryEnabled(repo.baseUrl, enabled)
+                        }
+                    },
                     onCopyRepoUrl = { repo ->
                         clipboard.setText(AnnotatedString("${repo.baseUrl}/index.min.json"))
                         statusMessage = "已複製儲存庫網址"
@@ -436,7 +446,7 @@ fun ExtensionsHubScreen(
 
     if (showUserAgentDialog) {
         val network: NetworkHelper = remember { Injekt.get() }
-        var uaDraft by remember { mutableStateOf(network.defaultUserAgent) }
+        var uaDraft by remember { mutableStateOf(network.customUserAgentOverride) }
         AlertDialog(
             onDismissRequest = { showUserAgentDialog = false },
             title = { Text("預設 User-Agent") },
@@ -449,6 +459,7 @@ fun ExtensionsHubScreen(
                     OutlinedTextField(
                         value = uaDraft,
                         onValueChange = { uaDraft = it },
+                        placeholder = { Text(network.defaultUserAgent, maxLines = 2) },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -495,7 +506,9 @@ fun ExtensionsHubScreen(
 private fun SourcesListTab(
     installed: List<InstalledExtension>,
     showNsfw: Boolean,
+    pinnedSourceIds: Set<String>,
     query: String,
+    onTogglePinSource: (String) -> Unit,
     onOpenSource: (CatalogueSource) -> Unit,
     onConfigureSource: (ConfigurableSource) -> Unit,
     onOpenWebView: (String, String) -> Unit,
@@ -503,7 +516,7 @@ private fun SourcesListTab(
     onSwitchToExtensions: () -> Unit,
 ) {
     val q = query.trim()
-    val grouped = remember(installed, showNsfw, q) {
+    val allEntries = remember(installed, showNsfw, q) {
         installed
             .filter { it.isTrusted && (showNsfw || !it.isNsfw) }
             .flatMap { ext -> ext.catalogueSources.map { src -> ext to src } }
@@ -513,6 +526,14 @@ private fun SourcesListTab(
                     src.lang.contains(q, ignoreCase = true) ||
                     ext.name.contains(q, ignoreCase = true)
             }
+    }
+
+    val pinnedEntries = remember(allEntries, pinnedSourceIds) {
+        allEntries.filter { (_, src) -> src.id.toString() in pinnedSourceIds }
+    }
+
+    val grouped = remember(allEntries) {
+        allEntries
             .groupBy { (_, src) -> src.lang.lowercase().ifBlank { "all" } }
             .toSortedMap(compareBy { lang ->
                 when {
@@ -551,10 +572,71 @@ private fun SourcesListTab(
         return
     }
 
+    @Composable
+    fun SourceRowItem(ext: InstalledExtension, src: CatalogueSource, isPinned: Boolean) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onOpenSource(src) }
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DrawableIconView(drawable = ext.icon)
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(src.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (ext.isNsfw) {
+                        Spacer(Modifier.width(6.dp))
+                        Text("18+", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                Text(
+                    text = "${src.lang.uppercase()} · ${ext.name}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            IconButton(onClick = { onTogglePinSource(src.id.toString()) }) {
+                Icon(
+                    imageVector = if (isPinned) Icons.Default.Star else Icons.Default.StarBorder,
+                    contentDescription = if (isPinned) "取消釘選" else "釘選來源",
+                    tint = if (isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (src is HttpSource && src.getHomeUrl().startsWith("http")) {
+                IconButton(onClick = { onOpenWebView(src.name, src.getHomeUrl()) }) {
+                    Icon(Icons.Default.Public, contentDescription = "開啟來源網站")
+                }
+            }
+            if (src is ConfigurableSource) {
+                IconButton(onClick = { onConfigureSource(src) }) {
+                    Icon(Icons.Default.Settings, contentDescription = "來源偏好設定")
+                }
+            }
+        }
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 24.dp),
     ) {
+        if (pinnedEntries.isNotEmpty()) {
+            item(key = "header_pinned") {
+                Text(
+                    text = "★ 已釘選來源 (${pinnedEntries.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+            items(pinnedEntries, key = { (_, src) -> "pin_${src.id}" }) { (ext, src) ->
+                SourceRowItem(ext = ext, src = src, isPinned = true)
+            }
+        }
+
         grouped.forEach { (lang, entries) ->
             item(key = "header_$lang") {
                 Text(
@@ -566,41 +648,11 @@ private fun SourcesListTab(
                 )
             }
             items(entries, key = { (_, src) -> "src_${src.id}" }) { (ext, src) ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenSource(src) }
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    DrawableIconView(drawable = ext.icon)
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(src.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (ext.isNsfw) {
-                                Spacer(Modifier.width(6.dp))
-                                Text("18+", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
-                            }
-                        }
-                        Text(
-                            text = "${src.lang.uppercase()} · ${ext.name}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (src is HttpSource && src.getHomeUrl().startsWith("http")) {
-                        IconButton(onClick = { onOpenWebView(src.name, src.getHomeUrl()) }) {
-                            Icon(Icons.Default.Public, contentDescription = "開啟來源網站")
-                        }
-                    }
-                    if (src is ConfigurableSource) {
-                        IconButton(onClick = { onConfigureSource(src) }) {
-                            Icon(Icons.Default.Settings, contentDescription = "來源偏好設定")
-                        }
-                    }
-                }
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                SourceRowItem(
+                    ext = ext,
+                    src = src,
+                    isPinned = src.id.toString() in pinnedSourceIds,
+                )
             }
         }
     }
@@ -795,6 +847,7 @@ private fun ExtensionsManageTab(
 private fun RepositoriesManageTab(
     repos: List<ExtensionRepoItem>,
     onAddRepoClick: () -> Unit,
+    onToggleRepoEnabled: (ExtensionRepoItem, Boolean) -> Unit,
     onCopyRepoUrl: (ExtensionRepoItem) -> Unit,
     onDeleteRepo: (ExtensionRepoItem) -> Unit,
 ) {
@@ -849,6 +902,11 @@ private fun RepositoriesManageTab(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                        Switch(
+                            checked = repo.enabled,
+                            onCheckedChange = { enabled -> onToggleRepoEnabled(repo, enabled) },
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
                         IconButton(onClick = { onCopyRepoUrl(repo) }) {
                             Icon(Icons.Default.ContentCopy, contentDescription = "複製網址")
                         }

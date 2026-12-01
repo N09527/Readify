@@ -1162,6 +1162,7 @@ final class AppRepository: @unchecked Sendable {
             autoSyncOnBookOpenClose: (obj["autoSyncOnBookOpenClose"] as? Bool) ?? true,
             syncBookFiles: (obj["syncBookFiles"] as? Bool) ?? true,
             syncReaderSettings: (obj["syncReaderSettings"] as? Bool) ?? true,
+            syncExtensions: (obj["syncExtensions"] as? Bool) ?? true,
             lastSyncTimeMs: (obj["lastSyncTimeMs"] as? NSNumber)?.int64Value ?? 0,
             lastSyncSummary: (obj["lastSyncSummary"] as? String) ?? "",
             webDav: WebDavConfig(
@@ -1200,6 +1201,7 @@ final class AppRepository: @unchecked Sendable {
             "autoSyncOnBookOpenClose": config.autoSyncOnBookOpenClose,
             "syncBookFiles": config.syncBookFiles,
             "syncReaderSettings": config.syncReaderSettings,
+            "syncExtensions": config.syncExtensions,
             "lastSyncTimeMs": config.lastSyncTimeMs,
             "lastSyncSummary": config.lastSyncSummary,
             "webDav": [
@@ -1269,7 +1271,8 @@ final class AppRepository: @unchecked Sendable {
             showSpineShadow: (obj["showSpineShadow"] as? Bool) ?? true,
             pageTurnAnimation: PageTurnAnimation(rawValue: (obj["pageTurnAnimation"] as? String) ?? "") ?? .SIMULATION,
             eInkMode: (obj["eInkMode"] as? Bool) ?? false,
-            theme: ReaderTheme(rawValue: (obj["theme"] as? String) ?? "") ?? .SEPIA,
+            appThemeMode: AppThemeMode(rawValue: (obj["appThemeMode"] as? String) ?? "") ?? .SYSTEM,
+            theme: ReaderTheme(rawValue: (obj["theme"] as? String) ?? "") ?? .SYSTEM,
             fontSizeSp: (obj["fontSizeSp"] as? NSNumber)?.floatValue ?? 20,
             fontBold: (obj["fontBold"] as? Bool) ?? false,
             letterSpacingEm: (obj["letterSpacingEm"] as? NSNumber)?.floatValue ?? 0.04,
@@ -1322,6 +1325,7 @@ final class AppRepository: @unchecked Sendable {
             "showSpineShadow": settings.showSpineShadow,
             "pageTurnAnimation": settings.pageTurnAnimation.rawValue,
             "eInkMode": settings.eInkMode,
+            "appThemeMode": settings.appThemeMode.rawValue,
             "theme": settings.theme.rawValue,
             "fontSizeSp": Double(settings.fontSizeSp),
             "fontBold": settings.fontBold,
@@ -1359,6 +1363,7 @@ final class AppRepository: @unchecked Sendable {
         if let v = obj["showSpineShadow"] as? Bool { copy.showSpineShadow = v }
         if let s = obj["pageTurnAnimation"] as? String, let v = PageTurnAnimation(rawValue: s) { copy.pageTurnAnimation = v }
         if let v = obj["eInkMode"] as? Bool { copy.eInkMode = v }
+        if let s = obj["appThemeMode"] as? String, let v = AppThemeMode(rawValue: s) { copy.appThemeMode = v }
         if let s = obj["theme"] as? String, let v = ReaderTheme(rawValue: s) { copy.theme = v }
         if let n = obj["fontSizeSp"] as? NSNumber { copy.fontSizeSp = n.floatValue }
         if let v = obj["fontBold"] as? Bool { copy.fontBold = v }

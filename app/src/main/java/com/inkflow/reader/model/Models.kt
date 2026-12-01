@@ -1,7 +1,5 @@
 package com.inkflow.reader.model
 
-import android.graphics.Color
-
 enum class BookFormat(val label: String) {
     TXT("TXT"),
     EPUB("EPUB"),
@@ -244,6 +242,12 @@ enum class ChineseConvertMode(val label: String) {
     TO_SIMPLIFIED("轉簡體")
 }
 
+enum class AppThemeMode(val label: String) {
+    SYSTEM("跟隨系統"),
+    LIGHT("淺色主題"),
+    DARK("深色主題")
+}
+
 enum class ReaderTheme(
     val label: String,
     val bgColor: Int,
@@ -251,34 +255,73 @@ enum class ReaderTheme(
     val subTextColor: Int,
     val pageBackColor: Int
 ) {
+    SYSTEM(
+        label = "跟隨系統",
+        bgColor = 0xFFFFFFFF.toInt(),
+        textColor = 0xFF1F2328.toInt(),
+        subTextColor = 0xFF6E7781.toInt(),
+        pageBackColor = 0xFFEFEFEF.toInt()
+    ),
     DAY(
-        label = "日間白",
-        bgColor = Color.parseColor("#FFFFFF"),
-        textColor = Color.parseColor("#1F2328"),
-        subTextColor = Color.parseColor("#6E7781"),
-        pageBackColor = Color.parseColor("#EFEFEF")
+        label = "淺色主題",
+        bgColor = 0xFFFFFFFF.toInt(),
+        textColor = 0xFF1F2328.toInt(),
+        subTextColor = 0xFF6E7781.toInt(),
+        pageBackColor = 0xFFEFEFEF.toInt()
+    ),
+    NIGHT(
+        label = "深色主題",
+        bgColor = 0xFF14171A.toInt(),
+        textColor = 0xFFC9D1D9.toInt(),
+        subTextColor = 0xFF7D8590.toInt(),
+        pageBackColor = 0xFF20262D.toInt()
     ),
     SEPIA(
         label = "護眼米黃",
-        bgColor = Color.parseColor("#F5EFE0"),
-        textColor = Color.parseColor("#3B2F23"),
-        subTextColor = Color.parseColor("#7C6B5A"),
-        pageBackColor = Color.parseColor("#E6DBC2")
-    ),
-    NIGHT(
-        label = "夜間深色",
-        bgColor = Color.parseColor("#14171A"),
-        textColor = Color.parseColor("#C9D1D9"),
-        subTextColor = Color.parseColor("#7D8590"),
-        pageBackColor = Color.parseColor("#20262D")
+        bgColor = 0xFFF5EFE0.toInt(),
+        textColor = 0xFF3B2F23.toInt(),
+        subTextColor = 0xFF7C6B5A.toInt(),
+        pageBackColor = 0xFFE6DBC2.toInt()
     ),
     EINK(
         label = "電子紙高對比",
-        bgColor = Color.parseColor("#FFFFFF"),
-        textColor = Color.parseColor("#000000"),
-        subTextColor = Color.parseColor("#222222"),
-        pageBackColor = Color.parseColor("#FFFFFF")
+        bgColor = 0xFFFFFFFF.toInt(),
+        textColor = 0xFF000000.toInt(),
+        subTextColor = 0xFF222222.toInt(),
+        pageBackColor = 0xFFFFFFFF.toInt()
     )
+}
+
+object ComicSpreadMath {
+    /**
+     * Returns (firstPageIndex, secondPageIndex) for [startIdx] (0-based).
+     * Does NOT force even-number snapping:
+     *  - Page 3 (startIdx = 2) in dual mode -> (2, 3) = pages 3 & 4
+     *  - Page 6 (startIdx = 5) in dual mode -> (5, 6) = pages 6 & 7
+     */
+    fun spreadIndices(startIdx: Int, totalPages: Int, isDualPage: Boolean): Pair<Int, Int?>? {
+        if (totalPages <= 0 || startIdx !in 0 until totalPages) return null
+        val second = if (isDualPage && startIdx + 1 < totalPages) startIdx + 1 else null
+        return startIdx to second
+    }
+
+    fun nextStartIndex(currentIdx: Int, totalPages: Int, isDualPage: Boolean): Int? {
+        if (totalPages <= 0) return null
+        val step = if (isDualPage) 2 else 1
+        val candidate = currentIdx + step
+        return candidate.takeIf { it in 0 until totalPages }
+    }
+
+    fun prevStartIndex(currentIdx: Int, totalPages: Int, isDualPage: Boolean): Int? {
+        if (totalPages <= 0 || currentIdx <= 0) return null
+        val step = if (isDualPage) 2 else 1
+        return (currentIdx - step).coerceAtLeast(0)
+    }
+
+    fun shiftSinglePage(currentIdx: Int, totalPages: Int, delta: Int): Int {
+        if (totalPages <= 0) return 0
+        return (currentIdx + delta).coerceIn(0, totalPages - 1)
+    }
 }
 
 enum class TapAction(val label: String) {
@@ -294,7 +337,8 @@ data class ReaderSettings(
     val showSpineShadow: Boolean = true,
     val pageTurnAnimation: PageTurnAnimation = PageTurnAnimation.SIMULATION,
     val eInkMode: Boolean = false,
-    val theme: ReaderTheme = ReaderTheme.SEPIA,
+    val appThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val theme: ReaderTheme = ReaderTheme.SYSTEM,
     val fontSizeSp: Float = 20f,
     val fontBold: Boolean = false,
     val letterSpacingEm: Float = 0.04f,
@@ -317,8 +361,25 @@ data class ReaderSettings(
     val shelfCoverSize: ShelfCoverSize = ShelfCoverSize.STANDARD,
     val tapZones: List<TapAction> = defaultVerticalTapZones()
 ) {
+    fun isEffectiveDarkTheme(systemDark: Boolean = false): Boolean {
+        if (eInkMode) return false
+        return when (appThemeMode) {
+            AppThemeMode.SYSTEM -> systemDark
+            AppThemeMode.LIGHT -> false
+            AppThemeMode.DARK -> true
+        }
+    }
+
+    fun resolveReaderTheme(systemDark: Boolean = false): ReaderTheme {
+        if (eInkMode) return ReaderTheme.EINK
+        return when (theme) {
+            ReaderTheme.SYSTEM -> if (isEffectiveDarkTheme(systemDark)) ReaderTheme.NIGHT else ReaderTheme.DAY
+            else -> theme
+        }
+    }
+
     val effectiveTheme: ReaderTheme
-        get() = if (eInkMode) ReaderTheme.EINK else theme
+        get() = resolveReaderTheme(systemDark = false)
 
     val effectiveAnimation: PageTurnAnimation
         get() = if (eInkMode) PageTurnAnimation.NONE else pageTurnAnimation

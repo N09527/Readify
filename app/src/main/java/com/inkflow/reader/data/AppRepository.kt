@@ -975,6 +975,7 @@ class AppRepository(private val context: Context) {
                 autoSyncOnBookOpenClose = obj.optBoolean("autoSyncOnBookOpenClose", true),
                 syncBookFiles = obj.optBoolean("syncBookFiles", true),
                 syncReaderSettings = obj.optBoolean("syncReaderSettings", true),
+                syncExtensions = obj.optBoolean("syncExtensions", true),
                 lastSyncTimeMs = obj.optLong("lastSyncTimeMs", 0L),
                 lastSyncSummary = obj.optString("lastSyncSummary", ""),
                 webDav = WebDavConfig(
@@ -1011,6 +1012,7 @@ class AppRepository(private val context: Context) {
             put("autoSyncOnBookOpenClose", config.autoSyncOnBookOpenClose)
             put("syncBookFiles", config.syncBookFiles)
             put("syncReaderSettings", config.syncReaderSettings)
+            put("syncExtensions", config.syncExtensions)
             put("lastSyncTimeMs", config.lastSyncTimeMs)
             put("lastSyncSummary", config.lastSyncSummary)
             put("webDav", JSONObject().apply {
@@ -1063,7 +1065,12 @@ class AppRepository(private val context: Context) {
                 showSpineShadow = obj.optBoolean("showSpineShadow", true),
                 pageTurnAnimation = PageTurnAnimation.valueOf(obj.optString("pageTurnAnimation", PageTurnAnimation.SIMULATION.name)),
                 eInkMode = obj.optBoolean("eInkMode", false),
-                theme = ReaderTheme.valueOf(obj.optString("theme", ReaderTheme.SEPIA.name)),
+                appThemeMode = runCatching {
+                    AppThemeMode.valueOf(obj.optString("appThemeMode", AppThemeMode.SYSTEM.name))
+                }.getOrDefault(AppThemeMode.SYSTEM),
+                theme = runCatching {
+                    ReaderTheme.valueOf(obj.optString("theme", ReaderTheme.SYSTEM.name))
+                }.getOrDefault(ReaderTheme.SYSTEM),
                 fontSizeSp = obj.optDouble("fontSizeSp", 20.0).toFloat(),
                 fontBold = obj.optBoolean("fontBold", false),
                 letterSpacingEm = obj.optDouble("letterSpacingEm", 0.04).toFloat(),
@@ -1112,6 +1119,7 @@ class AppRepository(private val context: Context) {
             put("showSpineShadow", settings.showSpineShadow)
             put("pageTurnAnimation", settings.pageTurnAnimation.name)
             put("eInkMode", settings.eInkMode)
+            put("appThemeMode", settings.appThemeMode.name)
             put("theme", settings.theme.name)
             put("fontSizeSp", settings.fontSizeSp.toDouble())
             put("fontBold", settings.fontBold)
@@ -1152,6 +1160,7 @@ class AppRepository(private val context: Context) {
                 showSpineShadow = obj.optBoolean("showSpineShadow", local.showSpineShadow),
                 pageTurnAnimation = runCatching { PageTurnAnimation.valueOf(obj.optString("pageTurnAnimation")) }.getOrDefault(local.pageTurnAnimation),
                 eInkMode = obj.optBoolean("eInkMode", local.eInkMode),
+                appThemeMode = runCatching { AppThemeMode.valueOf(obj.optString("appThemeMode")) }.getOrDefault(local.appThemeMode),
                 theme = runCatching { ReaderTheme.valueOf(obj.optString("theme")) }.getOrDefault(local.theme),
                 fontSizeSp = obj.optDouble("fontSizeSp", local.fontSizeSp.toDouble()).toFloat(),
                 fontBold = obj.optBoolean("fontBold", local.fontBold),

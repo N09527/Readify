@@ -75,17 +75,27 @@ class NetworkHelper(val context: Context) {
     @Suppress("UNUSED")
     val cloudflareClient: OkHttpClient = client
 
-    val defaultUserAgent: String
+    val customUserAgentOverride: String
         get() = prefs.getString(KEY_USER_AGENT, null)
             ?.replace("\n", " ")
             ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?: systemWebViewUa
+            .orEmpty()
+
+    val customUserAgentUpdatedAtMs: Long
+        get() = prefs.getLong("default_user_agent_updated_at", 0L)
+
+    val defaultUserAgent: String
+        get() = customUserAgentOverride.takeIf { it.isNotEmpty() } ?: systemWebViewUa
 
     fun setCustomUserAgent(ua: String) {
+        applySyncedCustomUserAgent(ua, System.currentTimeMillis())
+    }
+
+    fun applySyncedCustomUserAgent(ua: String, updatedAtMs: Long) {
         val cleaned = ua.replace("\n", " ").trim()
         prefs.edit().apply {
             if (cleaned.isEmpty()) remove(KEY_USER_AGENT) else putString(KEY_USER_AGENT, cleaned)
+            putLong("default_user_agent_updated_at", updatedAtMs)
         }.apply()
         observedHostUserAgents.clear()
     }

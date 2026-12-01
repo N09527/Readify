@@ -11,6 +11,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
@@ -20,6 +21,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -37,10 +39,12 @@ import com.inkflow.reader.extensions.OnlineChapterRecord
 import com.inkflow.reader.extensions.OnlineKeys
 import com.inkflow.reader.extensions.OnlineLibraryRepository
 import com.inkflow.reader.extensions.OnlineWorkRecord
+import com.inkflow.reader.model.AppThemeMode
 import com.inkflow.reader.model.BatchImportResult
 import com.inkflow.reader.model.BookContentType
 import com.inkflow.reader.model.BookFormat
 import com.inkflow.reader.model.BookItem
+import com.inkflow.reader.model.ReaderTheme
 import com.inkflow.reader.sync.CloudSyncManager
 import com.inkflow.reader.sync.OAuthPkceHelper
 import com.inkflow.reader.ui.BookshelfScreen
@@ -279,7 +283,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            MaterialTheme(colorScheme = lightColorScheme()) {
+            val systemDark = isSystemInDarkTheme()
+            val useDarkTheme = settings.isEffectiveDarkTheme(systemDark)
+            SideEffect {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.isAppearanceLightStatusBars = !useDarkTheme
+                controller.isAppearanceLightNavigationBars = !useDarkTheme
+            }
+
+            MaterialTheme(colorScheme = if (useDarkTheme) darkColorScheme() else lightColorScheme()) {
                 val currentReaderPair = activeOnlineReader
                 val currentWorkDetail = activeOnlineWork
                 val currentBrowseSource = activeBrowseSource
@@ -311,6 +323,10 @@ class MainActivity : ComponentActivity() {
                             onlineRepository = onlineRepository,
                             settings = settings,
                             volumeController = volumeController,
+                            onSettingsChange = { updated ->
+                                settings = updated
+                                repository.saveSettings(updated)
+                            },
                             onExitReader = handleExitOnlineReader,
                         )
                     }
@@ -403,6 +419,7 @@ class MainActivity : ComponentActivity() {
                             savedFolders = savedFolders,
                             currentFolderPath = currentBookshelfFolder,
                             onCurrentFolderChange = { currentBookshelfFolder = it },
+                            appThemeMode = settings.appThemeMode,
                             eInkMode = settings.eInkMode,
                             sortField = settings.shelfSortField,
                             sortAscending = settings.shelfSortAscending,
@@ -562,8 +579,20 @@ class MainActivity : ComponentActivity() {
                                     repository.saveSettings(updated)
                                 }
                             },
-                            onToggleEInkMode = {
-                                val updated = settings.copy(eInkMode = !settings.eInkMode)
+                            onAppThemeChange = { newMode, newEInk ->
+                                val syncedReaderTheme = when {
+                                    newEInk -> ReaderTheme.EINK
+                                    settings.theme == ReaderTheme.SEPIA -> ReaderTheme.SEPIA
+                                    newMode == AppThemeMode.SYSTEM -> ReaderTheme.SYSTEM
+                                    newMode == AppThemeMode.LIGHT -> ReaderTheme.DAY
+                                    newMode == AppThemeMode.DARK -> ReaderTheme.NIGHT
+                                    else -> settings.theme
+                                }
+                                val updated = settings.copy(
+                                    appThemeMode = newMode,
+                                    eInkMode = newEInk,
+                                    theme = syncedReaderTheme
+                                )
                                 settings = updated
                                 repository.saveSettings(updated)
                             },

@@ -897,6 +897,12 @@ struct ExtensionHostClient: Sendable {
         try await call("source.setPreference", SetPreferenceParams(sourceId: sourceId, index: index, key: key, value: value))
     }
 
+    @discardableResult
+    func importPreferences(_ sources: [SourcePreferencesImportItem]) async throws -> Int {
+        let res: ImportedPreferencesResult = try await call("prefs.importAll", PreferencesImportParams(sources: sources))
+        return res.imported
+    }
+
     func setCookies(_ cookies: [HostCookie], for url: String) async throws {
         let _: Empty = try await call("net.cookies.set", CookiesParams(url: url, cookies: cookies))
     }
@@ -918,6 +924,25 @@ struct ExtensionHostClient: Sendable {
         } catch {
             throw HostError(code: "INTERNAL", message: "無法解析擴充執行環境回應：\(error)")
         }
+    }
+
+    struct SourcePreferencesImportItem: Codable, Sendable {
+        var sourceKey: String
+        var values: [PreferenceValueImportItem]
+    }
+
+    struct PreferenceValueImportItem: Codable, Sendable {
+        var key: String
+        var type: String
+        var value: JSONValue
+    }
+
+    struct PreferencesImportParams: Codable, Sendable {
+        var sources: [SourcePreferencesImportItem]
+    }
+
+    struct ImportedPreferencesResult: Codable, Sendable {
+        var imported: Int
     }
 
     struct Failure: Decodable { var error: HostError? }

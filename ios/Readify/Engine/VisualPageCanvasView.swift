@@ -186,6 +186,27 @@ final class VisualPageCanvasUIView: UIView, UIGestureRecognizerDelegate {
         panY = min(maxPanY, max(-maxPanY, panY))
     }
 
+    private func isSystemDark() -> Bool {
+        traitCollection.userInterfaceStyle == .dark
+    }
+
+    private func isCanvasDark() -> Bool {
+        if settings.eInkMode { return false }
+        if invertColors { return true }
+        return settings.isEffectiveDarkTheme(systemDark: isSystemDark())
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+            lastRenderedKey = nil
+            if bounds.width > 10 && bounds.height > 10 && !isDragging && !isAnimating {
+                currentBuffer = renderSpreadToImage(currentSpread)
+                setNeedsDisplay()
+            }
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         let sz = bounds.size
@@ -240,6 +261,8 @@ final class VisualPageCanvasUIView: UIView, UIGestureRecognizerDelegate {
         hasher.combine(isRtlFlow)
         hasher.combine(invertColors)
         hasher.combine(newSettings.eInkMode)
+        hasher.combine(newSettings.appThemeMode)
+        hasher.combine(isCanvasDark())
         hasher.combine(newSettings.showSpineShadow)
         hasher.combine(current?.firstPageIndex)
         hasher.combine(current?.secondPageIndex)
@@ -325,22 +348,28 @@ final class VisualPageCanvasUIView: UIView, UIGestureRecognizerDelegate {
         format.scale = max(1.0, traitCollection.displayScale)
         format.opaque = true
 
+        let darkCanvas = isCanvasDark()
         let renderer = UIGraphicsImageRenderer(size: size, format: format)
         return renderer.image { rendererCtx in
             let ctx = rendererCtx.cgContext
             let bgColor: UIColor = {
                 if settings.eInkMode { return .white }
                 if invertColors { return UIColor(hex: 0x121212) }
-                return UIColor(hex: 0x1A1D21)
+                return darkCanvas ? UIColor(hex: 0x14171A) : UIColor(hex: 0xF4F5F7)
             }()
             ctx.setFillColor(bgColor.cgColor)
             ctx.fill(CGRect(origin: .zero, size: size))
+
+            let placeholderFg: UIColor = {
+                if settings.eInkMode { return .black }
+                return darkCanvas ? UIColor(hex: 0x9AA4B2) : UIColor(hex: 0x57606A)
+            }()
 
             guard let spread, (spread.firstImage != nil || spread.secondImage != nil) else {
                 let msg = "正在載入頁面…" as NSString
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: UIFont.systemFont(ofSize: 15),
-                    .foregroundColor: settings.eInkMode ? UIColor.black : UIColor.lightGray
+                    .foregroundColor: placeholderFg
                 ]
                 let mSz = msg.size(withAttributes: attrs)
                 msg.draw(at: CGPoint(x: (size.width - mSz.width) / 2.0, y: (size.height - mSz.height) / 2.0), withAttributes: attrs)
@@ -363,16 +392,45 @@ final class VisualPageCanvasUIView: UIView, UIGestureRecognizerDelegate {
                 let leftRect = CGRect(x: 0, y: 0, width: centerX, height: drawHeight)
                 let rightRect = CGRect(x: centerX, y: 0, width: centerX, height: drawHeight)
 
+                func drawPendingHalf(pageNumber: Int, in rect: CGRect) {
+                    let msg = "載入第 \(pageNumber) 頁…" as NSString
+                    let attrs: [NSAttributedString.Key: Any] = [
+                        .font: UIFont.systemFont(ofSize: 13),
+                        .foregroundColor: placeholderFg
+                    ]
+                    let sz = msg.size(withAttributes: attrs)
+                    msg.draw(
+                        at: CGPoint(x: rect.midX - sz.width / 2.0, y: rect.midY - sz.height / 2.0),
+                        withAttributes: attrs
+                    )
+                }
+
                 if isRtlFlow {
-                    if let img1 { drawImageFit(img1, in: rightRect, alignRight: false, alignLeft: true) }
-                    if let img2 { drawImageFit(img2, in: leftRect, alignRight: true, alignLeft: false) }
+                    if let img1 {
+                        drawImageFit(img1, in: rightRect, alignRight: false, alignLeft: true)
+                    } else {
+                        drawPendingHalf(pageNumber: spread.firstPageIndex + 1, in: rightRect)
+                    }
+                    if let img2 {
+                        drawImageFit(img2, in: leftRect, alignRight: true, alignLeft: false)
+                    } else if let secondIdx = spread.secondPageIndex {
+                        drawPendingHalf(pageNumber: secondIdx + 1, in: leftRect)
+                    }
                 } else {
-                    if let img1 { drawImageFit(img1, in: leftRect, alignRight: true, alignLeft: false) }
-                    if let img2 { drawImageFit(img2, in: rightRect, alignRight: false, alignLeft: true) }
+                    if let img1 {
+                        drawImageFit(img1, in: leftRect, alignRight: true, alignLeft: false)
+                    } else {
+                        drawPendingHalf(pageNumber: spread.firstPageIndex + 1, in: leftRect)
+                    }
+                    if let img2 {
+                        drawImageFit(img2, in: rightRect, alignRight: false, alignLeft: true)
+                    } else if let secondIdx = spread.secondPageIndex {
+                        drawPendingHalf(pageNumber: secondIdx + 1, in: rightRect)
+                    }
                 }
 
                 if settings.effectiveSpineShadow {
-                    SpreadRenderer.drawCenterSpineShadow(ctx: ctx, centerX: centerX, height: drawHeight, isDark: true)
+                    SpreadRenderer.drawCenterSpineShadow(ctx: ctx, centerX: centerX, height: drawHeight, isDark: darkCanvas)
                 } else if settings.eInkMode {
                     ctx.saveGState()
                     ctx.setStrokeColor(UIColor(hex: 0xCCCCCC).cgColor)
@@ -393,7 +451,9 @@ final class VisualPageCanvasUIView: UIView, UIGestureRecognizerDelegate {
 
             let footerAttrs: [NSAttributedString.Key: Any] = [
                 .font: UIFont.systemFont(ofSize: 11),
-                .foregroundColor: settings.eInkMode ? UIColor.darkGray : UIColor(hex: 0x9AA4B2)
+                .foregroundColor: settings.eInkMode
+                    ? UIColor.darkGray
+                    : (darkCanvas ? UIColor(hex: 0x9AA4B2) : UIColor(hex: 0x57606A))
             ]
             let nsLabel = pageLabel as NSString
             let lSz = nsLabel.size(withAttributes: footerAttrs)
@@ -699,14 +759,18 @@ final class VisualPageCanvasUIView: UIView, UIGestureRecognizerDelegate {
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        let darkCanvas = isCanvasDark()
+        let baseBg: UIColor = settings.eInkMode
+            ? .white
+            : (darkCanvas ? UIColor(hex: 0x14171A) : UIColor(hex: 0xF4F5F7))
         guard let curBmp = currentBuffer else {
-            ctx.setFillColor((settings.eInkMode ? UIColor.white : UIColor(hex: 0x1A1D21)).cgColor)
+            ctx.setFillColor(baseBg.cgColor)
             ctx.fill(bounds)
             return
         }
 
         if zoomScale > 1.01 {
-            ctx.setFillColor((settings.eInkMode ? UIColor.white : UIColor(hex: 0x121212)).cgColor)
+            ctx.setFillColor(baseBg.cgColor)
             ctx.fill(bounds)
             ctx.saveGState()
             ctx.translateBy(x: bounds.width / 2.0 + panX, y: bounds.height / 2.0 + panY)
@@ -739,6 +803,9 @@ final class VisualPageCanvasUIView: UIView, UIGestureRecognizerDelegate {
                 fromLeft: fromLeft
             )
         case .SIMULATION:
+            let backColor: UIColor = settings.eInkMode
+                ? .white
+                : (darkCanvas ? UIColor(hex: 0x24292F) : UIColor(hex: 0xEAECEF))
             PageCurlRenderer.drawRealisticBezierCurl(
                 ctx: ctx,
                 bounds: bounds,
@@ -748,8 +815,8 @@ final class VisualPageCanvasUIView: UIView, UIGestureRecognizerDelegate {
                 touchY: touchY,
                 cornerY: cornerY,
                 fromLeft: fromLeft,
-                isDark: !settings.eInkMode,
-                pageBackColor: settings.eInkMode ? .white : UIColor(hex: 0xE8E6E1)
+                isDark: darkCanvas,
+                pageBackColor: backColor
             )
         case .NONE:
             curBmp.draw(in: bounds)

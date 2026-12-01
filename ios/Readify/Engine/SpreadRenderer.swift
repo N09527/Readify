@@ -15,7 +15,8 @@ enum SpreadRenderer {
         chapterIndex: Int,
         totalChapters: Int,
         font: UIFont,
-        needsSyntheticBold: Bool
+        needsSyntheticBold: Bool,
+        systemDark: Bool = false
     ) -> UIImage? {
         guard size.width > 10 && size.height > 10 else { return nil }
         let format = UIGraphicsImageRendererFormat()
@@ -37,7 +38,8 @@ enum SpreadRenderer {
                 chapterIndex: chapterIndex,
                 totalChapters: totalChapters,
                 font: font,
-                needsSyntheticBold: needsSyntheticBold
+                needsSyntheticBold: needsSyntheticBold,
+                systemDark: systemDark
             )
         }
     }
@@ -54,9 +56,10 @@ enum SpreadRenderer {
         chapterIndex: Int,
         totalChapters: Int,
         font: UIFont,
-        needsSyntheticBold: Bool
+        needsSyntheticBold: Bool,
+        systemDark: Bool = false
     ) {
-        let theme = settings.effectiveTheme
+        let theme = settings.resolveReaderTheme(systemDark: systemDark)
         ctx.setFillColor(theme.bgUIColor.cgColor)
         ctx.fill(CGRect(origin: .zero, size: size))
 

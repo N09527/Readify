@@ -105,6 +105,21 @@ final class ReaderCanvasUIView: UIView {
         }
     }
 
+    private func isSystemDark() -> Bool {
+        traitCollection.userInterfaceStyle == .dark
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+            lastRenderedStateHash = nil
+            if bounds.width > 10 && bounds.height > 10 && !isDragging && !isAnimating {
+                currentImage = renderSpread(currentSpread)
+                setNeedsDisplay()
+            }
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         let sz = bounds.size
@@ -151,7 +166,9 @@ final class ReaderCanvasUIView: UIView {
         hasher.combine(newSettings.dualPageMode)
         hasher.combine(newSettings.showSpineShadow)
         hasher.combine(newSettings.eInkMode)
+        hasher.combine(newSettings.appThemeMode)
         hasher.combine(newSettings.theme)
+        hasher.combine(isSystemDark())
         hasher.combine(newSettings.fontSizeSp)
         hasher.combine(newSettings.fontBold)
         hasher.combine(newSettings.letterSpacingEm)
@@ -257,7 +274,8 @@ final class ReaderCanvasUIView: UIView {
             chapterIndex: spread?.chapterIndex ?? 0,
             totalChapters: totalChapters,
             font: font,
-            needsSyntheticBold: needsSyntheticBold
+            needsSyntheticBold: needsSyntheticBold,
+            systemDark: isSystemDark()
         )
     }
 
@@ -495,8 +513,9 @@ final class ReaderCanvasUIView: UIView {
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        let resolvedTheme = settings.resolveReaderTheme(systemDark: isSystemDark())
         guard let curImg = currentImage else {
-            ctx.setFillColor(settings.effectiveTheme.bgUIColor.cgColor)
+            ctx.setFillColor(resolvedTheme.bgUIColor.cgColor)
             ctx.fill(bounds)
             return
         }
@@ -532,8 +551,8 @@ final class ReaderCanvasUIView: UIView {
                 touchY: touchY,
                 cornerY: cornerY,
                 fromLeft: fromLeft,
-                isDark: settings.effectiveTheme.isDark,
-                pageBackColor: settings.effectiveTheme.pageBackUIColor
+                isDark: resolvedTheme.isDark,
+                pageBackColor: resolvedTheme.pageBackUIColor
             )
         case .NONE:
             curImg.draw(in: bounds)

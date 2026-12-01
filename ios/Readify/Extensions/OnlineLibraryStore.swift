@@ -660,7 +660,7 @@ final class OnlineLibraryStore: @unchecked Sendable {
             contentType: .COMIC,
             localPath: "Books/\(fileName)",
             coverPath: coverRelPath,
-            tags: repository.sanitizeTags(work.tags + [work.sourceName]),
+            tags: repository.sanitizeTags(work.tags),
             folderPath: FolderPaths.normalize(work.folderPath),
             lastReadTime: BookItem.nowMs(),
             addedTime: BookItem.nowMs(),

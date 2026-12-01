@@ -275,7 +275,7 @@ struct ExtensionsHubScreen: View {
                 }
 
                 Button {
-                    userAgentDraft = ExtensionRuntime.shared.effectiveUserAgent
+                    userAgentDraft = ExtensionRuntime.shared.customUserAgentOverride
                     showUserAgentAlert = true
                 } label: {
                     Label("自訂預設 User-Agent…", systemImage: "network")
@@ -302,6 +302,68 @@ struct ExtensionsHubScreen: View {
     // MARK: - Tab 0: Sources
 
     @ViewBuilder
+    private func sourceRow(_ src: ExtensionSource) -> some View {
+        let isPinned = model.pinnedSourceIds.contains(src.id)
+        HStack(spacing: 10) {
+            Button {
+                onOpenSource(src)
+            } label: {
+                HStack(spacing: 12) {
+                    installedExtensionIcon(pkgName: src.pkgName)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(verbatim: src.name)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(fgColor)
+                            if src.contentWarning != .safe {
+                                Text("18+")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.red)
+                            }
+                        }
+                        Text(verbatim: "\(src.lang.uppercased()) · \(src.baseUrl ?? src.pkgName)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+
+            Spacer()
+
+            Button {
+                model.togglePinSource(src.id)
+            } label: {
+                Image(systemName: isPinned ? "star.fill" : "star")
+                    .foregroundStyle(isPinned ? Color.yellow : Color.secondary)
+            }
+            .buttonStyle(.borderless)
+
+            if let rawBase = src.baseUrl, let webURL = URL(string: rawBase),
+               rawBase.hasPrefix("http") {
+                Button {
+                    browserTarget = SourceWebBrowserTarget(title: src.name, url: webURL)
+                } label: {
+                    Image(systemName: "safari")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+            }
+
+            if src.isConfigurable {
+                Button {
+                    configuringSource = src
+                } label: {
+                    Image(systemName: "gearshape")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+    }
+
+    @ViewBuilder
     private var sourcesTabView: some View {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let filtered = model.visibleSources.filter { src in
@@ -310,6 +372,7 @@ struct ExtensionsHubScreen: View {
                 src.lang.localizedCaseInsensitiveContains(q) ||
                 src.pkgName.localizedCaseInsensitiveContains(q)
         }
+        let pinnedList = filtered.filter { model.pinnedSourceIds.contains($0.id) }
         let grouped = Dictionary(grouping: filtered) { $0.lang.lowercased().isEmpty ? "all" : $0.lang.lowercased() }
         let sortedLangs = grouped.keys.sorted { a, b in
             func rank(_ l: String) -> String {
@@ -343,58 +406,17 @@ struct ExtensionsHubScreen: View {
             Spacer()
         } else {
             List {
+                if !pinnedList.isEmpty {
+                    Section("★ 已釘選來源 (\(pinnedList.count))") {
+                        ForEach(pinnedList) { src in
+                            sourceRow(src)
+                        }
+                    }
+                }
                 ForEach(sortedLangs, id: \.self) { lang in
                     Section(ExtensionsModel.languageDisplayName(lang)) {
                         ForEach(grouped[lang] ?? []) { src in
-                            HStack(spacing: 12) {
-                                Button {
-                                    onOpenSource(src)
-                                } label: {
-                                    HStack(spacing: 12) {
-                                        installedExtensionIcon(pkgName: src.pkgName)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            HStack(spacing: 6) {
-                                                Text(verbatim: src.name)
-                                                    .font(.subheadline.weight(.semibold))
-                                                    .foregroundStyle(fgColor)
-                                                if src.contentWarning != .safe {
-                                                    Text("18+")
-                                                        .font(.caption2.weight(.bold))
-                                                        .foregroundStyle(.red)
-                                                }
-                                            }
-                                            Text(verbatim: "\(src.lang.uppercased()) · \(src.baseUrl ?? src.pkgName)")
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                        }
-                                    }
-                                }
-                                .buttonStyle(.plain)
-
-                                Spacer()
-
-                                if let rawBase = src.baseUrl, let webURL = URL(string: rawBase),
-                                   rawBase.hasPrefix("http") {
-                                    Button {
-                                        browserTarget = SourceWebBrowserTarget(title: src.name, url: webURL)
-                                    } label: {
-                                        Image(systemName: "safari")
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .buttonStyle(.borderless)
-                                }
-
-                                if src.isConfigurable {
-                                    Button {
-                                        configuringSource = src
-                                    } label: {
-                                        Image(systemName: "gearshape")
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .buttonStyle(.borderless)
-                                }
-                            }
+                            sourceRow(src)
                         }
                     }
                 }

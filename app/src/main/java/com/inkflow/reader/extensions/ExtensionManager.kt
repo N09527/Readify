@@ -60,6 +60,8 @@ import okhttp3.Headers
 import okio.BufferedSource
 import okio.buffer
 import okio.gzip
+import org.json.JSONArray
+import org.json.JSONObject
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 
@@ -122,6 +124,7 @@ class ExtensionManager private constructor(private val appContext: Context) {
     private val privateExtDir = File(appContext.filesDir, "exts").apply { mkdirs() }
     private val reposFile = File(appContext.filesDir, "extension_repos.json")
     private val trustedFile = File(appContext.filesDir, "trusted_extension_sigs.json")
+    private val backupMetaFile = File(appContext.filesDir, "extension_backup_meta.json")
     private val coverDiskCacheDir = File(appContext.cacheDir, "ext_covers").apply { mkdirs() }
 
     private val mutex = Mutex()
@@ -138,13 +141,56 @@ class ExtensionManager private constructor(private val appContext: Context) {
     private val _showNsfwFlow = MutableStateFlow(prefs.getBoolean(KEY_SHOW_NSFW, true))
     val showNsfwFlow: StateFlow<Boolean> = _showNsfwFlow.asStateFlow()
 
+    private val _pinnedSourceIdsFlow = MutableStateFlow<Set<String>>(loadBackupMeta().pinnedSources.keys)
+    val pinnedSourceIdsFlow: StateFlow<Set<String>> = _pinnedSourceIdsFlow.asStateFlow()
+
     private val bitmapMemCache = object : LruCache<String, Bitmap>(24 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+
+    private fun loadBackupMeta(): ExtensionBackupMeta {
+        if (!backupMetaFile.exists()) return ExtensionBackupMeta()
+        return runCatching {
+            json.decodeFromString<ExtensionBackupMeta>(backupMetaFile.readText())
+        }.getOrDefault(ExtensionBackupMeta())
+    }
+
+    private fun saveBackupMeta(meta: ExtensionBackupMeta) {
+        runCatching {
+            backupMetaFile.writeText(json.encodeToString(meta))
+        }
+        _pinnedSourceIdsFlow.value = meta.pinnedSources.keys
+    }
+
+    private fun updateBackupMeta(transform: (ExtensionBackupMeta) -> ExtensionBackupMeta) {
+        synchronized(backupMetaFile) {
+            saveBackupMeta(transform(loadBackupMeta()))
+        }
+    }
+
+    fun togglePinSource(sourceId: String) {
+        val clean = sourceId.trim()
+        if (clean.isEmpty()) return
+        val now = System.currentTimeMillis()
+        updateBackupMeta { meta ->
+            if (clean in meta.pinnedSources) {
+                meta.copy(
+                    pinnedSources = meta.pinnedSources - clean,
+                    unpinnedSources = meta.unpinnedSources + (clean to now),
+                )
+            } else {
+                meta.copy(
+                    pinnedSources = meta.pinnedSources + (clean to now),
+                    unpinnedSources = meta.unpinnedSources - clean,
+                )
+            }
+        }
     }
 
     fun setShowNsfw(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_SHOW_NSFW, enabled).apply()
         _showNsfwFlow.value = enabled
+        updateBackupMeta { it.copy(showNsfwUpdatedAtMs = System.currentTimeMillis()) }
     }
 
     // ---------------- Repositories ----------------
@@ -265,6 +311,9 @@ class ExtensionManager private constructor(private val appContext: Context) {
                 saveTrustedSignatures(loadTrustedSignatures() + repoItem.signingKeyFingerprint)
             }
 
+            val canonicalKey = baseUrl.lowercase()
+            updateBackupMeta { it.copy(deletedRepos = it.deletedRepos - canonicalKey) }
+
             val updated = existing + repoItem
             saveReposToDisk(updated)
             refreshAvailableExtensions()
@@ -272,16 +321,29 @@ class ExtensionManager private constructor(private val appContext: Context) {
         }
     }
 
-    suspend fun removeRepository(baseUrl: String) = withContext(Dispatchers.IO) {
-        val updated = _reposFlow.value.filterNot { it.baseUrl == baseUrl }
+    suspend fun setRepositoryEnabled(baseUrl: String, enabled: Boolean) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val updated = _reposFlow.value.map { repo ->
+            if (repo.baseUrl.equals(baseUrl, ignoreCase = true)) {
+                repo.copy(enabled = enabled, addedTimeMs = now)
+            } else repo
+        }
         saveReposToDisk(updated)
-        _availableFlow.value = _availableFlow.value.filterNot { it.repoUrl == baseUrl }
+        refreshAvailableExtensions()
+    }
+
+    suspend fun removeRepository(baseUrl: String) = withContext(Dispatchers.IO) {
+        val canonicalKey = (normalizeRepoBaseUrl(baseUrl) ?: baseUrl).lowercase()
+        updateBackupMeta { it.copy(deletedRepos = it.deletedRepos + (canonicalKey to System.currentTimeMillis())) }
+        val updated = _reposFlow.value.filterNot { it.baseUrl.equals(baseUrl, ignoreCase = true) }
+        saveReposToDisk(updated)
+        _availableFlow.value = _availableFlow.value.filterNot { it.repoUrl.equals(baseUrl, ignoreCase = true) }
         updateInstalledUpdateFlags()
     }
 
     suspend fun refreshAvailableExtensions(): Result<List<AvailableExtension>> = withContext(Dispatchers.IO) {
         runCatching {
-            val repos = _reposFlow.value
+            val repos = _reposFlow.value.filter { it.enabled }
             if (repos.isEmpty()) {
                 _availableFlow.value = emptyList()
                 updateInstalledUpdateFlags()
@@ -441,6 +503,19 @@ class ExtensionManager private constructor(private val appContext: Context) {
             } finally {
                 tmpFile.delete()
             }
+            val now = System.currentTimeMillis()
+            updateBackupMeta { meta ->
+                meta.copy(
+                    installedMeta = meta.installedMeta + (
+                        ext.pkgName to InstalledExtensionMetaRecord(
+                            pkgName = ext.pkgName,
+                            repoUrl = ext.repoUrl,
+                            updatedAtMs = now,
+                        )
+                        ),
+                    uninstalledExtensions = meta.uninstalledExtensions - ext.pkgName,
+                )
+            }
             val reloaded = reloadInstalledExtensions()
             reloaded.firstOrNull { it.pkgName == ext.pkgName }
                 ?: throw IllegalStateException("擴充套件安裝完成，但載入失敗")
@@ -456,6 +531,19 @@ class ExtensionManager private constructor(private val appContext: Context) {
                 } ?: throw IllegalArgumentException("無法讀取所選的 APK 檔案")
 
                 val pkgName = installApkFileInternal(tmpFile)
+                val now = System.currentTimeMillis()
+                updateBackupMeta { meta ->
+                    meta.copy(
+                        installedMeta = meta.installedMeta + (
+                            pkgName to InstalledExtensionMetaRecord(
+                                pkgName = pkgName,
+                                repoUrl = "",
+                                updatedAtMs = now,
+                            )
+                            ),
+                        uninstalledExtensions = meta.uninstalledExtensions - pkgName,
+                    )
+                }
                 val reloaded = reloadInstalledExtensions()
                 reloaded.firstOrNull { it.pkgName == pkgName }
                     ?: throw IllegalStateException("已匯入 APK，但未偵測到有效的 Tachiyomi 擴充標記")
@@ -464,6 +552,35 @@ class ExtensionManager private constructor(private val appContext: Context) {
             }
         }
     }
+
+    suspend fun installSyncedApkFile(apkFile: File, repoUrl: String, trustSignature: Boolean, updatedAtMs: Long): Result<InstalledExtension> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val pkgInfo = appContext.packageManager.getPackageArchiveInfo(apkFile.absolutePath, PACKAGE_FLAGS)
+                    ?.takeIf { isPackageAnExtension(it) }
+                    ?: throw IllegalArgumentException("同步的擴充套件 APK 無法解析")
+                val sigs = getSignaturesSha256(pkgInfo)
+                if (trustSignature && sigs.isNotEmpty()) {
+                    saveTrustedSignatures(loadTrustedSignatures() + sigs.map { it.lowercase() })
+                }
+                val pkgName = installApkFileInternal(apkFile)
+                updateBackupMeta { meta ->
+                    meta.copy(
+                        installedMeta = meta.installedMeta + (
+                            pkgName to InstalledExtensionMetaRecord(
+                                pkgName = pkgName,
+                                repoUrl = repoUrl,
+                                updatedAtMs = updatedAtMs,
+                            )
+                            ),
+                        uninstalledExtensions = meta.uninstalledExtensions - pkgName,
+                    )
+                }
+                val reloaded = reloadInstalledExtensions()
+                reloaded.firstOrNull { it.pkgName == pkgName }
+                    ?: throw IllegalStateException("擴充套件還原完成，但載入失敗")
+            }
+        }
 
     private fun installApkFileInternal(apkFile: File): String {
         val pm = appContext.packageManager
@@ -488,6 +605,13 @@ class ExtensionManager private constructor(private val appContext: Context) {
         if (target.exists()) {
             target.setWritable(true)
             target.delete()
+        }
+        val now = System.currentTimeMillis()
+        updateBackupMeta { meta ->
+            meta.copy(
+                installedMeta = meta.installedMeta - pkgName,
+                uninstalledExtensions = meta.uninstalledExtensions + (pkgName to now),
+            )
         }
         reloadInstalledExtensions()
     }
@@ -813,6 +937,13 @@ class ExtensionManager private constructor(private val appContext: Context) {
             }
         }
         editor.commit()
+        val srcId = (source as? Source)?.id
+        if (srcId != null) {
+            val prefName = "source_$srcId"
+            updateBackupMeta { meta ->
+                meta.copy(sourcePrefTimestamps = meta.sourcePrefTimestamps + (prefName to System.currentTimeMillis()))
+            }
+        }
         // Reload extension instances so sources reading preferences in init/lazy pick up the new value
         reloadInstalledExtensions()
     }
@@ -945,7 +1076,7 @@ class ExtensionManager private constructor(private val appContext: Context) {
                     contentType = BookContentType.COMIC,
                     localPath = cbzFile.absolutePath,
                     coverPath = coverPath,
-                    tags = repository.sanitizeTags(work.tags + listOf(work.sourceName)),
+                    tags = repository.sanitizeTags(work.tags),
                     folderPath = com.inkflow.reader.model.FolderPaths.normalize(work.folderPath),
                     addedTime = System.currentTimeMillis(),
                     lastReadTime = System.currentTimeMillis(),
@@ -974,5 +1105,458 @@ class ExtensionManager private constructor(private val appContext: Context) {
             ) return "webp"
         }
         return "jpg"
+    }
+
+    // ---------------- Extensions, Repositories & Source Browse Backup / Sync ----------------
+
+    fun getLocalExtensionApkFiles(): Map<String, File> {
+        return privateExtDir.listFiles()
+            ?.filter { it.isFile && it.extension == PRIVATE_EXT_SUFFIX && it.length() > 0L }
+            ?.associate { it.nameWithoutExtension to it }
+            .orEmpty()
+    }
+
+    private fun collectAllSourcePreferencesJson(meta: ExtensionBackupMeta): JSONObject {
+        val result = JSONObject()
+        val sharedPrefsDir = File(appContext.applicationInfo.dataDir, "shared_prefs")
+        val prefNames = sharedPrefsDir.listFiles()
+            ?.filter { it.isFile && it.name.startsWith("source_") && it.name.endsWith(".xml") }
+            ?.map { it.name.removeSuffix(".xml") }
+            .orEmpty()
+
+        for (prefName in prefNames) {
+            if (!prefName.removePrefix("source_").all { it.isDigit() }) continue
+            val sp = appContext.getSharedPreferences(prefName, Context.MODE_PRIVATE)
+            val all = sp.all
+            if (all.isEmpty()) continue
+            val entriesArr = JSONArray()
+            for ((k, v) in all) {
+                if (k.isNullOrBlank() || v == null) continue
+                when (v) {
+                    is Boolean -> entriesArr.put(JSONObject().put("key", k).put("type", "boolean").put("value", v))
+                    is Int -> entriesArr.put(JSONObject().put("key", k).put("type", "int").put("value", v))
+                    is Long -> entriesArr.put(JSONObject().put("key", k).put("type", "long").put("value", v))
+                    is Float -> entriesArr.put(JSONObject().put("key", k).put("type", "float").put("value", v.toDouble()))
+                    is String -> entriesArr.put(JSONObject().put("key", k).put("type", "string").put("value", v))
+                    is Set<*> -> {
+                        val arr = JSONArray()
+                        v.filterIsInstance<String>().sorted().forEach { arr.put(it) }
+                        entriesArr.put(JSONObject().put("key", k).put("type", "stringSet").put("value", arr))
+                    }
+                }
+            }
+            if (entriesArr.length() > 0) {
+                val ts = meta.sourcePrefTimestamps[prefName]
+                    ?: File(sharedPrefsDir, "$prefName.xml").lastModified().coerceAtLeast(1L)
+                result.put(
+                    prefName,
+                    JSONObject()
+                        .put("updatedAtMs", ts)
+                        .put("entries", entriesArr)
+                )
+            }
+        }
+        return result
+    }
+
+    private fun applySourcePreferencesFromJson(prefName: String, entriesArr: JSONArray) {
+        if (!prefName.startsWith("source_") || !prefName.removePrefix("source_").all { it.isDigit() }) return
+        val editor = appContext.getSharedPreferences(prefName, Context.MODE_PRIVATE).edit()
+        for (i in 0 until entriesArr.length()) {
+            val item = entriesArr.optJSONObject(i) ?: continue
+            val k = item.optString("key").trim()
+            val type = item.optString("type").trim()
+            if (k.isEmpty() || !item.has("value")) continue
+            when (type) {
+                "boolean" -> editor.putBoolean(k, item.optBoolean("value"))
+                "int" -> editor.putInt(k, item.optInt("value"))
+                "long" -> editor.putLong(k, item.optLong("value"))
+                "float" -> editor.putFloat(k, item.optDouble("value", 0.0).toFloat())
+                "string" -> editor.putString(k, item.optString("value"))
+                "stringSet" -> {
+                    val vArr = item.optJSONArray("value")
+                    if (vArr != null) {
+                        val set = (0 until vArr.length()).map { idx -> vArr.optString(idx) }.toSet()
+                        editor.putStringSet(k, set)
+                    }
+                }
+            }
+        }
+        editor.commit()
+    }
+
+    suspend fun exportBackupJson(): JSONObject = withContext(Dispatchers.IO) {
+        val installed = _installedFlow.value.ifEmpty { reloadInstalledExtensions() }
+        val repos = _reposFlow.value
+        val trusted = loadTrustedSignatures()
+        val meta = loadBackupMeta()
+        val availByPkg = _availableFlow.value.associateBy { it.pkgName }
+
+        val reposArr = JSONArray()
+        for (r in repos) {
+            reposArr.put(
+                JSONObject()
+                    .put("baseUrl", r.baseUrl)
+                    .put("indexUrl", "${r.baseUrl}/index.min.json")
+                    .put("name", r.name)
+                    .put("website", r.website)
+                    .put("signingKeyFingerprint", r.signingKeyFingerprint)
+                    .put("enabled", r.enabled)
+                    .put("updatedAtMs", r.addedTimeMs)
+            )
+        }
+
+        val deletedReposObj = JSONObject()
+        meta.deletedRepos.forEach { (k, v) -> deletedReposObj.put(k, v) }
+
+        val installedArr = JSONArray()
+        for (ext in installed) {
+            val m = meta.installedMeta[ext.pkgName]
+            val repoUrl = m?.repoUrl?.ifBlank { availByPkg[ext.pkgName]?.repoUrl.orEmpty() }
+                ?: availByPkg[ext.pkgName]?.repoUrl.orEmpty()
+            val ts = m?.updatedAtMs
+                ?: File(privateExtDir, "${ext.pkgName}.$PRIVATE_EXT_SUFFIX").takeIf { it.exists() }?.lastModified()
+                ?: 1L
+            installedArr.put(
+                JSONObject()
+                    .put("pkgName", ext.pkgName)
+                    .put("name", ext.name)
+                    .put("versionName", ext.versionName)
+                    .put("versionCode", ext.versionCode)
+                    .put("repoUrl", repoUrl)
+                    .put("signatureHash", ext.signatureHash)
+                    .put("isTrusted", ext.isTrusted)
+                    .put("updatedAtMs", ts)
+            )
+        }
+
+        val uninstalledObj = JSONObject()
+        meta.uninstalledExtensions.forEach { (k, v) -> uninstalledObj.put(k, v) }
+
+        val trustedArr = JSONArray()
+        trusted.sorted().forEach { trustedArr.put(it) }
+
+        val pinnedObj = JSONObject()
+        meta.pinnedSources.forEach { (k, v) -> pinnedObj.put(k, v) }
+        val unpinnedObj = JSONObject()
+        meta.unpinnedSources.forEach { (k, v) -> unpinnedObj.put(k, v) }
+
+        val sourceBrowseObj = JSONObject()
+            .put("showNsfw", _showNsfwFlow.value)
+            .put("showNsfwUpdatedAtMs", meta.showNsfwUpdatedAtMs)
+            .put("customUserAgent", network.customUserAgentOverride)
+            .put("customUserAgentUpdatedAtMs", network.customUserAgentUpdatedAtMs)
+            .put("pinnedSources", pinnedObj)
+            .put("unpinnedSources", unpinnedObj)
+            .put("sourcePreferences", collectAllSourcePreferencesJson(meta))
+
+        JSONObject()
+            .put("repos", reposArr)
+            .put("deletedRepos", deletedReposObj)
+            .put("installedExtensions", installedArr)
+            .put("uninstalledExtensions", uninstalledObj)
+            .put("trustedSignatures", trustedArr)
+            .put("sourceBrowse", sourceBrowseObj)
+    }
+
+    suspend fun mergeAndApplySyncedExtensionsJson(
+        remoteObj: JSONObject?,
+        allowAutoInstallPackages: Boolean,
+        downloadFallbackApk: suspend (String) -> File?,
+        onProgress: suspend (String) -> Unit,
+    ): Pair<JSONObject, List<String>> = withContext(Dispatchers.IO) {
+        if (remoteObj == null) {
+            return@withContext exportBackupJson() to emptyList()
+        }
+
+        val warnings = mutableListOf<String>()
+        var installed = _installedFlow.value.ifEmpty { reloadInstalledExtensions() }
+        val localMeta = loadBackupMeta()
+
+        // 1. Merge Trusted Signatures
+        val remoteTrusted = mutableSetOf<String>()
+        remoteObj.optJSONArray("trustedSignatures")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val sig = arr.optString(i).trim().lowercase()
+                if (sig.isNotBlank()) remoteTrusted.add(sig)
+            }
+        }
+        val mergedTrusted = loadTrustedSignatures().map { it.lowercase() }.toSet() + remoteTrusted
+        if (mergedTrusted.isNotEmpty()) {
+            saveTrustedSignatures(mergedTrusted)
+        }
+
+        // 2. Merge Repositories (Last-Write-Wins by canonical normalized baseUrl)
+        val mergedDeletedRepos = localMeta.deletedRepos.toMutableMap()
+        remoteObj.optJSONObject("deletedRepos")?.let { obj ->
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val rawK = keys.next()
+                val k = (normalizeRepoBaseUrl(rawK) ?: rawK.trim()).lowercase()
+                val ts = obj.optLong(rawK, 0L)
+                if (k.isNotEmpty() && ts > (mergedDeletedRepos[k] ?: 0L)) {
+                    mergedDeletedRepos[k] = ts
+                }
+            }
+        }
+
+        val repoMap = LinkedHashMap<String, ExtensionRepoItem>()
+        for (r in _reposFlow.value) {
+            val key = (normalizeRepoBaseUrl(r.baseUrl) ?: r.baseUrl).lowercase()
+            repoMap[key] = r
+        }
+        var reposChanged = false
+        remoteObj.optJSONArray("repos")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val rawUrl = item.optString("baseUrl").ifBlank { item.optString("indexUrl") }
+                val baseUrl = normalizeRepoBaseUrl(rawUrl) ?: continue
+                val key = baseUrl.lowercase()
+                val remoteTs = item.optLong("updatedAtMs", 1L)
+                val remoteItem = ExtensionRepoItem(
+                    baseUrl = baseUrl,
+                    name = item.optString("name").ifBlank { runCatching { URI(baseUrl).host }.getOrNull() ?: baseUrl },
+                    website = item.optString("website").ifBlank { baseUrl },
+                    signingKeyFingerprint = item.optString("signingKeyFingerprint").lowercase().replace(":", ""),
+                    enabled = item.optBoolean("enabled", true),
+                    addedTimeMs = remoteTs,
+                )
+                if (remoteItem.signingKeyFingerprint.isNotBlank()) {
+                    saveTrustedSignatures(loadTrustedSignatures() + remoteItem.signingKeyFingerprint)
+                }
+                val localItem = repoMap[key]
+                if (localItem == null || remoteTs > localItem.addedTimeMs) {
+                    repoMap[key] = remoteItem
+                    reposChanged = true
+                }
+            }
+        }
+
+        val finalRepos = repoMap.entries
+            .filter { (key, repo) ->
+                val delTs = mergedDeletedRepos[key] ?: 0L
+                val keep = repo.addedTimeMs >= delTs
+                if (!keep) reposChanged = true
+                keep
+            }
+            .map { (key, repo) ->
+                mergedDeletedRepos.remove(key)
+                repo
+            }
+
+        if (reposChanged || finalRepos.size != _reposFlow.value.size) {
+            saveReposToDisk(finalRepos)
+        }
+
+        // 3. Merge Installed vs Uninstalled Extensions
+        val mergedUninstalled = localMeta.uninstalledExtensions.toMutableMap()
+        remoteObj.optJSONObject("uninstalledExtensions")?.let { obj ->
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val pkg = keys.next().trim()
+                val ts = obj.optLong(pkg, 0L)
+                if (pkg.isNotEmpty() && ts > (mergedUninstalled[pkg] ?: 0L)) {
+                    mergedUninstalled[pkg] = ts
+                }
+            }
+        }
+
+        data class DesiredExt(
+            val pkgName: String,
+            val name: String,
+            val repoUrl: String,
+            val signatureHash: String,
+            val isTrusted: Boolean,
+            val updatedAtMs: Long,
+        )
+
+        val desiredMap = LinkedHashMap<String, DesiredExt>()
+        val mergedInstalledMeta = localMeta.installedMeta.toMutableMap()
+        for (ext in installed) {
+            val m = localMeta.installedMeta[ext.pkgName]
+            val localTs = m?.updatedAtMs
+                ?: File(privateExtDir, "${ext.pkgName}.$PRIVATE_EXT_SUFFIX").takeIf { it.exists() }?.lastModified()
+                ?: 1L
+            desiredMap[ext.pkgName] = DesiredExt(
+                pkgName = ext.pkgName,
+                name = ext.name,
+                repoUrl = m?.repoUrl.orEmpty(),
+                signatureHash = ext.signatureHash,
+                isTrusted = ext.isTrusted,
+                updatedAtMs = localTs,
+            )
+        }
+
+        remoteObj.optJSONArray("installedExtensions")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val pkg = item.optString("pkgName").trim()
+                if (pkg.isEmpty()) continue
+                val remoteTs = item.optLong("updatedAtMs", 1L)
+                val sig = item.optString("signatureHash").trim().lowercase()
+                val trusted = item.optBoolean("isTrusted", true)
+                if (trusted && sig.isNotEmpty()) {
+                    saveTrustedSignatures(loadTrustedSignatures() + sig)
+                }
+                val prev = desiredMap[pkg]
+                if (prev == null || remoteTs >= prev.updatedAtMs) {
+                    desiredMap[pkg] = DesiredExt(
+                        pkgName = pkg,
+                        name = item.optString("name", pkg),
+                        repoUrl = item.optString("repoUrl").let { normalizeRepoBaseUrl(it) ?: it },
+                        signatureHash = sig,
+                        isTrusted = trusted,
+                        updatedAtMs = remoteTs,
+                    )
+                }
+            }
+        }
+
+        // Remove locally installed private extensions that were uninstalled more recently
+        var uninstalledAny = false
+        for ((pkg, ext) in desiredMap.toMap()) {
+            val uninstTs = mergedUninstalled[pkg] ?: 0L
+            if (uninstTs > ext.updatedAtMs) {
+                desiredMap.remove(pkg)
+                mergedInstalledMeta.remove(pkg)
+                val localFile = File(privateExtDir, "$pkg.$PRIVATE_EXT_SUFFIX")
+                if (localFile.exists()) {
+                    localFile.setWritable(true)
+                    localFile.delete()
+                    uninstalledAny = true
+                }
+            } else {
+                mergedUninstalled.remove(pkg)
+                mergedInstalledMeta[pkg] = InstalledExtensionMetaRecord(
+                    pkgName = pkg,
+                    repoUrl = ext.repoUrl,
+                    updatedAtMs = ext.updatedAtMs,
+                )
+            }
+        }
+        if (uninstalledAny) {
+            installed = reloadInstalledExtensions()
+        }
+
+        val installedPkgSet = installed.map { it.pkgName }.toSet()
+        val missingExtensions = desiredMap.values.filter { it.pkgName !in installedPkgSet }
+        if (reposChanged || (allowAutoInstallPackages && missingExtensions.isNotEmpty())) {
+            onProgress("正在同步擴充儲存庫索引…")
+            refreshAvailableExtensions()
+        }
+
+        if (allowAutoInstallPackages && missingExtensions.isNotEmpty()) {
+            val availByPkg = _availableFlow.value.associateBy { it.pkgName }
+            for (missing in missingExtensions) {
+                onProgress("正在還原擴充套件：${missing.name}…")
+                val avail = availByPkg[missing.pkgName]
+                var restored = false
+                if (avail != null) {
+                    restored = installFromAvailable(avail).isSuccess
+                }
+                if (!restored) {
+                    val fallbackFile = downloadFallbackApk(missing.pkgName)
+                    if (fallbackFile != null && fallbackFile.exists()) {
+                        restored = installSyncedApkFile(
+                            apkFile = fallbackFile,
+                            repoUrl = missing.repoUrl,
+                            trustSignature = missing.isTrusted,
+                            updatedAtMs = missing.updatedAtMs,
+                        ).isSuccess
+                        fallbackFile.delete()
+                    }
+                }
+                if (!restored) {
+                    warnings.add("擴充套件「${missing.name}」暫時無法自動下載安裝")
+                }
+            }
+        }
+
+        // 4. Merge Source Browse settings (NSFW, Custom UA, Pinned Sources, Per-Source Preferences)
+        var mergedShowNsfwTs = localMeta.showNsfwUpdatedAtMs
+        val mergedPinned = localMeta.pinnedSources.toMutableMap()
+        val mergedUnpinned = localMeta.unpinnedSources.toMutableMap()
+        val mergedPrefTimestamps = localMeta.sourcePrefTimestamps.toMutableMap()
+        var prefsApplied = false
+
+        remoteObj.optJSONObject("sourceBrowse")?.let { sb ->
+            val remoteNsfwTs = sb.optLong("showNsfwUpdatedAtMs", 0L)
+            if (remoteNsfwTs > mergedShowNsfwTs && sb.has("showNsfw")) {
+                val enabled = sb.optBoolean("showNsfw", true)
+                prefs.edit().putBoolean(KEY_SHOW_NSFW, enabled).apply()
+                _showNsfwFlow.value = enabled
+                mergedShowNsfwTs = remoteNsfwTs
+            }
+
+            val remoteUaTs = sb.optLong("customUserAgentUpdatedAtMs", 0L)
+            if (remoteUaTs > network.customUserAgentUpdatedAtMs && sb.has("customUserAgent")) {
+                network.applySyncedCustomUserAgent(sb.optString("customUserAgent", ""), remoteUaTs)
+            }
+
+            sb.optJSONObject("pinnedSources")?.let { obj ->
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val sid = keys.next().trim()
+                    val ts = obj.optLong(sid, 0L)
+                    if (sid.isNotEmpty() && ts > (mergedPinned[sid] ?: 0L)) {
+                        mergedPinned[sid] = ts
+                    }
+                }
+            }
+            sb.optJSONObject("unpinnedSources")?.let { obj ->
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val sid = keys.next().trim()
+                    val ts = obj.optLong(sid, 0L)
+                    if (sid.isNotEmpty() && ts > (mergedUnpinned[sid] ?: 0L)) {
+                        mergedUnpinned[sid] = ts
+                    }
+                }
+            }
+            val allPinKeys = (mergedPinned.keys + mergedUnpinned.keys).toSet()
+            for (sid in allPinKeys) {
+                val pTs = mergedPinned[sid] ?: 0L
+                val uTs = mergedUnpinned[sid] ?: 0L
+                if (pTs >= uTs && pTs > 0L) {
+                    mergedUnpinned.remove(sid)
+                } else {
+                    mergedPinned.remove(sid)
+                }
+            }
+
+            sb.optJSONObject("sourcePreferences")?.let { spRoot ->
+                val prefKeys = spRoot.keys()
+                while (prefKeys.hasNext()) {
+                    val prefName = prefKeys.next()
+                    val prefObj = spRoot.optJSONObject(prefName) ?: continue
+                    val remoteTs = prefObj.optLong("updatedAtMs", 1L)
+                    val localTs = mergedPrefTimestamps[prefName] ?: 0L
+                    val entries = prefObj.optJSONArray("entries")
+                    if (entries != null && remoteTs > localTs) {
+                        applySourcePreferencesFromJson(prefName, entries)
+                        mergedPrefTimestamps[prefName] = remoteTs
+                        prefsApplied = true
+                    }
+                }
+            }
+        }
+
+        saveBackupMeta(
+            ExtensionBackupMeta(
+                deletedRepos = mergedDeletedRepos,
+                installedMeta = mergedInstalledMeta,
+                uninstalledExtensions = mergedUninstalled,
+                pinnedSources = mergedPinned,
+                unpinnedSources = mergedUnpinned,
+                sourcePrefTimestamps = mergedPrefTimestamps,
+                showNsfwUpdatedAtMs = mergedShowNsfwTs,
+            )
+        )
+
+        if (prefsApplied || mergedTrusted != remoteTrusted) {
+            reloadInstalledExtensions()
+        }
+
+        exportBackupJson() to warnings
     }
 }

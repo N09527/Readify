@@ -10,6 +10,7 @@ struct VisualReaderScreen: View {
     let onMenuVisibilityChange: (Bool) -> Void
     let onExitReader: () -> Void
 
+    @Environment(\.colorScheme) private var systemColorScheme
     @StateObject private var turnController = ReaderTurnController()
 
     @State private var source: VisualBookSource?
@@ -32,19 +33,27 @@ struct VisualReaderScreen: View {
 
     private var isPdf: Bool { book.format == .PDF }
     private var isRtlFlow: Bool { isPdf ? false : settings.comicRtl }
-    private var pageStep: Int { isDualPage ? 2 : 1 }
+    private var useDarkCanvas: Bool {
+        settings.isEffectiveDarkTheme(systemDark: systemColorScheme == .dark)
+    }
 
     private var prefetchKey: String {
         "\(source != nil)|\(currentPageIndex)|\(isDualPage)|\(Int(viewportW))x\(Int(viewportH))|\(cacheEpoch)"
     }
 
-    private func buildSpread(startIdx: Int) -> VisualSpreadImages? {
-        guard totalPages > 0 && startIdx >= 0 && startIdx < totalPages else { return nil }
-        let secondIdx = (isDualPage && startIdx + 1 < totalPages) ? (startIdx + 1) : nil
+    private func buildSpread(startIdx: Int?) -> VisualSpreadImages? {
+        guard let idx = startIdx,
+              let (firstIdx, secondIdx) = ComicSpreadMath.spreadIndices(
+                  startIdx: idx,
+                  totalPages: totalPages,
+                  isDualPage: isDualPage
+              ) else {
+            return nil
+        }
         return VisualSpreadImages(
-            firstPageIndex: startIdx,
+            firstPageIndex: firstIdx,
             secondPageIndex: secondIdx,
-            firstImage: imageCache[startIdx],
+            firstImage: imageCache[firstIdx],
             secondImage: secondIdx.flatMap { imageCache[$0] },
             totalPages: totalPages
         )
@@ -53,7 +62,12 @@ struct VisualReaderScreen: View {
     private var canvasBgColor: Color {
         if settings.eInkMode { return .white }
         if isPdf && settings.pdfNightInvert { return Color(uiColor: UIColor(hex: 0x121212)) }
-        return Color(uiColor: UIColor(hex: 0x1A1D21))
+        return Color(uiColor: UIColor(hex: useDarkCanvas ? 0x14171A : 0xF4F5F7))
+    }
+
+    private var canvasFgColor: Color {
+        if settings.eInkMode { return .black }
+        return useDarkCanvas ? .white : Color(uiColor: UIColor(hex: 0x1F2328))
     }
 
     var body: some View {
@@ -63,12 +77,24 @@ struct VisualReaderScreen: View {
                 rtlFlow: isRtlFlow,
                 invertPdfColors: isPdf && settings.pdfNightInvert,
                 currentSpread: buildSpread(startIdx: currentPageIndex),
-                nextSpread: buildSpread(startIdx: currentPageIndex + pageStep),
-                prevSpread: buildSpread(startIdx: currentPageIndex - pageStep),
+                nextSpread: buildSpread(startIdx: ComicSpreadMath.nextStartIndex(
+                    currentIdx: currentPageIndex,
+                    totalPages: totalPages,
+                    isDualPage: isDualPage
+                )),
+                prevSpread: buildSpread(startIdx: ComicSpreadMath.prevStartIndex(
+                    currentIdx: currentPageIndex,
+                    totalPages: totalPages,
+                    isDualPage: isDualPage
+                )),
                 turnController: turnController,
                 onRequestNextSpread: {
-                    if currentPageIndex + pageStep < totalPages {
-                        currentPageIndex += pageStep
+                    if let nextIdx = ComicSpreadMath.nextStartIndex(
+                        currentIdx: currentPageIndex,
+                        totalPages: totalPages,
+                        isDualPage: isDualPage
+                    ) {
+                        currentPageIndex = nextIdx
                         return true
                     } else {
                         showToast("已經是最後一頁了")
@@ -76,8 +102,12 @@ struct VisualReaderScreen: View {
                     }
                 },
                 onRequestPrevSpread: {
-                    if currentPageIndex - pageStep >= 0 {
-                        currentPageIndex -= pageStep
+                    if let prevIdx = ComicSpreadMath.prevStartIndex(
+                        currentIdx: currentPageIndex,
+                        totalPages: totalPages,
+                        isDualPage: isDualPage
+                    ) {
+                        currentPageIndex = prevIdx
                         return true
                     } else {
                         showToast("已經是第一頁了")
@@ -116,10 +146,10 @@ struct VisualReaderScreen: View {
                     canvasBgColor.ignoresSafeArea()
                     VStack(spacing: 12) {
                         ProgressView()
-                            .tint(settings.eInkMode ? .black : .white)
+                            .tint(canvasFgColor)
                         Text(book.format == .CBR ? "正在解壓漫畫檔…" : "正在開啟頁面…")
                             .font(.subheadline)
-                            .foregroundStyle(settings.eInkMode ? .black : .white)
+                            .foregroundStyle(canvasFgColor)
                     }
                 }
             } else if totalPages == 0 {
@@ -127,7 +157,7 @@ struct VisualReaderScreen: View {
                     canvasBgColor.ignoresSafeArea()
                     VStack(spacing: 12) {
                         Text("此檔案內找不到可顯示的圖片或頁面")
-                            .foregroundStyle(settings.eInkMode ? .black : .white)
+                            .foregroundStyle(canvasFgColor)
                         Button("返回書架", action: exitReaderSafely)
                             .buttonStyle(.borderedProminent)
                     }
@@ -147,7 +177,7 @@ struct VisualReaderScreen: View {
             }
         }
         .background(canvasBgColor.ignoresSafeArea())
-        .preferredColorScheme(settings.eInkMode ? .light : .dark)
+        .preferredColorScheme(settings.preferredSwiftUIColorScheme)
         .onAppear {
             onMenuVisibilityChange(showMenu)
             openVisualSource()
@@ -165,10 +195,9 @@ struct VisualReaderScreen: View {
                 cacheEpoch += 1
             }
         }
-        .onChange(of: isDualPage) { dual in
-            if dual && currentPageIndex % 2 == 1 {
-                currentPageIndex = max(0, currentPageIndex - 1)
-            }
+        .onChange(of: isDualPage) { _ in
+            // Keep currentPageIndex as-is on rotation:
+            // rotating on Page 3 (idx 2) opens Pages 3 & 4; rotating on Page 6 (idx 5) opens Pages 6 & 7.
             persistVisualProgress()
         }
         .onChange(of: currentPageIndex) { _ in
@@ -188,7 +217,9 @@ struct VisualReaderScreen: View {
                         showMenu = false
                         cb()
                     }
-                }
+                },
+                isVerticalScrollMode: nil,
+                onToggleVerticalScrollMode: nil
             )
         }
         .sheet(isPresented: $showTapZoneSheet) {
@@ -208,6 +239,12 @@ struct VisualReaderScreen: View {
     private var menuOverlay: some View {
         let barBg: Color = settings.eInkMode ? .white : Color(uiColor: .systemBackground).opacity(0.96)
         let barFg: Color = settings.eInkMode ? .black : .primary
+        let spreadText: String = {
+            if isDualPage, currentPageIndex + 1 < totalPages {
+                return "\(currentPageIndex + 1)-\(currentPageIndex + 2)"
+            }
+            return "\(currentPageIndex + 1)"
+        }()
 
         return VStack {
             VStack(spacing: 6) {
@@ -223,7 +260,7 @@ struct VisualReaderScreen: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(barFg)
                             .lineLimit(1)
-                        Text("\(book.format.label) · 第 \(currentPageIndex + 1) / \(totalPages) 頁（支援雙指縮放）")
+                        Text("\(book.format.label) · 第 \(spreadText) / \(totalPages) 頁（支援雙指縮放）")
                             .font(.caption2)
                             .foregroundStyle(barFg.opacity(0.7))
                             .lineLimit(1)
@@ -287,6 +324,45 @@ struct VisualReaderScreen: View {
                             onSettingsChange(copy)
                         }
 
+                        if isDualPage && totalPages > 1 {
+                            SelectableChip(
+                                label: "跨頁-1頁",
+                                selected: false,
+                                eInkMode: settings.eInkMode
+                            ) {
+                                currentPageIndex = ComicSpreadMath.shiftSinglePage(
+                                    currentIdx: currentPageIndex,
+                                    totalPages: totalPages,
+                                    delta: -1
+                                )
+                            }
+                            SelectableChip(
+                                label: "跨頁+1頁",
+                                selected: false,
+                                eInkMode: settings.eInkMode
+                            ) {
+                                currentPageIndex = ComicSpreadMath.shiftSinglePage(
+                                    currentIdx: currentPageIndex,
+                                    totalPages: totalPages,
+                                    delta: 1
+                                )
+                            }
+                        }
+
+                        SelectableChip(
+                            label: settings.pageTurnAnimation.label,
+                            selected: !settings.eInkMode && settings.pageTurnAnimation != .NONE,
+                            eInkMode: settings.eInkMode
+                        ) {
+                            var copy = settings
+                            switch settings.pageTurnAnimation {
+                            case .SIMULATION: copy.pageTurnAnimation = .SLIDE
+                            case .SLIDE: copy.pageTurnAnimation = .NONE
+                            case .NONE: copy.pageTurnAnimation = .SIMULATION
+                            }
+                            onSettingsChange(copy)
+                        }
+
                         SelectableChip(
                             label: "電子紙",
                             selected: settings.eInkMode,
@@ -318,8 +394,7 @@ struct VisualReaderScreen: View {
                                 get: { Double(min(max(0, currentPageIndex), max(1, totalPages - 1))) },
                                 set: { v in
                                     let raw = Int(v.rounded())
-                                    let snapped = isDualPage ? ((raw / 2) * 2) : raw
-                                    currentPageIndex = min(max(0, snapped), max(0, totalPages - 1))
+                                    currentPageIndex = min(max(0, raw), max(0, totalPages - 1))
                                 }
                             ),
                             in: 0...Double(max(1, totalPages - 1))
@@ -376,7 +451,6 @@ struct VisualReaderScreen: View {
         let scale = UIScreen.main.scale
         let pixelW = Int(viewportW * scale)
         let pixelH = Int(viewportH * scale)
-        let step = isDualPage ? 2 : 1
 
         let targetMaxDim = isDualPage
             ? min(2000, max(800, max(pixelW / 2, pixelH)))
@@ -384,10 +458,14 @@ struct VisualReaderScreen: View {
 
         var candidates: [Int] = [currentPageIndex]
         if isDualPage { candidates.append(currentPageIndex + 1) }
-        candidates.append(currentPageIndex + step)
-        if isDualPage { candidates.append(currentPageIndex + step + 1) }
-        candidates.append(currentPageIndex - step)
-        if isDualPage { candidates.append(currentPageIndex - step + 1) }
+        if let nxt = ComicSpreadMath.nextStartIndex(currentIdx: currentPageIndex, totalPages: totalPages, isDualPage: isDualPage) {
+            candidates.append(nxt)
+            if isDualPage { candidates.append(nxt + 1) }
+        }
+        if let prv = ComicSpreadMath.prevStartIndex(currentIdx: currentPageIndex, totalPages: totalPages, isDualPage: isDualPage) {
+            candidates.append(prv)
+            if isDualPage { candidates.append(prv + 1) }
+        }
 
         var neededIndices: [Int] = []
         var seen = Set<Int>()
@@ -453,16 +531,31 @@ struct VisualReaderScreen: View {
     }
 }
 
-private struct VisualSettingsSheet: View {
+struct VisualSettingsSheet: View {
     let isPdf: Bool
     let settings: ReaderSettings
     let onSettingsChange: (ReaderSettings) -> Void
     let onSwitchToPdfReflow: (() -> Void)?
+    let isVerticalScrollMode: Bool?
+    let onToggleVerticalScrollMode: ((Bool) -> Void)?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             Form {
+                if let isVerticalScrollMode, let onToggleVerticalScrollMode {
+                    Section("閱讀呈現模式") {
+                        Picker("模式", selection: Binding(
+                            get: { isVerticalScrollMode },
+                            set: { onToggleVerticalScrollMode($0) }
+                        )) {
+                            Text("分頁翻頁（支援雙頁／動畫）").tag(false)
+                            Text("條漫上下捲動").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                }
+
                 if isPdf {
                     Section("PDF 版面與增強") {
                         Toggle("PDF 自動裁切白邊", isOn: Binding(
@@ -488,7 +581,7 @@ private struct VisualSettingsSheet: View {
                     }
                 }
 
-                Section("翻頁與雙頁顯示") {
+                Section("翻頁與旋轉自動分頁") {
                     Picker("翻頁動畫", selection: Binding(
                         get: { settings.pageTurnAnimation },
                         set: { v in var c = settings; c.pageTurnAnimation = v; onSettingsChange(c) }
@@ -498,7 +591,7 @@ private struct VisualSettingsSheet: View {
                         }
                     }
 
-                    Picker("雙頁模式", selection: Binding(
+                    Picker("雙頁模式（旋轉橫向自動接續下一頁）", selection: Binding(
                         get: { settings.dualPageMode },
                         set: { v in var c = settings; c.dualPageMode = v; onSettingsChange(c) }
                     )) {
@@ -507,17 +600,41 @@ private struct VisualSettingsSheet: View {
                         }
                     }
 
-                    Toggle("雙頁中間仿真接縫陰影", isOn: Binding(
+                    Toggle("雙頁中間仿真接縫陰影（書脊陰影）", isOn: Binding(
                         get: { settings.showSpineShadow },
                         set: { v in var c = settings; c.showSpineShadow = v; onSettingsChange(c) }
-                    ))
-                    Toggle("電子紙（E-ink）模式（關閉動畫）", isOn: Binding(
-                        get: { settings.eInkMode },
-                        set: { v in var c = settings; c.eInkMode = v; onSettingsChange(c) }
                     ))
                     Toggle("音量鍵翻頁", isOn: Binding(
                         get: { settings.volumeKeyPageTurn },
                         set: { v in var c = settings; c.volumeKeyPageTurn = v; onSettingsChange(c) }
+                    ))
+                }
+
+                Section("預設主題與電子紙") {
+                    Picker("預設主題", selection: Binding(
+                        get: { settings.appThemeMode },
+                        set: { v in
+                            var c = settings
+                            c.appThemeMode = v
+                            c.eInkMode = false
+                            if c.theme != .SEPIA {
+                                switch v {
+                                case .SYSTEM: c.theme = .SYSTEM
+                                case .LIGHT: c.theme = .DAY
+                                case .DARK: c.theme = .NIGHT
+                                }
+                            }
+                            onSettingsChange(c)
+                        }
+                    )) {
+                        ForEach(AppThemeMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+
+                    Toggle("電子紙（E-ink）模式（純黑白、關閉動畫）", isOn: Binding(
+                        get: { settings.eInkMode },
+                        set: { v in var c = settings; c.eInkMode = v; onSettingsChange(c) }
                     ))
                 }
             }
