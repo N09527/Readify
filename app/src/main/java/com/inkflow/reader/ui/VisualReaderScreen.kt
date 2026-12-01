@@ -35,6 +35,7 @@ import com.inkflow.reader.parser.VisualBookSourceFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -529,7 +530,7 @@ fun VisualReaderScreen(
                             Slider(
                                 value = currentPageIndex.coerceIn(0, maxPageIdx).toFloat(),
                                 onValueChange = { v ->
-                                    currentPageIndex = kotlin.math.roundToInt(v).coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+                                    currentPageIndex = v.roundToInt().coerceIn(0, (totalPages - 1).coerceAtLeast(0))
                                 },
                                 valueRange = 0f..maxPageIdx.toFloat(),
                                 modifier = Modifier
