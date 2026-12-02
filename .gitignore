@@ -34,3 +34,10 @@ ios/*.xcworkspace/
 *.ipa
 dist/
 release-assets/
+
+# Windows / Desktop 產物與暫存
+desktop/.gradle/
+desktop/build/
+desktop/app-resources/
+*.exe
+*.msi

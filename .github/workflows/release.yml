@@ -1,4 +1,4 @@
-name: Release Android APK & iOS IPA
+name: Release Android APK, iOS IPA & Windows EXE
 
 on:
   push:
@@ -275,6 +275,172 @@ jobs:
           path: dist/*.ipa
           if-no-files-found: error
 
+  reuse-windows:
+    name: Check Prebuilt Windows EXE
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      reused: ${{ steps.reuse.outputs.reused }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 50
+
+      - name: Reuse matching Windows EXE artifact if available
+        id: reuse
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag_name }}
+        run: |
+          TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          TARGET_TREE=$(git rev-parse HEAD:desktop)
+          echo "Target desktop/ tree SHA: $TARGET_TREE"
+          REUSED="false"
+
+          CANDIDATES=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?status=completed&per_page=20" \
+            --jq '.workflow_runs[] | select(.name == "Build Windows PC EXE" and .conclusion == "success") | "\(.id) \(.head_sha)"' || true)
+
+          while read -r RUN_ID RUN_SHA; do
+            [ -z "${RUN_ID:-}" ] && continue
+            git cat-file -e "${RUN_SHA}^{commit}" 2>/dev/null || git fetch --depth=1 origin "$RUN_SHA" 2>/dev/null || true
+            CAND_TREE=$(git rev-parse "${RUN_SHA}:desktop" 2>/dev/null || true)
+            if [ "$CAND_TREE" = "$TARGET_TREE" ]; then
+              echo "Found matching prebuilt Windows run $RUN_ID ($RUN_SHA), downloading artifact..."
+              rm -rf /tmp/prebuilt-win
+              if gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n Readify-windows-x64-setup -D /tmp/prebuilt-win; then
+                if [ -f "/tmp/prebuilt-win/Readify-windows-x64-setup.exe" ]; then
+                  mkdir -p "$GITHUB_WORKSPACE/dist"
+                  cp "/tmp/prebuilt-win/Readify-windows-x64-setup.exe" "$GITHUB_WORKSPACE/dist/Readify-${TAG}-windows-x64-setup.exe"
+                  ls -lh "$GITHUB_WORKSPACE/dist/"
+                  echo "::notice title=Reused Windows EXE::Reused Readify-windows-x64-setup.exe from run ${RUN_ID}"
+                  REUSED="true"
+                  break
+                fi
+              fi
+            fi
+          done <<< "$CANDIDATES"
+
+          echo "reused=${REUSED}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Windows EXE artifact
+        if: steps.reuse.outputs.reused == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-exe
+          path: dist/*.exe
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows x64 Setup EXE
+    needs: reuse-windows
+    if: needs.reuse-windows.outputs.reused != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle 8.14.4
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.4"
+
+      - name: Compute Oneechan desktop host cache key
+        id: host_key
+        run: |
+          HOST_SHA=$(git ls-tree HEAD ios/Vendor/oneechan-runtime | awk '{print $3}')
+          echo "key=readify-win-oneechan-host-v1-${HOST_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached oneechan-extension-host.jar
+        id: host_cache
+        uses: actions/cache@v4
+        with:
+          path: .cache/oneechan-desktop
+          key: ${{ steps.host_key.outputs.key }}
+
+      - name: Build oneechan-extension-host.jar if not cached
+        if: steps.host_cache.outputs.cache-hit != 'true'
+        run: |
+          (
+            cd ios/Vendor/oneechan-runtime/extension-host
+            chmod +x gradlew
+            ./gradlew --console=plain --no-daemon :host-desktop:shadowJar
+          )
+          mkdir -p .cache/oneechan-desktop
+          cp ios/Vendor/oneechan-runtime/extension-host/host-desktop/build/libs/oneechan-extension-host.jar .cache/oneechan-desktop/oneechan-extension-host.jar
+
+      - name: Stage bundled extension host & icons for Compose Desktop
+        run: |
+          mkdir -p desktop/app-resources/common/licenses
+          cp .cache/oneechan-desktop/oneechan-extension-host.jar desktop/app-resources/common/oneechan-extension-host.jar
+          [ -f ios/Vendor/oneechan-runtime/LICENSE ] && cp ios/Vendor/oneechan-runtime/LICENSE desktop/app-resources/common/licenses/oneechan-runtime-LICENSE.txt || true
+          [ -f ios/Vendor/oneechan-runtime/extension-host/vendor/suwayomi/LICENSE ] && cp ios/Vendor/oneechan-runtime/extension-host/vendor/suwayomi/LICENSE desktop/app-resources/common/licenses/suwayomi-LICENSE.txt || true
+          python3 desktop/installer/generate_icon.py desktop/src/main/resources
+
+      - name: Build Windows Distributable
+        working-directory: desktop
+        run: |
+          set -o pipefail
+          gradle createDistributable --no-daemon --stacktrace --console=plain 2>&1 | tee "$GITHUB_WORKSPACE/desktop-release.log"
+
+      - name: Report Desktop Gradle errors as annotations
+        if: failure()
+        run: |
+          if [ -f desktop-release.log ]; then
+            grep -E '^e: |FAILURE:|What went wrong:|^\* |Execution failed for task' desktop-release.log | head -n 20 | while IFS= read -r line; do
+              clean=$(echo "$line" | tr -d '\r')
+              echo "::error title=Windows Release Build::${clean}"
+            done
+          fi
+
+      - name: Package Windows x64 Setup EXE
+        env:
+          INPUT_TAG: ${{ inputs.tag_name }}
+        run: |
+          TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          VER_NUM="${TAG#v}"
+          APP_DIR="desktop/build/compose/binaries/main/app/Readify"
+          if ! find "$APP_DIR" -name "oneechan-extension-host.jar" | grep -q "oneechan-extension-host.jar"; then
+            mkdir -p "$APP_DIR/app/resources"
+            cp .cache/oneechan-desktop/oneechan-extension-host.jar "$APP_DIR/app/resources/oneechan-extension-host.jar"
+          fi
+          ISCC="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          if [ ! -f "$ISCC" ]; then
+            choco install innosetup -y --no-progress
+          fi
+          OUT_DIR="$(cygpath -w "$GITHUB_WORKSPACE/dist")"
+          SRC_WIN="$(cygpath -w "$GITHUB_WORKSPACE/$APP_DIR")"
+          ISS_WIN="$(cygpath -w "$GITHUB_WORKSPACE/desktop/installer/readify.iss")"
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          MSYS_NO_PATHCONV=1 "$ISCC" \
+            "/DMyAppVersion=${VER_NUM}" \
+            "/DSourceAppDir=${SRC_WIN}" \
+            "/DOutputDirPath=${OUT_DIR}" \
+            "/DOutputExeBaseName=Readify-${TAG}-windows-x64-setup" \
+            "$ISS_WIN"
+          ls -lh "$GITHUB_WORKSPACE/dist/"
+
+      - name: Upload Windows EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-exe
+          path: dist/*.exe
+          if-no-files-found: error
+
   ios-runtime-sources:
     name: Package iOS Extension Runtime Source Code
     runs-on: ubuntu-latest
@@ -309,12 +475,15 @@ jobs:
       - build-android
       - reuse-ios
       - build-ios
+      - reuse-windows
+      - build-windows
       - ios-runtime-sources
     if: >-
       always() &&
       needs.build-android.result == 'success' &&
       needs.ios-runtime-sources.result == 'success' &&
-      (needs.reuse-ios.outputs.reused == 'true' || needs.build-ios.result == 'success')
+      (needs.reuse-ios.outputs.reused == 'true' || needs.build-ios.result == 'success') &&
+      (needs.reuse-windows.outputs.reused == 'true' || needs.build-windows.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -322,7 +491,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download built APK, IPA & Runtime Source artifacts
+      - name: Download built APK, IPA, EXE & Runtime Source artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -339,21 +508,24 @@ jobs:
 
           NOTES_HEADER=$(cat <<'EOF' | sed "s/__TAG__/${TAG}/g"
           ### ✨ 本次更新重點（__TAG__）
+          - **新增 Windows PC 桌面原生版本 (`Readify-__TAG__-windows-x64-setup.exe`)**：
+            - 內建嵌入式 OpenJDK 21 與 Oneechan 擴充主機，免安裝額外環境即可一鍵安裝啟動；完整支援視窗拖放匯入、直橫排排版、單雙頁與仿真翻頁、自訂字型、擴充套件 (`.apk`) 與來源瀏覽，並與 Android / iOS 雙向互通雲端同步及 `.zip` 完整備份還原。
           - **備份與雲端同步支援儲存庫、擴充套件與來源瀏覽**：
-            - **雲端雙向同步（WebDAV / Google Drive / OneDrive）**與新增的**本機完整備份檔匯出／還原 (`.zip`)**，皆完整備份與還原：擴充套件儲存庫網址與啟用狀態、已安裝擴充套件（支援從同步儲存庫自動重裝及 `.apk` 安裝包備份還原）與信任簽章、來源瀏覽設定（`★ 已釘選來源`、18+ 開關、自訂 User-Agent 與各來源專屬偏好設定），Android 與 iOS 雙向互通。
+            - **雲端雙向同步（WebDAV / Google Drive / OneDrive）**與新增的**本機完整備份檔匯出／還原 (`.zip`)**，皆完整備份與還原：擴充套件儲存庫網址與啟用狀態、已安裝擴充套件（支援從同步儲存庫自動重裝及 `.apk` 安裝包備份還原）與信任簽章、來源瀏覽設定（`★ 已釘選來源`、18+ 開關、自訂 User-Agent 與各來源專屬偏好設定），PC、Android 與 iOS 三端雙向互通。
           - **導入與線上漫畫統一共用完整閱讀引擎與選項**：
-            - 線上漫畫與本地導入漫畫（`CBZ` / `CBR` / `PDF`）統一共用同一套雙頁與翻頁渲染引擎，完整支援：分頁模式（`自動雙頁` / `強制單頁` / `強制左右雙頁`）、翻頁動畫（`仿真翻頁` / `左右滑動` / `無動畫`）、雙頁中間仿真書脊陰影、翻頁方向（`右翻左` / `左翻右`）、旋轉設備自動分頁、九宮格點擊區域與雙指縮放，並保留可選的「條漫上下捲動」模式與上／下一話切換。
+            - 線上漫畫與本地導入漫畫（`CBZ` / `CBR` / `PDF`）統一共用同一套雙頁與翻頁渲染引擎，完整支援：分頁模式（`自動雙頁` / `強制單頁` / `強制左右雙頁`）、翻頁動畫（`仿真翻頁` / `左右滑動` / `無動畫`）、雙頁中間仿真書脊陰影、翻頁方向（`右翻左` / `左翻右`）、旋轉設備／縮放視窗自動分頁、九宮格點擊區域與縮放平移，並保留可選的「條漫上下捲動」模式與上／下一話切換。
           - **預設主題支援「淺色主題 / 深色主題 / 跟隨系統」**：
             - 除電子紙模式外，全機介面（書架、擴充來源、雲端同步）與電子書／漫畫閱讀器皆支援選擇「跟隨系統（預設）」、「淺色主題」或「深色主題」。
           - **雙頁跨頁旋轉對齊邏輯優化**：
-            - 移除旋轉橫向或切換雙頁時強制退回偶數索引的限制：在第 3 頁旋轉設備時雙頁會開啟第 **3、4 頁**；在第 6 頁旋轉設備時雙頁會開啟第 **6、7 頁**，並在雙頁選單提供「跨頁-1頁 / 跨頁+1頁」單頁微調按鈕以對齊漫畫跨頁彩圖。
+            - 移除旋轉橫向或切換雙頁時強制退回偶數索引的限制：在第 3 頁切換雙頁會開啟第 **3、4 頁**；在第 6 頁切換雙頁會開啟第 **6、7 頁**，並在雙頁選單提供「跨頁-1頁 / 跨頁+1頁」單頁微調按鈕以對齊漫畫跨頁彩圖。
           - **線上書籍加入書架不預設加入來源 Tag**：
             - 線上作品加入書架或下載章節為本地 `.cbz` 時，不再自動塞入來源名稱標籤，保持標籤分類乾淨。
 
-          ### 📦 雙平台安裝檔說明
+          ### 📦 三平台安裝檔說明
+          - **Windows PC 版 (`Readify-__TAG__-windows-x64-setup.exe`)**：適用於 Windows 10 / 11（64 位元），免系統管理員權限即可安裝，內建 Java 執行環境與擴充主機，支援鍵盤方向鍵／空白鍵翻頁、`Ctrl+滾輪` 縮放與拖放匯入。
           - **Android 版 (`Readify-__TAG__-android-debug.apk`)**：適用於 Android 13～16（API 33–36），可直接安裝或覆蓋更新。
           - **iOS / iPadOS 版 (`Readify-__TAG__-ios-unsigned.ipa`)**：適用於 iPhone 與 iPad（iOS / iPadOS 16.0+），內建嵌入式 OpenJ9 Java 執行環境與 Oneechan 擴充主機，請使用 **Sideloadly / SideStore / AltStore** 搭配一般免費 Apple ID 簽名側載安裝（詳見 `ios/README.md`）。
-          - **開源授權原始碼包 (`Readify-__TAG__-source-*.tar.xz` / `Readify-__TAG__-source-index.txt`)**：依 GPL-2.0 with Classpath Exception、Apache-2.0 與 MPL-2.0 隨附 iOS 嵌入式執行環境（OpenJDK 21、Eclipse OpenJ9、Eclipse OMR、Oneechan Runtime 與 Suwayomi-Server）對應版本完整原始碼。
+          - **開源授權原始碼包 (`Readify-__TAG__-source-*.tar.xz` / `Readify-__TAG__-source-index.txt`)**：依 GPL-2.0 with Classpath Exception、Apache-2.0 與 MPL-2.0 隨附嵌入式執行環境（OpenJDK 21、Eclipse OpenJ9、Eclipse OMR、Oneechan Runtime 與 Suwayomi-Server）對應版本完整原始碼。
           EOF
           )
 
