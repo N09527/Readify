@@ -30,7 +30,8 @@ object ReaderLayoutMetrics {
         val widthDp = widthPx / density.coerceAtLeast(0.5f)
         return when (mode) {
             DualPageMode.SINGLE -> false
-            DualPageMode.DUAL -> true
+            // Guard against ultra-narrow windows (< 340dp) making dual-page unreadable
+            DualPageMode.DUAL -> widthDp >= 340f
             DualPageMode.AUTO -> (widthPx > heightPx && widthDp >= 560f) || widthDp >= 780f
         }
     }
@@ -42,26 +43,29 @@ object ReaderLayoutMetrics {
         settings: ReaderSettings
     ): SpreadLayoutMetrics {
         val isDual = computeDualPage(widthPx, heightPx, density, settings.dualPageMode)
-        val headerZone = 24f * density
-        val footerZone = 22f * density
+        val widthDp = widthPx / density.coerceAtLeast(0.5f)
+        val compactScale = if (widthDp < 420f) (widthDp / 420f).coerceIn(0.45f, 1f) else 1f
 
-        val maxMarginV = ((heightPx - headerZone - footerZone) * 0.34f).coerceAtLeast(8f * density)
-        val effMarginV = (settings.marginVerticalDp * density).coerceIn(4f * density, maxMarginV)
+        val headerZone = 22f * density * compactScale.coerceAtLeast(0.75f)
+        val footerZone = 20f * density * compactScale.coerceAtLeast(0.75f)
+
+        val maxMarginV = ((heightPx - headerZone - footerZone) * 0.24f).coerceAtLeast(6f * density)
+        val effMarginV = (settings.marginVerticalDp * density * compactScale).coerceIn(4f * density, maxMarginV)
 
         val contentTop = effMarginV + headerZone
-        val contentBottom = (heightPx - effMarginV - footerZone).coerceAtLeast(contentTop + 80f)
-        val contentHeight = (contentBottom - contentTop).coerceAtLeast(80f)
+        val contentBottom = (heightPx - effMarginV - footerZone).coerceAtLeast(contentTop + 60f)
+        val contentHeight = (contentBottom - contentTop).coerceAtLeast(60f)
 
         val pageWidth = if (isDual) widthPx / 2f else widthPx.toFloat()
-        val maxMarginH = (pageWidth * 0.34f).coerceAtLeast(8f * density)
-        val effMarginH = (settings.marginHorizontalDp * density).coerceIn(4f * density, maxMarginH)
+        val maxMarginH = (pageWidth * 0.22f).coerceAtLeast(6f * density)
+        val effMarginH = (settings.marginHorizontalDp * density * compactScale).coerceIn(6f * density, maxMarginH)
 
-        val contentWidth = (pageWidth - 2f * effMarginH).coerceAtLeast(60f)
+        val contentWidth = (pageWidth - 2f * effMarginH).coerceAtLeast(44f)
 
         val singleRect = FloatRect(
             effMarginH,
             contentTop,
-            widthPx - effMarginH,
+            (widthPx - effMarginH).coerceAtLeast(effMarginH + 44f),
             contentBottom
         )
 
@@ -69,13 +73,13 @@ object ReaderLayoutMetrics {
         val leftRect = FloatRect(
             effMarginH,
             contentTop,
-            centerX - effMarginH,
+            (centerX - effMarginH).coerceAtLeast(effMarginH + 40f),
             contentBottom
         )
         val rightRect = FloatRect(
             centerX + effMarginH,
             contentTop,
-            widthPx - effMarginH,
+            (widthPx - effMarginH).coerceAtLeast(centerX + effMarginH + 40f),
             contentBottom
         )
 

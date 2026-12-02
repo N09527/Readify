@@ -11,10 +11,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -64,16 +66,7 @@ sealed interface ComicFeedInput {
     ) : ComicFeedInput
 }
 
-/**
- * Unified desktop comic & PDF reader for BOTH imported comics (CBZ/CBR/PDF/ZIP) AND online extension manga!
- *
- * Implements all v1.4.0 capabilities:
- *  - Exact spread alignment via ComicSpreadMath: page 3 -> 3&4, page 6 -> 6&7 (no forced even snap!)
- *  - Spread +/-1 single-page shift buttons
- *  - DualPageMode (AUTO / SINGLE / DUAL), PageTurnAnimation (SIMULATION / SLIDE / NONE), Spine Shadow, RTL / LTR
- *  - Optional vertical webtoon strip mode + Prev / Next online chapter switching
- *  - Double-click zoom, Ctrl + MouseWheel 1x..4x smooth zoom & drag pan
- */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun UnifiedComicReaderScreen(
     input: ComicFeedInput,
@@ -176,7 +169,6 @@ fun UnifiedComicReaderScreen(
         }
     }
 
-    // Adjacent online chapters (Note: Tachiyomi chapters are ordered newest-first [0] to oldest-last [N-1])
     val prevOnlineChapter: OnlineChapterRecord? = remember(input) {
         val oc = input as? ComicFeedInput.OnlineChapter ?: return@remember null
         val list = oc.work.chapters
@@ -267,7 +259,7 @@ fun UnifiedComicReaderScreen(
         if (effectiveRtl) ReaderSettings.defaultVerticalTapZones() else ReaderSettings.defaultHorizontalTapZones()
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(bgColor)
@@ -315,7 +307,6 @@ fun UnifiedComicReaderScreen(
                 }
             }
             .pointerInput(Unit) {
-                // Ctrl + MouseWheel smooth zoom (1x .. 4x)
                 awaitPointerEventScope {
                     while (true) {
                         val evt = awaitPointerEvent(PointerEventPass.Initial)
@@ -333,6 +324,9 @@ fun UnifiedComicReaderScreen(
                 }
             }
     ) {
+        val winHeight = maxHeight
+        val isCompactWindow = maxWidth < 520.dp
+
         when {
             isLoading -> {
                 Column(
@@ -346,7 +340,7 @@ fun UnifiedComicReaderScreen(
             }
             loadError != null -> {
                 Column(
-                    modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                    modifier = Modifier.align(Alignment.Center).padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -365,7 +359,6 @@ fun UnifiedComicReaderScreen(
                 }
             }
             isWebtoonStripMode -> {
-                // Continuous Vertical Strip Mode (with zoom & auto next-chapter footer)
                 val listState = rememberLazyListState(initialFirstVisibleItemIndex = currentPageIdx)
                 LaunchedEffect(listState.firstVisibleItemIndex) {
                     currentPageIdx = listState.firstVisibleItemIndex.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
@@ -410,7 +403,7 @@ fun UnifiedComicReaderScreen(
                         if (nextOnlineChapter != null && onSwitchOnlineChapter != null) {
                             item {
                                 Box(
-                                    modifier = Modifier.fillMaxWidth().padding(28.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(24.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Button(onClick = { onSwitchOnlineChapter(nextOnlineChapter) }) {
@@ -423,12 +416,10 @@ fun UnifiedComicReaderScreen(
                 }
             }
             else -> {
-                // Unified Single / Dual-Page Paged Mode with ComicSpreadMath (3->3&4, 6->6&7)
                 val spread = ComicSpreadMath.spreadIndices(currentPageIdx, totalPages, isDualPage)
                 val firstIdx = spread?.first ?: currentPageIdx
                 val secondIdx = spread?.second
 
-                // Prefetch next 2 pages quietly in background
                 LaunchedEffect(firstIdx, totalPages) {
                     for (ahead in 1..3) {
                         val candidate = firstIdx + ahead
@@ -528,7 +519,6 @@ fun UnifiedComicReaderScreen(
                         }
                     }
 
-                    // Subtle bottom-right page indicator
                     val pageBadge = if (isDualPage && secondIdx != null) {
                         "${firstIdx + 1}-${secondIdx + 1} / $totalPages"
                     } else {
@@ -550,7 +540,7 @@ fun UnifiedComicReaderScreen(
             }
         }
 
-        // Unified Top & Bottom Controls Overlay
+        // Responsive Top & Bottom Controls Overlay (Wraps & scrolls cleanly down to 280dp width!)
         if (showMenuOverlay) {
             Box(
                 modifier = Modifier
@@ -565,78 +555,104 @@ fun UnifiedComicReaderScreen(
                     shadowElevation = 6.dp,
                     modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).clickable(enabled = false) {}
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                            }
+                            Spacer(Modifier.width(4.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    titleText,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = if (isCompactWindow) 14.sp else 16.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    subtitleText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(onClick = { showMenuOverlay = false }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Default.Close, contentDescription = "關閉選單")
+                            }
                         }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(titleText, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                subtitleText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    zoomScale = (zoomScale - 0.25f).coerceIn(1f, 4f)
+                                    if (zoomScale <= 1.02f) panOffset = Offset.Zero
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) { Text("縮放 -", fontSize = 12.sp) }
+
+                            OutlinedButton(
+                                onClick = {
+                                    zoomScale = 1f
+                                    panOffset = Offset.Zero
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) { Text("${(zoomScale * 100).roundToInt()}%", fontSize = 12.sp) }
+
+                            OutlinedButton(
+                                onClick = { zoomScale = (zoomScale + 0.25f).coerceIn(1f, 4f) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) { Text("縮放 +", fontSize = 12.sp) }
+
+                            FilterChip(
+                                selected = isWebtoonStripMode,
+                                onClick = {
+                                    isWebtoonStripMode = !isWebtoonStripMode
+                                    zoomScale = 1f
+                                    panOffset = Offset.Zero
+                                },
+                                label = { Text(if (isWebtoonStripMode) "條漫捲動中" else "條漫捲動", fontSize = 12.sp) }
                             )
-                        }
 
-                        // Zoom quick buttons
-                        OutlinedButton(onClick = {
-                            zoomScale = (zoomScale - 0.25f).coerceIn(1f, 4f)
-                            if (zoomScale <= 1.02f) panOffset = Offset.Zero
-                        }) { Text("-") }
-                        TextButton(onClick = {
-                            zoomScale = 1f
-                            panOffset = Offset.Zero
-                        }) { Text("${(zoomScale * 100).roundToInt()}%") }
-                        OutlinedButton(onClick = { zoomScale = (zoomScale + 0.25f).coerceIn(1f, 4f) }) { Text("+") }
-
-                        // Strip vs Paged toggle
-                        FilterChip(
-                            selected = isWebtoonStripMode,
-                            onClick = {
-                                isWebtoonStripMode = !isWebtoonStripMode
-                                zoomScale = 1f
-                                panOffset = Offset.Zero
-                            },
-                            label = { Text(if (isWebtoonStripMode) "條漫捲動中" else "條漫捲動") }
-                        )
-
-                        if (isPdf && onSwitchPdfToReflow != null) {
-                            OutlinedButton(onClick = onSwitchPdfToReflow) { Text("PDF 文字重排") }
+                            if (isPdf && onSwitchPdfToReflow != null) {
+                                OutlinedButton(
+                                    onClick = onSwitchPdfToReflow,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("PDF 文字重排", fontSize = 12.sp) }
+                            }
                         }
                     }
                 }
 
                 Surface(
                     tonalElevation = 8.dp,
-                    shadowElevation = 8.dp,
-                    modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).clickable(enabled = false) {}
+                    shadowElevation = 10.dp,
+                    shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = (winHeight * 0.58f).coerceAtLeast(200.dp))
+                        .align(Alignment.BottomCenter)
+                        .clickable(enabled = false) {}
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = if (isCompactWindow) 12.dp else 20.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        // Slider + Online Prev/Next Chapter + Spread +/-1 Shift
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            if (onSwitchOnlineChapter != null) {
-                                OutlinedButton(
-                                    enabled = prevOnlineChapter != null,
-                                    onClick = { prevOnlineChapter?.let(onSwitchOnlineChapter) }
-                                ) { Text("上一話") }
-                            }
-
-                            if (isDualPage) {
-                                OutlinedButton(
-                                    enabled = currentPageIdx > 0,
-                                    onClick = { shiftSingle(-1) }
-                                ) { Text("跨頁-1頁") }
-                            }
-
+                        // Full-width Page Slider
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Slider(
                                 value = currentPageIdx.toFloat(),
                                 onValueChange = { v ->
@@ -645,96 +661,121 @@ fun UnifiedComicReaderScreen(
                                 valueRange = 0f..(totalPages - 1).coerceAtLeast(1).toFloat(),
                                 modifier = Modifier.weight(1f)
                             )
-
-                            Text("${currentPageIdx + 1} / ${totalPages.coerceAtLeast(1)}", style = MaterialTheme.typography.labelMedium)
-
-                            if (isDualPage) {
-                                OutlinedButton(
-                                    enabled = currentPageIdx + 1 < totalPages,
-                                    onClick = { shiftSingle(+1) }
-                                ) { Text("跨頁+1頁") }
-                            }
-
-                            if (onSwitchOnlineChapter != null) {
-                                OutlinedButton(
-                                    enabled = nextOnlineChapter != null,
-                                    onClick = { nextOnlineChapter?.let(onSwitchOnlineChapter) }
-                                ) { Text("下一話") }
-                            }
-                        }
-
-                        // DualPage, Animation, Spine Shadow, Reading Direction
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            DualPageMode.entries.forEach { dm ->
-                                FilterChip(
-                                    selected = settings.dualPageMode == dm,
-                                    onClick = { onUpdateSettings(settings.copy(dualPageMode = dm)) },
-                                    label = { Text(dm.label) }
-                                )
-                            }
-                            VerticalDivider(modifier = Modifier.height(22.dp))
-                            PageTurnAnimation.entries.forEach { anim ->
-                                FilterChip(
-                                    selected = settings.pageTurnAnimation == anim,
-                                    onClick = { onUpdateSettings(settings.copy(pageTurnAnimation = anim)) },
-                                    label = { Text(anim.label) }
-                                )
-                            }
-                            FilterChip(
-                                selected = settings.showSpineShadow,
-                                onClick = { onUpdateSettings(settings.copy(showSpineShadow = !settings.showSpineShadow)) },
-                                label = { Text("書脊陰影") }
+                            Text(
+                                "${currentPageIdx + 1}/${totalPages.coerceAtLeast(1)}",
+                                style = MaterialTheme.typography.labelMedium
                             )
-                            if (!isPdf) {
-                                VerticalDivider(modifier = Modifier.height(22.dp))
-                                FilterChip(
-                                    selected = settings.comicRtl,
-                                    onClick = { onUpdateSettings(settings.copy(comicRtl = true)) },
-                                    label = { Text("右翻左（日漫）") }
-                                )
-                                FilterChip(
-                                    selected = !settings.comicRtl,
-                                    onClick = { onUpdateSettings(settings.copy(comicRtl = false)) },
-                                    label = { Text("左翻右") }
-                                )
+                        }
+
+                        // Chapter & Spread Shift Action Row (Wraps cleanly!)
+                        if (onSwitchOnlineChapter != null || isDualPage) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                if (onSwitchOnlineChapter != null) {
+                                    OutlinedButton(
+                                        enabled = prevOnlineChapter != null,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        onClick = { prevOnlineChapter?.let(onSwitchOnlineChapter) }
+                                    ) { Text("上一話", fontSize = 12.sp) }
+                                }
+                                if (isDualPage) {
+                                    OutlinedButton(
+                                        enabled = currentPageIdx > 0,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        onClick = { shiftSingle(-1) }
+                                    ) { Text("跨頁-1頁", fontSize = 12.sp) }
+                                    OutlinedButton(
+                                        enabled = currentPageIdx + 1 < totalPages,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        onClick = { shiftSingle(+1) }
+                                    ) { Text("跨頁+1頁", fontSize = 12.sp) }
+                                }
+                                if (onSwitchOnlineChapter != null) {
+                                    OutlinedButton(
+                                        enabled = nextOnlineChapter != null,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        onClick = { nextOnlineChapter?.let(onSwitchOnlineChapter) }
+                                    ) { Text("下一話", fontSize = 12.sp) }
+                                }
                             }
                         }
 
-                        // Themes & PDF Specific Options
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        HorizontalDivider()
+
+                        // Scrollable Settings Body
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            ReaderTheme.entries.forEach { th ->
+                            SettingChipSection("分頁與翻頁方向") {
+                                DualPageMode.entries.forEach { dm ->
+                                    FilterChip(
+                                        selected = settings.dualPageMode == dm,
+                                        onClick = { onUpdateSettings(settings.copy(dualPageMode = dm)) },
+                                        label = { Text(dm.label, fontSize = 12.sp) }
+                                    )
+                                }
+                                if (!isPdf) {
+                                    FilterChip(
+                                        selected = settings.comicRtl,
+                                        onClick = { onUpdateSettings(settings.copy(comicRtl = true)) },
+                                        label = { Text("右翻左（日漫）", fontSize = 12.sp) }
+                                    )
+                                    FilterChip(
+                                        selected = !settings.comicRtl,
+                                        onClick = { onUpdateSettings(settings.copy(comicRtl = false)) },
+                                        label = { Text("左翻右", fontSize = 12.sp) }
+                                    )
+                                }
+                            }
+
+                            SettingChipSection("翻頁動畫與書脊") {
+                                PageTurnAnimation.entries.forEach { anim ->
+                                    FilterChip(
+                                        selected = settings.pageTurnAnimation == anim,
+                                        onClick = { onUpdateSettings(settings.copy(pageTurnAnimation = anim)) },
+                                        label = { Text(anim.label, fontSize = 12.sp) }
+                                    )
+                                }
                                 FilterChip(
-                                    selected = if (th == ReaderTheme.EINK) settings.eInkMode else (!settings.eInkMode && settings.theme == th),
-                                    onClick = {
-                                        if (th == ReaderTheme.EINK) {
-                                            onUpdateSettings(settings.copy(eInkMode = !settings.eInkMode))
-                                        } else {
-                                            onUpdateSettings(settings.copy(eInkMode = false, theme = th))
-                                        }
-                                    },
-                                    label = { Text(th.label) }
+                                    selected = settings.showSpineShadow,
+                                    onClick = { onUpdateSettings(settings.copy(showSpineShadow = !settings.showSpineShadow)) },
+                                    label = { Text("書脊陰影", fontSize = 12.sp) }
                                 )
                             }
-                            if (isPdf) {
-                                Spacer(Modifier.weight(1f))
-                                FilterChip(
-                                    selected = settings.pdfAutoCrop,
-                                    onClick = { onUpdateSettings(settings.copy(pdfAutoCrop = !settings.pdfAutoCrop)) },
-                                    label = { Text("自動裁切白邊") }
-                                )
-                                FilterChip(
-                                    selected = settings.pdfNightInvert,
-                                    onClick = { onUpdateSettings(settings.copy(pdfNightInvert = !settings.pdfNightInvert)) },
-                                    label = { Text("PDF 夜間反相") }
-                                )
+
+                            SettingChipSection(if (isPdf) "閱讀主題與 PDF 選項" else "閱讀主題") {
+                                ReaderTheme.entries.forEach { th ->
+                                    FilterChip(
+                                        selected = if (th == ReaderTheme.EINK) settings.eInkMode else (!settings.eInkMode && settings.theme == th),
+                                        onClick = {
+                                            if (th == ReaderTheme.EINK) {
+                                                onUpdateSettings(settings.copy(eInkMode = !settings.eInkMode))
+                                            } else {
+                                                onUpdateSettings(settings.copy(eInkMode = false, theme = th))
+                                            }
+                                        },
+                                        label = { Text(th.label, fontSize = 12.sp) }
+                                    )
+                                }
+                                if (isPdf) {
+                                    FilterChip(
+                                        selected = settings.pdfAutoCrop,
+                                        onClick = { onUpdateSettings(settings.copy(pdfAutoCrop = !settings.pdfAutoCrop)) },
+                                        label = { Text("自動裁切白邊", fontSize = 12.sp) }
+                                    )
+                                    FilterChip(
+                                        selected = settings.pdfNightInvert,
+                                        onClick = { onUpdateSettings(settings.copy(pdfNightInvert = !settings.pdfNightInvert)) },
+                                        label = { Text("PDF 夜間反相", fontSize = 12.sp) }
+                                    )
+                                }
                             }
                         }
                     }
@@ -750,9 +791,9 @@ fun UnifiedComicReaderScreen(
             Surface(
                 color = Color.Black.copy(alpha = 0.78f),
                 shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 28.dp)
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp)
             ) {
-                Text(msg, color = Color.White, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 13.sp)
+                Text(msg, color = Color.White, modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp), fontSize = 12.sp)
             }
         }
     }

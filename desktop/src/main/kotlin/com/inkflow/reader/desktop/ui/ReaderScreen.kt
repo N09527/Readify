@@ -47,7 +47,13 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-@OptIn(ExperimentalMaterial3Api::class)
+private enum class ReaderPanelTab(val label: String) {
+    LAYOUT("排版與分頁"),
+    APPEARANCE("主題與字型"),
+    SPACING("字級與邊距")
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ReaderScreen(
     book: BookItem,
@@ -73,10 +79,10 @@ fun ReaderScreen(
     var pages by remember { mutableStateOf<List<PageContent>>(emptyList()) }
 
     var showMenuOverlay by remember { mutableStateOf(false) }
+    var activePanelTab by remember { mutableStateOf(ReaderPanelTab.LAYOUT) }
     var showTocDialog by remember { mutableStateOf(false) }
     var showBookmarksDialog by remember { mutableStateOf(false) }
     var showSearchDialog by remember { mutableStateOf(false) }
-    var showTypographyDialog by remember { mutableStateOf(false) }
     var showFontsDialog by remember { mutableStateOf(false) }
     var showTapZonesDialog by remember { mutableStateOf(false) }
 
@@ -106,7 +112,6 @@ fun ReaderScreen(
         else ReaderLayoutMetrics.computeDualPage(viewportSize.width, viewportSize.height, density, settings.dualPageMode)
     }
 
-    // Re-paginate whenever chapter, viewport size, or typography settings change
     LaunchedEffect(
         activeChapter?.index,
         activeChapter?.content,
@@ -126,7 +131,7 @@ fun ReaderScreen(
         settings.chineseConvertMode
     ) {
         val ch = activeChapter ?: return@LaunchedEffect
-        if (viewportSize.width < 80 || viewportSize.height < 80) return@LaunchedEffect
+        if (viewportSize.width < 60 || viewportSize.height < 60) return@LaunchedEffect
 
         val computed = withContext(Dispatchers.Default) {
             val metrics = ReaderLayoutMetrics.compute(viewportSize.width, viewportSize.height, density, settings)
@@ -209,7 +214,7 @@ fun ReaderScreen(
     val secondPage = if (isDualPage) pages.getOrNull(pageStartIndex + 1) else null
     val isRtlTurn = settings.writingMode == WritingMode.VERTICAL && settings.verticalNaturalSwipe
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(resolvedTheme.bgColor))
@@ -243,6 +248,9 @@ fun ReaderScreen(
                 }
             }
     ) {
+        val winHeight = maxHeight
+        val isCompactWindow = maxWidth < 520.dp
+
         if (isLoading) {
             Column(
                 modifier = Modifier.align(Alignment.Center),
@@ -286,7 +294,7 @@ fun ReaderScreen(
             }
         }
 
-        // Top & Bottom Reader Control Overlay
+        // Responsive Top & Bottom Reader Control Overlay (100% usable even at 280dp window width!)
         if (showMenuOverlay) {
             Box(
                 modifier = Modifier
@@ -296,7 +304,7 @@ fun ReaderScreen(
                         indication = null
                     ) { showMenuOverlay = false }
             ) {
-                // Top Bar
+                // Adaptive Top Header
                 Surface(
                     tonalElevation = 6.dp,
                     shadowElevation = 6.dp,
@@ -305,90 +313,122 @@ fun ReaderScreen(
                         .align(Alignment.TopCenter)
                         .clickable(enabled = false) {}
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回書架")
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(book.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                activeChapter?.title.orEmpty(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (onSwitchPdfToVisual != null) {
-                            OutlinedButton(onClick = onSwitchPdfToVisual) {
-                                Text("切回 PDF 原版面")
+                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回書架")
                             }
-                        }
-                        OutlinedButton(onClick = { showTocDialog = true }) {
-                            Icon(Icons.AutoMirrored.Filled.FormatListBulleted, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("目錄")
-                        }
-                        OutlinedButton(onClick = { showSearchDialog = true }) {
-                            Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("全文搜尋")
-                        }
-                        OutlinedButton(onClick = {
-                            val ch = activeChapter
-                            if (ch != null) {
-                                val snippet = firstPage?.lines?.joinToString("") { it.text }?.take(48).orEmpty()
-                                val bm = BookmarkItem(
-                                    id = UUID.randomUUID().toString(),
-                                    bookId = book.id,
-                                    chapterIndex = chapterIndex,
-                                    chapterTitle = ch.title,
-                                    charOffset = firstPage?.startOffset ?: 0,
-                                    preview = snippet
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    book.title,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = if (isCompactWindow) 14.sp else 16.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                                repository.addBookmark(bm)
-                                bookmarks = repository.loadBookmarksForBook(book.id)
-                                snackMessage = "已加入書籤"
+                                Text(
+                                    activeChapter?.title.orEmpty(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-                        }) {
-                            Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("加書籤")
+                            IconButton(onClick = { showMenuOverlay = false }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Default.Close, contentDescription = "關閉選單")
+                            }
                         }
-                        OutlinedButton(onClick = { showBookmarksDialog = true }) {
-                            Text("書籤 (${bookmarks.size})")
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { showTocDialog = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.FormatListBulleted, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("目錄", fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { showSearchDialog = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("搜尋", fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val ch = activeChapter
+                                    if (ch != null) {
+                                        val snippet = firstPage?.lines?.joinToString("") { it.text }?.take(48).orEmpty()
+                                        val bm = BookmarkItem(
+                                            id = UUID.randomUUID().toString(),
+                                            bookId = book.id,
+                                            chapterIndex = chapterIndex,
+                                            chapterTitle = ch.title,
+                                            charOffset = firstPage?.startOffset ?: 0,
+                                            preview = snippet
+                                        )
+                                        repository.addBookmark(bm)
+                                        bookmarks = repository.loadBookmarksForBook(book.id)
+                                        snackMessage = "已加入書籤"
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("加書籤", fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { showBookmarksDialog = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text("書籤 (${bookmarks.size})", fontSize = 12.sp)
+                            }
+                            if (onSwitchPdfToVisual != null) {
+                                OutlinedButton(
+                                    onClick = onSwitchPdfToVisual,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text("PDF 原版面", fontSize = 12.sp)
+                                }
+                            }
                         }
                     }
                 }
 
-                // Bottom Control Panel
+                // Adaptive Bottom Sheet Control Panel (Scrollable, Wrapping, Tabbed)
                 Surface(
                     tonalElevation = 8.dp,
-                    shadowElevation = 8.dp,
+                    shadowElevation = 10.dp,
+                    shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(max = (winHeight * 0.62f).coerceAtLeast(220.dp))
                         .align(Alignment.BottomCenter)
                         .clickable(enabled = false) {}
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = if (isCompactWindow) 12.dp else 20.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        // Page Slider within chapter + Chapter buttons
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedButton(
-                                enabled = chapterIndex > 0,
-                                onClick = {
-                                    chapterIndex = (chapterIndex - 1).coerceAtLeast(0)
-                                    anchorCharOffset = 0
-                                    pageStartIndex = 0
-                                }
-                            ) { Text("上一章") }
-
+                        // Full-width Page Slider + Chapter Navigation Row
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Slider(
                                 value = pageStartIndex.toFloat(),
                                 onValueChange = { v ->
@@ -399,99 +439,209 @@ fun ReaderScreen(
                                 valueRange = 0f..(pages.size - 1).coerceAtLeast(1).toFloat(),
                                 modifier = Modifier.weight(1f)
                             )
-
                             Text(
-                                "${pageStartIndex + 1} / ${pages.size.coerceAtLeast(1)}",
+                                "${pageStartIndex + 1}/${pages.size.coerceAtLeast(1)}",
                                 style = MaterialTheme.typography.labelMedium
                             )
+                        }
+
+                        // Chapter Jump & Panel Category Selector (FlowRow so it never overflows!)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                enabled = chapterIndex > 0,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                onClick = {
+                                    chapterIndex = (chapterIndex - 1).coerceAtLeast(0)
+                                    anchorCharOffset = 0
+                                    pageStartIndex = 0
+                                }
+                            ) { Text("上一章", fontSize = 12.sp) }
 
                             OutlinedButton(
                                 enabled = chapterIndex + 1 < chapters.size,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                 onClick = {
                                     chapterIndex = (chapterIndex + 1).coerceAtMost(chapters.lastIndex)
                                     anchorCharOffset = 0
                                     pageStartIndex = 0
                                 }
-                            ) { Text("下一章") }
+                            ) { Text("下一章", fontSize = 12.sp) }
+
+                            ReaderPanelTab.entries.forEach { tab ->
+                                FilterChip(
+                                    selected = activePanelTab == tab,
+                                    onClick = { activePanelTab = tab },
+                                    label = { Text(tab.label, fontSize = 12.sp) }
+                                )
+                            }
                         }
 
-                        // Quick Row: WritingMode, DualPage, Animation, SpineShadow, OpenCC, Theme
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            WritingMode.entries.forEach { wm ->
-                                FilterChip(
-                                    selected = settings.writingMode == wm,
-                                    onClick = {
-                                        val nextZones = if (wm == WritingMode.VERTICAL) {
-                                            ReaderSettings.defaultVerticalTapZones()
-                                        } else {
-                                            ReaderSettings.defaultHorizontalTapZones()
-                                        }
-                                        onUpdateSettings(settings.copy(writingMode = wm, tapZones = nextZones))
-                                    },
-                                    label = { Text(wm.label) }
-                                )
-                            }
-                            VerticalDivider(modifier = Modifier.height(22.dp))
-                            DualPageMode.entries.forEach { dm ->
-                                FilterChip(
-                                    selected = settings.dualPageMode == dm,
-                                    onClick = { onUpdateSettings(settings.copy(dualPageMode = dm)) },
-                                    label = { Text(dm.label) }
-                                )
-                            }
-                            VerticalDivider(modifier = Modifier.height(22.dp))
-                            PageTurnAnimation.entries.forEach { anim ->
-                                FilterChip(
-                                    selected = settings.pageTurnAnimation == anim,
-                                    onClick = { onUpdateSettings(settings.copy(pageTurnAnimation = anim)) },
-                                    label = { Text(anim.label) }
-                                )
-                            }
-                            FilterChip(
-                                selected = settings.showSpineShadow,
-                                onClick = { onUpdateSettings(settings.copy(showSpineShadow = !settings.showSpineShadow)) },
-                                label = { Text("書脊陰影") }
-                            )
-                        }
+                        HorizontalDivider()
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        // Scrollable Tab Body (100% reachable even in tiny windows!)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            ReaderTheme.entries.forEach { th ->
-                                FilterChip(
-                                    selected = if (th == ReaderTheme.EINK) settings.eInkMode else (!settings.eInkMode && settings.theme == th),
-                                    onClick = {
-                                        if (th == ReaderTheme.EINK) {
-                                            onUpdateSettings(settings.copy(eInkMode = !settings.eInkMode))
-                                        } else {
-                                            onUpdateSettings(settings.copy(eInkMode = false, theme = th))
+                            when (activePanelTab) {
+                                ReaderPanelTab.LAYOUT -> {
+                                    SettingChipSection("書寫方向") {
+                                        WritingMode.entries.forEach { wm ->
+                                            FilterChip(
+                                                selected = settings.writingMode == wm,
+                                                onClick = {
+                                                    val nextZones = if (wm == WritingMode.VERTICAL) {
+                                                        ReaderSettings.defaultVerticalTapZones()
+                                                    } else {
+                                                        ReaderSettings.defaultHorizontalTapZones()
+                                                    }
+                                                    onUpdateSettings(settings.copy(writingMode = wm, tapZones = nextZones))
+                                                },
+                                                label = { Text(wm.label, fontSize = 12.sp) }
+                                            )
                                         }
-                                    },
-                                    label = { Text(th.label) }
-                                )
-                            }
-                            Spacer(Modifier.weight(1f))
-                            ChineseConvertMode.entries.forEach { cc ->
-                                FilterChip(
-                                    selected = settings.chineseConvertMode == cc,
-                                    onClick = { onUpdateSettings(settings.copy(chineseConvertMode = cc)) },
-                                    label = { Text(cc.label) }
-                                )
-                            }
-                            Button(onClick = { showTypographyDialog = true }) {
-                                Text("字級與版面細節")
-                            }
-                            OutlinedButton(onClick = { showFontsDialog = true }) {
-                                Text("字型：${settings.customFontName ?: "系統預設"}")
-                            }
-                            OutlinedButton(onClick = { showTapZonesDialog = true }) {
-                                Text("九宮格點擊")
+                                    }
+
+                                    SettingChipSection("分頁模式（視窗拉寬自動切換單／雙頁）") {
+                                        DualPageMode.entries.forEach { dm ->
+                                            FilterChip(
+                                                selected = settings.dualPageMode == dm,
+                                                onClick = { onUpdateSettings(settings.copy(dualPageMode = dm)) },
+                                                label = { Text(dm.label, fontSize = 12.sp) }
+                                            )
+                                        }
+                                        FilterChip(
+                                            selected = settings.showSpineShadow,
+                                            onClick = { onUpdateSettings(settings.copy(showSpineShadow = !settings.showSpineShadow)) },
+                                            label = { Text("書脊陰影", fontSize = 12.sp) }
+                                        )
+                                    }
+
+                                    SettingChipSection("翻頁動畫") {
+                                        PageTurnAnimation.entries.forEach { anim ->
+                                            FilterChip(
+                                                selected = settings.pageTurnAnimation == anim,
+                                                onClick = { onUpdateSettings(settings.copy(pageTurnAnimation = anim)) },
+                                                label = { Text(anim.label, fontSize = 12.sp) }
+                                            )
+                                        }
+                                    }
+
+                                    SettingChipSection("繁簡轉換") {
+                                        ChineseConvertMode.entries.forEach { cc ->
+                                            FilterChip(
+                                                selected = settings.chineseConvertMode == cc,
+                                                onClick = { onUpdateSettings(settings.copy(chineseConvertMode = cc)) },
+                                                label = { Text(cc.label, fontSize = 12.sp) }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                ReaderPanelTab.APPEARANCE -> {
+                                    SettingChipSection("閱讀主題") {
+                                        ReaderTheme.entries.forEach { th ->
+                                            FilterChip(
+                                                selected = if (th == ReaderTheme.EINK) settings.eInkMode else (!settings.eInkMode && settings.theme == th),
+                                                onClick = {
+                                                    if (th == ReaderTheme.EINK) {
+                                                        onUpdateSettings(settings.copy(eInkMode = !settings.eInkMode))
+                                                    } else {
+                                                        onUpdateSettings(settings.copy(eInkMode = false, theme = th))
+                                                    }
+                                                },
+                                                label = { Text(th.label, fontSize = 12.sp) }
+                                            )
+                                        }
+                                    }
+
+                                    SettingChipSection("字型與操作區域") {
+                                        Button(
+                                            onClick = { showFontsDialog = true },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Text("字型：${settings.customFontName ?: "系統預設"}", fontSize = 12.sp)
+                                        }
+                                        OutlinedButton(
+                                            onClick = { showTapZonesDialog = true },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Text("自訂九宮格點擊", fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+
+                                ReaderPanelTab.SPACING -> {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalArrangement = Arrangement.Center,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("字級大小：${settings.fontSizeSp.toInt()} sp", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Checkbox(
+                                                checked = settings.fontBold,
+                                                onCheckedChange = { onUpdateSettings(settings.copy(fontBold = it)) }
+                                            )
+                                            Text("文字加粗", fontSize = 12.sp)
+                                        }
+                                    }
+                                    Slider(
+                                        value = settings.fontSizeSp,
+                                        onValueChange = { onUpdateSettings(settings.copy(fontSizeSp = it)) },
+                                        valueRange = 13f..38f
+                                    )
+
+                                    Text("行距倍率：${"%.2f".format(settings.lineSpacingMultiplier)}", fontSize = 13.sp)
+                                    Slider(
+                                        value = settings.lineSpacingMultiplier,
+                                        onValueChange = { onUpdateSettings(settings.copy(lineSpacingMultiplier = it)) },
+                                        valueRange = 1.15f..2.6f
+                                    )
+
+                                    Text("字距：${"%.2f".format(settings.letterSpacingEm)} em", fontSize = 13.sp)
+                                    Slider(
+                                        value = settings.letterSpacingEm,
+                                        onValueChange = { onUpdateSettings(settings.copy(letterSpacingEm = it)) },
+                                        valueRange = 0f..0.35f
+                                    )
+
+                                    Text("段落間距：${"%.2f".format(settings.paragraphSpacingEm)} em", fontSize = 13.sp)
+                                    Slider(
+                                        value = settings.paragraphSpacingEm,
+                                        onValueChange = { onUpdateSettings(settings.copy(paragraphSpacingEm = it)) },
+                                        valueRange = 0f..1.5f
+                                    )
+
+                                    Text("段首縮排：${settings.paragraphIndentChars} 字", fontSize = 13.sp)
+                                    Slider(
+                                        value = settings.paragraphIndentChars.toFloat(),
+                                        onValueChange = { onUpdateSettings(settings.copy(paragraphIndentChars = it.toInt())) },
+                                        valueRange = 0f..4f,
+                                        steps = 3
+                                    )
+
+                                    Text("左右邊距：${settings.marginHorizontalDp.toInt()} dp", fontSize = 13.sp)
+                                    Slider(
+                                        value = settings.marginHorizontalDp,
+                                        onValueChange = { onUpdateSettings(settings.copy(marginHorizontalDp = it)) },
+                                        valueRange = 6f..72f
+                                    )
+
+                                    Text("上下邊距：${settings.marginVerticalDp.toInt()} dp", fontSize = 13.sp)
+                                    Slider(
+                                        value = settings.marginVerticalDp,
+                                        onValueChange = { onUpdateSettings(settings.copy(marginVerticalDp = it)) },
+                                        valueRange = 6f..64f
+                                    )
+                                }
                             }
                         }
                     }
@@ -507,329 +657,272 @@ fun ReaderScreen(
             Surface(
                 color = Color.Black.copy(alpha = 0.78f),
                 shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 28.dp)
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp)
             ) {
-                Text(msg, color = Color.White, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 13.sp)
+                Text(msg, color = Color.White, modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp), fontSize = 12.sp)
             }
         }
     }
 
-    // TOC Dialog
+    // TOC Dialog (Responsive)
     if (showTocDialog) {
-        AlertDialog(
+        ResponsiveModalDialog(
+            title = "章節目錄（共 ${chapters.size} 章）",
             onDismissRequest = { showTocDialog = false },
-            title = { Text("章節目錄（共 ${chapters.size} 章）") },
-            text = {
-                LazyColumn(modifier = Modifier.width(480.dp).heightIn(max = 440.dp)) {
-                    itemsIndexed(chapters) { idx, ch ->
-                        val titleConv = ChineseConverter.convert(ch.title, settings.chineseConvertMode)
+            scrollableBody = false,
+            buttons = {
+                TextButton(onClick = { showTocDialog = false }) { Text("關閉") }
+            }
+        ) {
+            LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp)) {
+                itemsIndexed(chapters) { idx, ch ->
+                    val titleConv = ChineseConverter.convert(ch.title, settings.chineseConvertMode)
+                    ListItem(
+                        headlineContent = {
+                            Text(
+                                titleConv,
+                                fontWeight = if (idx == chapterIndex) FontWeight.Bold else FontWeight.Normal,
+                                color = if (idx == chapterIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                fontSize = 13.sp
+                            )
+                        },
+                        modifier = Modifier.clickable {
+                            chapterIndex = idx
+                            anchorCharOffset = 0
+                            pageStartIndex = 0
+                            repository.updateBookProgress(book.id, idx, 0, ((idx + 0.01f) / chapters.size.coerceAtLeast(1)).coerceIn(0f, 1f))
+                            showTocDialog = false
+                            showMenuOverlay = false
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    // Bookmarks Dialog (Responsive)
+    if (showBookmarksDialog) {
+        ResponsiveModalDialog(
+            title = "本書書籤（${bookmarks.size}）",
+            onDismissRequest = { showBookmarksDialog = false },
+            scrollableBody = false,
+            buttons = {
+                TextButton(onClick = { showBookmarksDialog = false }) { Text("關閉") }
+            }
+        ) {
+            if (bookmarks.isEmpty()) {
+                Text("目前尚無書籤，點擊閱讀選單上方「加書籤」即可記錄位置。", fontSize = 13.sp)
+            } else {
+                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                    items(bookmarks, key = { it.id }) { bm ->
                         ListItem(
-                            headlineContent = {
-                                Text(
-                                    titleConv,
-                                    fontWeight = if (idx == chapterIndex) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (idx == chapterIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                )
+                            headlineContent = { Text(bm.chapterTitle, fontWeight = FontWeight.SemiBold, fontSize = 13.sp) },
+                            supportingContent = { Text(bm.preview, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 12.sp) },
+                            trailingContent = {
+                                IconButton(onClick = {
+                                    repository.deleteBookmark(bm.id)
+                                    bookmarks = repository.loadBookmarksForBook(book.id)
+                                }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "刪除書籤")
+                                }
                             },
                             modifier = Modifier.clickable {
-                                chapterIndex = idx
-                                anchorCharOffset = 0
-                                pageStartIndex = 0
-                                repository.updateBookProgress(book.id, idx, 0, ((idx + 0.01f) / chapters.size.coerceAtLeast(1)).coerceIn(0f, 1f))
-                                showTocDialog = false
+                                chapterIndex = bm.chapterIndex.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
+                                anchorCharOffset = bm.charOffset
+                                showBookmarksDialog = false
                                 showMenuOverlay = false
                             }
                         )
                     }
                 }
-            },
-            confirmButton = { TextButton(onClick = { showTocDialog = false }) { Text("關閉") } }
-        )
+            }
+        }
     }
 
-    // Bookmarks Dialog
-    if (showBookmarksDialog) {
-        AlertDialog(
-            onDismissRequest = { showBookmarksDialog = false },
-            title = { Text("本書書籤（${bookmarks.size}）") },
-            text = {
-                if (bookmarks.isEmpty()) {
-                    Text("目前尚無書籤，點擊閱讀選單右上角「加書籤」即可記錄位置。")
-                } else {
-                    LazyColumn(modifier = Modifier.width(480.dp).heightIn(max = 400.dp)) {
-                        items(bookmarks, key = { it.id }) { bm ->
-                            ListItem(
-                                headlineContent = { Text(bm.chapterTitle, fontWeight = FontWeight.SemiBold) },
-                                supportingContent = { Text(bm.preview, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                                trailingContent = {
-                                    IconButton(onClick = {
-                                        repository.deleteBookmark(bm.id)
-                                        bookmarks = repository.loadBookmarksForBook(book.id)
-                                    }) {
-                                        Icon(Icons.Default.Delete, contentDescription = "刪除書籤")
-                                    }
-                                },
-                                modifier = Modifier.clickable {
-                                    chapterIndex = bm.chapterIndex.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
-                                    anchorCharOffset = bm.charOffset
-                                    showBookmarksDialog = false
-                                    showMenuOverlay = false
-                                }
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showBookmarksDialog = false }) { Text("關閉") } }
-        )
-    }
-
-    // Full-Text Search Dialog
+    // Full-Text Search Dialog (Responsive)
     if (showSearchDialog) {
         var keyword by remember { mutableStateOf("") }
         var hits by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
-        AlertDialog(
+        ResponsiveModalDialog(
+            title = "全書內容搜尋",
             onDismissRequest = { showSearchDialog = false },
-            title = { Text("全書內容搜尋") },
-            text = {
-                Column(modifier = Modifier.width(500.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
-                            value = keyword,
-                            onValueChange = { keyword = it },
-                            label = { Text("輸入搜尋關鍵字") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(
-                            enabled = keyword.trim().isNotEmpty(),
-                            onClick = {
-                                val q = keyword.trim()
-                                scope.launch {
-                                    val found = withContext(Dispatchers.Default) {
-                                        val res = mutableListOf<SearchHit>()
-                                        for (ch in chapters) {
-                                            val text = ChineseConverter.convert(ch.content, settings.chineseConvertMode)
-                                            var idx = text.indexOf(q, ignoreCase = true)
-                                            while (idx >= 0 && res.size < 150) {
-                                                val s0 = (idx - 18).coerceAtLeast(0)
-                                                val s1 = (idx + q.length + 28).coerceAtMost(text.length)
-                                                res.add(
-                                                    SearchHit(
-                                                        chapterIndex = ch.index,
-                                                        chapterTitle = ChineseConverter.convert(ch.title, settings.chineseConvertMode),
-                                                        charOffset = idx,
-                                                        snippet = text.substring(s0, s1).replace('\n', ' ')
-                                                    )
+            scrollableBody = false,
+            buttons = {
+                TextButton(onClick = { showSearchDialog = false }) { Text("關閉") }
+            }
+        ) {
+            OutlinedTextField(
+                value = keyword,
+                onValueChange = { keyword = it },
+                label = { Text("輸入關鍵字") },
+                singleLine = true,
+                trailingIcon = {
+                    IconButton(
+                        enabled = keyword.trim().isNotEmpty(),
+                        onClick = {
+                            val q = keyword.trim()
+                            scope.launch {
+                                val found = withContext(Dispatchers.Default) {
+                                    val res = mutableListOf<SearchHit>()
+                                    for (ch in chapters) {
+                                        val text = ChineseConverter.convert(ch.content, settings.chineseConvertMode)
+                                        var idx = text.indexOf(q, ignoreCase = true)
+                                        while (idx >= 0 && res.size < 150) {
+                                            val s0 = (idx - 16).coerceAtLeast(0)
+                                            val s1 = (idx + q.length + 24).coerceAtMost(text.length)
+                                            res.add(
+                                                SearchHit(
+                                                    chapterIndex = ch.index,
+                                                    chapterTitle = ChineseConverter.convert(ch.title, settings.chineseConvertMode),
+                                                    charOffset = idx,
+                                                    snippet = text.substring(s0, s1).replace('\n', ' ')
                                                 )
-                                                idx = text.indexOf(q, idx + q.length, ignoreCase = true)
-                                            }
-                                            if (res.size >= 150) break
+                                            )
+                                            idx = text.indexOf(q, idx + q.length, ignoreCase = true)
                                         }
-                                        res
+                                        if (res.size >= 150) break
                                     }
-                                    hits = found
+                                    res
                                 }
+                                hits = found
                             }
-                        ) { Text("搜尋") }
-                    }
-                    LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
-                        items(hits) { h ->
-                            ListItem(
-                                headlineContent = { Text(h.chapterTitle, fontWeight = FontWeight.SemiBold, fontSize = 13.sp) },
-                                supportingContent = { Text(h.snippet, fontSize = 12.sp) },
-                                modifier = Modifier.clickable {
-                                    chapterIndex = h.chapterIndex
-                                    anchorCharOffset = h.charOffset
-                                    showSearchDialog = false
-                                    showMenuOverlay = false
-                                }
-                            )
                         }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showSearchDialog = false }) { Text("關閉") } }
-        )
-    }
-
-    // Typography & Margins Dialog
-    if (showTypographyDialog) {
-        AlertDialog(
-            onDismissRequest = { showTypographyDialog = false },
-            title = { Text("字級、行距與頁邊距微調") },
-            text = {
-                Column(
-                    modifier = Modifier.width(460.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("字級大小：${settings.fontSizeSp.toInt()} sp")
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = settings.fontBold, onCheckedChange = { onUpdateSettings(settings.copy(fontBold = it)) })
-                            Text("文字加粗")
+                    ) { Icon(Icons.Default.Search, contentDescription = "執行搜尋") }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+            LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+                items(hits) { h ->
+                    ListItem(
+                        headlineContent = { Text(h.chapterTitle, fontWeight = FontWeight.SemiBold, fontSize = 13.sp) },
+                        supportingContent = { Text(h.snippet, fontSize = 12.sp) },
+                        modifier = Modifier.clickable {
+                            chapterIndex = h.chapterIndex
+                            anchorCharOffset = h.charOffset
+                            showSearchDialog = false
+                            showMenuOverlay = false
                         }
-                    }
-                    Slider(
-                        value = settings.fontSizeSp,
-                        onValueChange = { onUpdateSettings(settings.copy(fontSizeSp = it)) },
-                        valueRange = 13f..38f
-                    )
-
-                    Text("行距倍率：${"%.2f".format(settings.lineSpacingMultiplier)}")
-                    Slider(
-                        value = settings.lineSpacingMultiplier,
-                        onValueChange = { onUpdateSettings(settings.copy(lineSpacingMultiplier = it)) },
-                        valueRange = 1.15f..2.6f
-                    )
-
-                    Text("字距：${"%.2f".format(settings.letterSpacingEm)} em")
-                    Slider(
-                        value = settings.letterSpacingEm,
-                        onValueChange = { onUpdateSettings(settings.copy(letterSpacingEm = it)) },
-                        valueRange = 0f..0.35f
-                    )
-
-                    Text("段落間距：${"%.2f".format(settings.paragraphSpacingEm)} em")
-                    Slider(
-                        value = settings.paragraphSpacingEm,
-                        onValueChange = { onUpdateSettings(settings.copy(paragraphSpacingEm = it)) },
-                        valueRange = 0f..1.5f
-                    )
-
-                    Text("段首縮排：${settings.paragraphIndentChars} 字")
-                    Slider(
-                        value = settings.paragraphIndentChars.toFloat(),
-                        onValueChange = { onUpdateSettings(settings.copy(paragraphIndentChars = it.toInt())) },
-                        valueRange = 0f..4f,
-                        steps = 3
-                    )
-
-                    Text("左右邊距：${settings.marginHorizontalDp.toInt()} dp")
-                    Slider(
-                        value = settings.marginHorizontalDp,
-                        onValueChange = { onUpdateSettings(settings.copy(marginHorizontalDp = it)) },
-                        valueRange = 8f..72f
-                    )
-
-                    Text("上下邊距：${settings.marginVerticalDp.toInt()} dp")
-                    Slider(
-                        value = settings.marginVerticalDp,
-                        onValueChange = { onUpdateSettings(settings.copy(marginVerticalDp = it)) },
-                        valueRange = 8f..64f
                     )
                 }
-            },
-            confirmButton = { TextButton(onClick = { showTypographyDialog = false }) { Text("完成") } }
-        )
+            }
+        }
     }
 
-    // Fonts Picker Dialog
+    // Fonts Picker Dialog (Responsive)
     if (showFontsDialog) {
         var availableFonts by remember { mutableStateOf(FontManager.scanAvailableFonts(settings.customFontFolderUri)) }
-        AlertDialog(
+        ResponsiveModalDialog(
+            title = "選擇閱讀字型",
             onDismissRequest = { showFontsDialog = false },
-            title = { Text("選擇閱讀字型") },
-            text = {
-                Column(modifier = Modifier.width(460.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = {
-                            scope.launch {
-                                val f = FileDialogs.pickFontFile() ?: return@launch
-                                runCatching { FontManager.importFontFile(f) }.onSuccess { item ->
-                                    availableFonts = FontManager.scanAvailableFonts(settings.customFontFolderUri)
-                                    onUpdateSettings(settings.copy(customFontPath = item.pathOrUri, customFontName = item.displayName))
-                                }
+            scrollableBody = false,
+            buttons = {
+                TextButton(onClick = { showFontsDialog = false }) { Text("關閉") }
+            }
+        ) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Button(
+                    onClick = {
+                        scope.launch {
+                            val f = FileDialogs.pickFontFile() ?: return@launch
+                            runCatching { FontManager.importFontFile(f) }.onSuccess { item ->
+                                availableFonts = FontManager.scanAvailableFonts(settings.customFontFolderUri)
+                                onUpdateSettings(settings.copy(customFontPath = item.pathOrUri, customFontName = item.displayName))
                             }
-                        }) { Text("匯入字型檔 (.ttf/.otf/.ttc)") }
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) { Text("匯入字型檔", fontSize = 12.sp) }
 
-                        OutlinedButton(onClick = {
-                            scope.launch {
-                                val dir = FileDialogs.pickDirectory(title = "選擇自訂字型掃描資料夾") ?: return@launch
-                                onUpdateSettings(settings.copy(customFontFolderUri = dir.absolutePath))
-                                availableFonts = FontManager.scanAvailableFonts(dir.absolutePath)
-                            }
-                        }) { Text("指定字型資料夾") }
-                    }
-                    HorizontalDivider()
-                    LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
-                        item {
-                            ListItem(
-                                headlineContent = {
-                                    Text(
-                                        "系統預設字型",
-                                        fontWeight = if (settings.customFontPath == null) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                },
-                                modifier = Modifier.clickable {
-                                    onUpdateSettings(settings.copy(customFontPath = null, customFontName = null))
-                                    showFontsDialog = false
-                                }
-                            )
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            val dir = FileDialogs.pickDirectory(title = "選擇自訂字型掃描資料夾") ?: return@launch
+                            onUpdateSettings(settings.copy(customFontFolderUri = dir.absolutePath))
+                            availableFonts = FontManager.scanAvailableFonts(dir.absolutePath)
                         }
-                        items(availableFonts) { font ->
-                            val selected = settings.customFontPath == font.pathOrUri
-                            ListItem(
-                                headlineContent = {
-                                    Text(font.displayName, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
-                                },
-                                supportingContent = { Text(font.sourceLabel, fontSize = 11.sp) },
-                                modifier = Modifier.clickable {
-                                    onUpdateSettings(settings.copy(customFontPath = font.pathOrUri, customFontName = font.displayName))
-                                    showFontsDialog = false
-                                }
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) { Text("指定字型資料夾", fontSize = 12.sp) }
+            }
+            HorizontalDivider()
+            LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp)) {
+                item {
+                    ListItem(
+                        headlineContent = {
+                            Text(
+                                "系統預設字型",
+                                fontWeight = if (settings.customFontPath == null) FontWeight.Bold else FontWeight.Normal,
+                                fontSize = 13.sp
                             )
+                        },
+                        modifier = Modifier.clickable {
+                            onUpdateSettings(settings.copy(customFontPath = null, customFontName = null))
+                            showFontsDialog = false
                         }
-                    }
+                    )
                 }
-            },
-            confirmButton = { TextButton(onClick = { showFontsDialog = false }) { Text("關閉") } }
-        )
+                items(availableFonts) { font ->
+                    val selected = settings.customFontPath == font.pathOrUri
+                    ListItem(
+                        headlineContent = {
+                            Text(font.displayName, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, fontSize = 13.sp)
+                        },
+                        supportingContent = { Text(font.sourceLabel, fontSize = 11.sp) },
+                        modifier = Modifier.clickable {
+                            onUpdateSettings(settings.copy(customFontPath = font.pathOrUri, customFontName = font.displayName))
+                            showFontsDialog = false
+                        }
+                    )
+                }
+            }
+        }
     }
 
-    // 9-Grid Tap Zones Customization Dialog
+    // 9-Grid Tap Zones Customization Dialog (Responsive)
     if (showTapZonesDialog) {
-        AlertDialog(
+        ResponsiveModalDialog(
+            title = "自訂九宮格點擊區域",
             onDismissRequest = { showTapZonesDialog = false },
-            title = { Text("自訂九宮格滑鼠點擊翻頁區域") },
-            text = {
-                Column(modifier = Modifier.width(380.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("點擊格子可循環切換「上一頁 / 下一頁 / 選單」：", style = MaterialTheme.typography.bodySmall)
-                    for (r in 0 until 3) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            for (c in 0 until 3) {
-                                val idx = r * 3 + c
-                                val action = settings.tapZones.getOrElse(idx) { TapAction.TOGGLE_MENU }
-                                OutlinedButton(
-                                    onClick = {
-                                        val nextAction = when (action) {
-                                            TapAction.PREV_PAGE -> TapAction.TOGGLE_MENU
-                                            TapAction.TOGGLE_MENU -> TapAction.NEXT_PAGE
-                                            TapAction.NEXT_PAGE -> TapAction.PREV_PAGE
-                                        }
-                                        val mutable = settings.tapZones.toMutableList()
-                                        while (mutable.size < 9) mutable.add(TapAction.TOGGLE_MENU)
-                                        mutable[idx] = nextAction
-                                        onUpdateSettings(settings.copy(tapZones = mutable))
-                                    },
-                                    modifier = Modifier.weight(1f).height(56.dp)
-                                ) {
-                                    Text(action.label, fontSize = 12.sp)
+            buttons = {
+                TextButton(onClick = {
+                    onUpdateSettings(settings.copy(tapZones = ReaderSettings.defaultVerticalTapZones()))
+                }) { Text("直排預設", fontSize = 12.sp) }
+                TextButton(onClick = {
+                    onUpdateSettings(settings.copy(tapZones = ReaderSettings.defaultHorizontalTapZones()))
+                }) { Text("橫排預設", fontSize = 12.sp) }
+                Button(onClick = { showTapZonesDialog = false }) { Text("完成") }
+            }
+        ) {
+            Text("點擊格子可循環切換「上一頁 / 下一頁 / 選單」：", style = MaterialTheme.typography.bodySmall)
+            for (r in 0 until 3) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    for (c in 0 until 3) {
+                        val idx = r * 3 + c
+                        val action = settings.tapZones.getOrElse(idx) { TapAction.TOGGLE_MENU }
+                        OutlinedButton(
+                            onClick = {
+                                val nextAction = when (action) {
+                                    TapAction.PREV_PAGE -> TapAction.TOGGLE_MENU
+                                    TapAction.TOGGLE_MENU -> TapAction.NEXT_PAGE
+                                    TapAction.NEXT_PAGE -> TapAction.PREV_PAGE
                                 }
-                            }
+                                val mutable = settings.tapZones.toMutableList()
+                                while (mutable.size < 9) mutable.add(TapAction.TOGGLE_MENU)
+                                mutable[idx] = nextAction
+                                onUpdateSettings(settings.copy(tapZones = mutable))
+                            },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                            modifier = Modifier.weight(1f).height(48.dp)
+                        ) {
+                            Text(action.label, fontSize = 11.sp, maxLines = 1)
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = {
-                            onUpdateSettings(settings.copy(tapZones = ReaderSettings.defaultVerticalTapZones()))
-                        }) { Text("重設為直排預設") }
-                        TextButton(onClick = {
-                            onUpdateSettings(settings.copy(tapZones = ReaderSettings.defaultHorizontalTapZones()))
-                        }) { Text("重設為橫排預設") }
-                    }
                 }
-            },
-            confirmButton = { TextButton(onClick = { showTapZonesDialog = false }) { Text("完成") } }
-        )
+            }
+        }
     }
 }

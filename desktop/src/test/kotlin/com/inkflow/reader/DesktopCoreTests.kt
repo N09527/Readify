@@ -1,6 +1,7 @@
 package com.inkflow.reader
 
 import com.inkflow.reader.data.AppRepository
+import com.inkflow.reader.engine.ReaderLayoutMetrics
 import com.inkflow.reader.extensions.OnlineKeys
 import com.inkflow.reader.model.*
 import com.inkflow.reader.sync.CloudSyncManager
@@ -11,6 +12,32 @@ import org.junit.jupiter.api.io.TempDir
 import java.io.File
 
 class DesktopCoreTests {
+
+    @Test
+    fun `narrow 280px window layout metrics protect readable text width and fall back to single page`() {
+        val extremeSettings = ReaderSettings(
+            dualPageMode = DualPageMode.DUAL,
+            marginHorizontalDp = 64f,
+            marginVerticalDp = 48f
+        )
+        val narrowMetrics = ReaderLayoutMetrics.compute(
+            widthPx = 280,
+            heightPx = 420,
+            density = 1f,
+            settings = extremeSettings
+        )
+        assertFalse(narrowMetrics.isDualPage, "280dp ultra-narrow window should guard against unreadable dual-page split")
+        assertTrue(narrowMetrics.contentWidthPx >= 150f, "Content width should remain comfortable even with large user margin settings")
+        assertTrue(narrowMetrics.contentHeightPx >= 180f)
+
+        val wideMetrics = ReaderLayoutMetrics.compute(
+            widthPx = 960,
+            heightPx = 700,
+            density = 1f,
+            settings = extremeSettings
+        )
+        assertTrue(wideMetrics.isDualPage)
+    }
 
     @Test
     fun `comic spread math preserves odd and even starting pages without snapping`() {
