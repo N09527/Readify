@@ -9,7 +9,7 @@ plugins {
 }
 
 group = "com.inkflow.reader"
-version = "1.4.0"
+version = "1.4.0.1"
 
 java {
     sourceCompatibility = JavaVersion.VERSION_21
@@ -56,13 +56,14 @@ compose.desktop {
         jvmArgs += listOf(
             "-Xmx2048m",
             "-Dfile.encoding=UTF-8",
-            "-Dreadify.version=1.4.0",
+            "-Dreadify.version=1.4.0.1",
         )
 
         nativeDistributions {
             targetFormats(TargetFormat.Exe, TargetFormat.Msi)
             packageName = "Readify"
-            packageVersion = "1.4.0"
+            // Windows jpackage requires 3-part MAJOR.MINOR.PATCH; Inno Setup carries full 1.4.0.1
+            packageVersion = "1.4.1"
             description = "Readify 電子書與漫畫閱讀器（支援直排、雙頁、擴充來源與跨裝置雲端同步）"
             vendor = "Readify"
             copyright = "Copyright (c) 2026 Readify"

@@ -657,11 +657,29 @@ private fun DrawScope.drawSpreadHeaderFooter(
     isDualPage: Boolean,
     writingMode: WritingMode
 ) {
-    val topY = (marginV * 0.45f).coerceAtLeast(6f * density)
-    val bottomY = (height - (marginV * 0.45f).coerceAtLeast(6f * density) - 16f * density).coerceAtLeast(topY + 20f)
+    val topY = (marginV * 0.45f).coerceAtLeast(4f * density)
+    val bottomY = (height - (marginV * 0.45f).coerceAtLeast(4f * density) - 15f * density).coerceAtLeast(topY + 18f)
+    val availW = (width - 2f * marginH).coerceAtLeast(40f)
+    val widthDp = width / density.coerceAtLeast(0.5f)
 
-    val truncatedTitle = if (bookTitle.length > 26) bookTitle.take(26) + "…" else bookTitle
-    val truncatedChapter = if (chapterTitle.length > 28) chapterTitle.take(28) + "…" else chapterTitle
+    if (widthDp < 360f) {
+        // Ultra-compact narrow window: show single clean header & single clean footer without overlap
+        val compactTop = chapterTitle.ifBlank { bookTitle }.let { if (it.length > 14) it.take(14) + "…" else it }
+        if (compactTop.isNotBlank()) {
+            val m = textMeasurer.measure(compactTop, style = headerStyle, maxLines = 1)
+            drawText(m, topLeft = Offset(marginH, topY))
+        }
+        val compactBottom = if (pageLabel.isNotBlank()) "$chapterProgress · $pageLabel" else chapterProgress
+        if (compactBottom.isNotBlank()) {
+            val m = textMeasurer.measure(compactBottom, style = headerStyle, maxLines = 1)
+            drawText(m, topLeft = Offset((width - marginH - m.size.width).coerceAtLeast(marginH), bottomY))
+        }
+        return
+    }
+
+    val maxChars = ((availW / (13f * density)).toInt() / 2 - 2).coerceIn(6, 28)
+    val truncatedTitle = if (bookTitle.length > maxChars) bookTitle.take(maxChars) + "…" else bookTitle
+    val truncatedChapter = if (chapterTitle.length > maxChars) chapterTitle.take(maxChars) + "…" else chapterTitle
 
     val leftHeaderText = if (isDualPage && writingMode == WritingMode.VERTICAL) truncatedChapter else truncatedTitle
     val rightHeaderText = if (isDualPage && writingMode == WritingMode.VERTICAL) truncatedTitle else truncatedChapter

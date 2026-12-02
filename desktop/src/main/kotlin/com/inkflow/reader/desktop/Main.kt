@@ -312,7 +312,7 @@ fun main(args: Array<String>) {
                 exitApplication()
             },
             state = windowState,
-            title = "Readify v1.4.0 — 跨平台電子書與漫畫閱讀器",
+            title = "Readify v1.4.0.1 — 跨平台電子書與漫畫閱讀器",
             icon = appIconPainter,
             onKeyEvent = { evt ->
                 if (evt.type == KeyEventType.KeyDown && evt.key == Key.DirectionLeft && evt.isAltPressed) {
@@ -324,9 +324,9 @@ fun main(args: Array<String>) {
                 } else false
             }
         ) {
-            // Configure minimum window size & native OS Drag-and-Drop target once
+            // Configure minimum window size (1/3 of previous 860 width -> 280) & native OS Drag-and-Drop target once
             LaunchedEffect(window) {
-                window.minimumSize = Dimension(860, 580)
+                window.minimumSize = Dimension(280, 320)
                 window.dropTarget = DropTarget(
                     window,
                     DnDConstants.ACTION_COPY,

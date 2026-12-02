@@ -19,6 +19,10 @@ on:
         description: "（選填）建置完成後直接上傳 .exe 至指定的既有 Release Tag（例如 v1.4.0）"
         required: false
         default: ""
+      exe_version:
+        description: "（選填）安裝檔版本號標籤（例如 v1.4.0.1，將輸出 Readify-v1.4.0.1-windows-x64-setup.exe）"
+        required: false
+        default: "v1.4.0.1"
 
 permissions:
   contents: write
@@ -122,6 +126,7 @@ jobs:
       - name: Package Windows x64 Setup EXE with Inno Setup
         env:
           UPLOAD_TAG: ${{ inputs.upload_to_tag }}
+          EXE_VERSION: ${{ inputs.exe_version }}
         run: |
           APP_DIR="desktop/build/compose/binaries/main/app/Readify"
           if [ ! -f "$APP_DIR/Readify.exe" ]; then
@@ -144,8 +149,8 @@ jobs:
             exit 1
           fi
 
-          TAG_LABEL="${UPLOAD_TAG:-v1.4.0}"
-          VER_NUM="${TAG_LABEL#v}"
+          VERSION_LABEL="${EXE_VERSION:-v1.4.0.1}"
+          VER_NUM="${VERSION_LABEL#v}"
           OUT_DIR="$(cygpath -w "$GITHUB_WORKSPACE/dist")"
           SRC_WIN="$(cygpath -w "$GITHUB_WORKSPACE/$APP_DIR")"
           ISS_WIN="$(cygpath -w "$GITHUB_WORKSPACE/desktop/installer/readify.iss")"
@@ -171,7 +176,7 @@ jobs:
             exit 1
           fi
           SIZE=$(du -sh "$EXE_PATH" | cut -f1)
-          echo "::notice title=Windows EXE::Built Readify-windows-x64-setup.exe (${SIZE})"
+          echo "::notice title=Windows EXE::Built Readify-windows-x64-setup.exe (${SIZE}, version ${VER_NUM})"
           ls -lh "$GITHUB_WORKSPACE/dist/"
 
       - name: Upload Readify-windows-x64-setup Artifact
@@ -187,8 +192,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           UPLOAD_TAG: ${{ inputs.upload_to_tag }}
+          EXE_VERSION: ${{ inputs.exe_version }}
         run: |
-          TARGET_EXE="$GITHUB_WORKSPACE/dist/Readify-${UPLOAD_TAG}-windows-x64-setup.exe"
+          VERSION_LABEL="${EXE_VERSION:-${UPLOAD_TAG}}"
+          if [[ "$VERSION_LABEL" != v* ]]; then
+            VERSION_LABEL="v${VERSION_LABEL}"
+          fi
+          TARGET_EXE="$GITHUB_WORKSPACE/dist/Readify-${VERSION_LABEL}-windows-x64-setup.exe"
           cp "$GITHUB_WORKSPACE/dist/Readify-windows-x64-setup.exe" "$TARGET_EXE"
           ls -lh "$TARGET_EXE"
           gh release upload "$UPLOAD_TAG" "$TARGET_EXE" --clobber
