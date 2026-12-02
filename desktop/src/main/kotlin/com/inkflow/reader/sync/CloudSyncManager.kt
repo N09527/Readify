@@ -1072,7 +1072,7 @@ class CloudSyncManager(private val repository: AppRepository) {
         return list
     }
 
-    internal fun buildSyncStateJson(
+    private fun buildSyncStateJson(
         books: List<RemoteBookRecord>,
         bookmarks: List<BookmarkItem>,
         deletedBookmarkIds: Set<String>,

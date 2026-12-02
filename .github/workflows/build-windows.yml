@@ -151,12 +151,19 @@ jobs:
           ISS_WIN="$(cygpath -w "$GITHUB_WORKSPACE/desktop/installer/readify.iss")"
 
           mkdir -p "$GITHUB_WORKSPACE/dist"
-          MSYS_NO_PATHCONV=1 "$ISCC" \
+          set -o pipefail
+          if ! MSYS_NO_PATHCONV=1 "$ISCC" \
             "/DMyAppVersion=${VER_NUM}" \
             "/DSourceAppDir=${SRC_WIN}" \
             "/DOutputDirPath=${OUT_DIR}" \
             "/DOutputExeBaseName=Readify-windows-x64-setup" \
-            "$ISS_WIN"
+            "$ISS_WIN" 2>&1 | tee "$GITHUB_WORKSPACE/iscc.log"; then
+            tail -n 20 "$GITHUB_WORKSPACE/iscc.log" | while IFS= read -r line; do
+              clean=$(echo "$line" | tr -d '\r')
+              [ -n "$clean" ] && echo "::error title=Inno Setup::${clean}"
+            done
+            exit 1
+          fi
 
           EXE_PATH="$GITHUB_WORKSPACE/dist/Readify-windows-x64-setup.exe"
           if [ ! -f "$EXE_PATH" ]; then
