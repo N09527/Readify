@@ -1,0 +1,188 @@
+name: Build Windows PC EXE
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "desktop/**"
+      - ".github/workflows/build-windows.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "desktop/**"
+      - ".github/workflows/build-windows.yml"
+  workflow_dispatch:
+    inputs:
+      upload_to_tag:
+        description: "（選填）建置完成後直接上傳 .exe 至指定的既有 Release Tag（例如 v1.4.0）"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-windows-${{ github.ref }}-${{ inputs.upload_to_tag || 'ci' }}
+  cancel-in-progress: true
+
+jobs:
+  build-exe:
+    name: Build & Test Windows x64 Setup EXE
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle 8.14.4
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.4"
+
+      - name: Compute Oneechan desktop host cache key
+        id: host_key
+        run: |
+          HOST_SHA=$(git ls-tree HEAD ios/Vendor/oneechan-runtime | awk '{print $3}')
+          echo "key=readify-win-oneechan-host-v1-${HOST_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached oneechan-extension-host.jar
+        id: host_cache
+        uses: actions/cache@v4
+        with:
+          path: .cache/oneechan-desktop
+          key: ${{ steps.host_key.outputs.key }}
+
+      - name: Build oneechan-extension-host.jar if not cached
+        if: steps.host_cache.outputs.cache-hit != 'true'
+        run: |
+          set -o pipefail
+          (
+            cd ios/Vendor/oneechan-runtime/extension-host
+            chmod +x gradlew
+            ./gradlew --console=plain --no-daemon :host-desktop:shadowJar 2>&1 | tee "$GITHUB_WORKSPACE/host-build.log"
+          )
+          JAR_SRC="ios/Vendor/oneechan-runtime/extension-host/host-desktop/build/libs/oneechan-extension-host.jar"
+          if [ ! -f "$JAR_SRC" ]; then
+            echo "::error title=Extension Host Missing::oneechan-extension-host.jar not found at $JAR_SRC"
+            exit 1
+          fi
+          mkdir -p .cache/oneechan-desktop
+          cp "$JAR_SRC" .cache/oneechan-desktop/oneechan-extension-host.jar
+
+      - name: Report extension host build errors as annotations
+        if: failure() && steps.host_cache.outputs.cache-hit != 'true'
+        run: |
+          if [ -f host-build.log ]; then
+            grep -E '^e: |FAILURE:|What went wrong:|^\* |Execution failed' host-build.log | head -n 20 | while IFS= read -r line; do
+              clean=$(echo "$line" | tr -d '\r')
+              echo "::error title=Oneechan Host Build::${clean}"
+            done
+          fi
+
+      - name: Stage bundled extension host & icons for Compose Desktop
+        run: |
+          mkdir -p desktop/app-resources/common/licenses
+          cp .cache/oneechan-desktop/oneechan-extension-host.jar desktop/app-resources/common/oneechan-extension-host.jar
+          [ -f ios/Vendor/oneechan-runtime/LICENSE ] && cp ios/Vendor/oneechan-runtime/LICENSE desktop/app-resources/common/licenses/oneechan-runtime-LICENSE.txt || true
+          [ -f ios/Vendor/oneechan-runtime/extension-host/vendor/suwayomi/LICENSE ] && cp ios/Vendor/oneechan-runtime/extension-host/vendor/suwayomi/LICENSE desktop/app-resources/common/licenses/suwayomi-LICENSE.txt || true
+          python3 desktop/installer/generate_icon.py desktop/src/main/resources
+          ls -lh desktop/app-resources/common/ desktop/src/main/resources/
+
+      - name: Run Desktop Unit Tests & Create Windows Distributable
+        working-directory: desktop
+        run: |
+          set -o pipefail
+          gradle test createDistributable --no-daemon --stacktrace --console=plain 2>&1 | tee "$GITHUB_WORKSPACE/desktop-build.log"
+
+      - name: Report Desktop Gradle / Kotlin errors as annotations
+        if: failure()
+        run: |
+          if [ -f desktop-build.log ]; then
+            grep -E '^e: |FAILURE:|What went wrong:|^\* |Execution failed for task|Unresolved reference|Type mismatch|Conflicting overloads' desktop-build.log | head -n 25 | while IFS= read -r line; do
+              clean=$(echo "$line" | tr -d '\r')
+              echo "::error title=Windows Desktop Build::${clean}"
+            done
+            tail -n 35 desktop-build.log | tr '\n' ' ' | sed 's/\r//g' | awk '{print "::error title=Desktop Gradle Tail::" substr($0, 1, 900)}'
+          fi
+
+      - name: Package Windows x64 Setup EXE with Inno Setup
+        env:
+          UPLOAD_TAG: ${{ inputs.upload_to_tag }}
+        run: |
+          APP_DIR="desktop/build/compose/binaries/main/app/Readify"
+          if [ ! -f "$APP_DIR/Readify.exe" ]; then
+            echo "::error title=Distributable Missing::Readify.exe not found under $APP_DIR"
+            find desktop/build -maxdepth 5 || true
+            exit 1
+          fi
+          # Ensure extension host jar is also present inside packaged resources
+          if ! find "$APP_DIR" -name "oneechan-extension-host.jar" | grep -q "oneechan-extension-host.jar"; then
+            mkdir -p "$APP_DIR/app/resources"
+            cp .cache/oneechan-desktop/oneechan-extension-host.jar "$APP_DIR/app/resources/oneechan-extension-host.jar"
+          fi
+
+          ISCC="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          if [ ! -f "$ISCC" ]; then
+            choco install innosetup -y --no-progress
+          fi
+          if [ ! -f "$ISCC" ]; then
+            echo "::error title=Inno Setup Missing::ISCC.exe not found at $ISCC"
+            exit 1
+          fi
+
+          TAG_LABEL="${UPLOAD_TAG:-v1.4.0}"
+          VER_NUM="${TAG_LABEL#v}"
+          OUT_DIR="$(cygpath -w "$GITHUB_WORKSPACE/dist")"
+          SRC_WIN="$(cygpath -w "$GITHUB_WORKSPACE/$APP_DIR")"
+          ISS_WIN="$(cygpath -w "$GITHUB_WORKSPACE/desktop/installer/readify.iss")"
+
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          MSYS_NO_PATHCONV=1 "$ISCC" \
+            "/DMyAppVersion=${VER_NUM}" \
+            "/DSourceAppDir=${SRC_WIN}" \
+            "/DOutputDirPath=${OUT_DIR}" \
+            "/DOutputExeBaseName=Readify-windows-x64-setup" \
+            "$ISS_WIN"
+
+          EXE_PATH="$GITHUB_WORKSPACE/dist/Readify-windows-x64-setup.exe"
+          if [ ! -f "$EXE_PATH" ]; then
+            echo "::error title=EXE Missing::Installer EXE not found at $EXE_PATH"
+            exit 1
+          fi
+          SIZE=$(du -sh "$EXE_PATH" | cut -f1)
+          echo "::notice title=Windows EXE::Built Readify-windows-x64-setup.exe (${SIZE})"
+          ls -lh "$GITHUB_WORKSPACE/dist/"
+
+      - name: Upload Readify-windows-x64-setup Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Readify-windows-x64-setup
+          path: dist/Readify-windows-x64-setup.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload EXE directly to existing GitHub Release (when upload_to_tag is set)
+        if: inputs.upload_to_tag != '' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPLOAD_TAG: ${{ inputs.upload_to_tag }}
+        run: |
+          TARGET_EXE="$GITHUB_WORKSPACE/dist/Readify-${UPLOAD_TAG}-windows-x64-setup.exe"
+          cp "$GITHUB_WORKSPACE/dist/Readify-windows-x64-setup.exe" "$TARGET_EXE"
+          ls -lh "$TARGET_EXE"
+          gh release upload "$UPLOAD_TAG" "$TARGET_EXE" --clobber
+          echo "::notice title=Uploaded to Release::Successfully uploaded $(basename "$TARGET_EXE") to release ${UPLOAD_TAG}"
