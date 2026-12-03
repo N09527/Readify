@@ -2,13 +2,16 @@ package com.inkflow.reader.sync
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
+import okio.source
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 
 class GoogleDriveClient(
@@ -24,20 +27,36 @@ class GoogleDriveClient(
     private var cachedRootFolderId: String? = null
     private var cachedBooksFolderId: String? = null
 
-    private suspend fun getValidAccessToken(): String {
+    private suspend fun getValidAccessToken(forceRefresh: Boolean = false): String {
         val now = System.currentTimeMillis()
-        if (config.accessToken.isNotBlank() && (config.tokenExpiresAtMs == 0L || now < config.tokenExpiresAtMs - 60_000L)) {
+        if (!forceRefresh &&
+            config.accessToken.isNotBlank() &&
+            (config.tokenExpiresAtMs == 0L || now < config.tokenExpiresAtMs - 60_000L)
+        ) {
             return config.accessToken
         }
         val refreshed = OAuthPkceHelper.refreshGoogleToken(config).getOrThrow()
         config = config.copy(
             accessToken = refreshed.accessToken,
-            refreshToken = refreshed.refreshToken,
+            refreshToken = refreshed.refreshToken.ifBlank { config.refreshToken },
             tokenExpiresAtMs = refreshed.expiresAtMs
         )
         onTokensUpdated(config)
         return config.accessToken
     }
+
+    private suspend fun <T> withAuthedRetry(opName: String, block: suspend (token: String) -> T): T {
+        val firstToken = getValidAccessToken(forceRefresh = false)
+        return try {
+            block(firstToken)
+        } catch (err: UnauthorizedApiException) {
+            if (config.refreshToken.isBlank()) throw err
+            val newToken = getValidAccessToken(forceRefresh = true)
+            block(newToken)
+        }
+    }
+
+    private class UnauthorizedApiException(message: String) : IllegalStateException(message)
 
     override suspend fun testConnection(): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
@@ -50,59 +69,69 @@ class GoogleDriveClient(
 
     override suspend fun ensureRootFolder(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val token = getValidAccessToken()
-            val rootId = cachedRootFolderId ?: findOrCreateFolder(token, rootFolderName, parentId = null)
-            cachedRootFolderId = rootId
-            val booksId = cachedBooksFolderId ?: findOrCreateFolder(token, "books", parentId = rootId)
-            cachedBooksFolderId = booksId
+            withAuthedRetry("初始化 Google Drive 目錄") { token ->
+                val rootId = cachedRootFolderId ?: findOrCreateFolder(token, rootFolderName, parentId = null)
+                cachedRootFolderId = rootId
+                val booksId = cachedBooksFolderId ?: findOrCreateFolder(token, "books", parentId = rootId)
+                cachedBooksFolderId = booksId
+            }
         }
     }
 
     override suspend fun listFiles(subFolder: String): Result<List<RemoteFileEntry>> = withContext(Dispatchers.IO) {
         runCatching {
             ensureRootFolder().getOrThrow()
-            val token = getValidAccessToken()
-            val folderId = resolveParentFolderId(token, subFolder.trim().trim('/'))
-            val q = "'$folderId' in parents and trashed = false"
-            val url = "https://www.googleapis.com/drive/v3/files" +
-                "?q=${URLEncoder.encode(q, "UTF-8")}" +
-                "&fields=${URLEncoder.encode("files(id,name,size,mimeType)", "UTF-8")}" +
-                "&pageSize=1000"
-            val body = executeJsonGet(token, url)
-            val filesArr = JSONObject(body).optJSONArray("files") ?: JSONArray()
-            val result = mutableListOf<RemoteFileEntry>()
-            for (i in 0 until filesArr.length()) {
-                val obj = filesArr.getJSONObject(i)
-                result.add(
-                    RemoteFileEntry(
-                        name = obj.optString("name"),
-                        sizeBytes = obj.optString("size", "0").toLongOrNull() ?: 0L,
-                        isDirectory = obj.optString("mimeType") == "application/vnd.google-apps.folder",
-                        remoteId = obj.optString("id")
+            withAuthedRetry("讀取 Google Drive 檔案清單") { token ->
+                val folderId = resolveParentFolderId(token, subFolder.trim().trim('/'))
+                val q = "'$folderId' in parents and trashed = false"
+                val url = "https://www.googleapis.com/drive/v3/files" +
+                    "?q=${URLEncoder.encode(q, "UTF-8")}" +
+                    "&fields=${URLEncoder.encode("files(id,name,size,mimeType)", "UTF-8")}" +
+                    "&pageSize=1000"
+                val body = executeJsonGet(token, url)
+                val filesArr = JSONObject(body).optJSONArray("files") ?: JSONArray()
+                val result = mutableListOf<RemoteFileEntry>()
+                for (i in 0 until filesArr.length()) {
+                    val obj = filesArr.getJSONObject(i)
+                    result.add(
+                        RemoteFileEntry(
+                            name = obj.optString("name"),
+                            sizeBytes = obj.optString("size", "0").toLongOrNull() ?: 0L,
+                            isDirectory = obj.optString("mimeType") == "application/vnd.google-apps.folder",
+                            remoteId = obj.optString("id")
+                        )
                     )
-                )
+                }
+                result
             }
-            result
         }
     }
 
     override suspend fun downloadBytes(remotePath: String): Result<ByteArray?> = withContext(Dispatchers.IO) {
         runCatching {
             ensureRootFolder().getOrThrow()
-            val token = getValidAccessToken()
-            val (folderId, fileName) = resolveParentAndFileName(token, remotePath)
-            val fileId = findFileIdInFolder(token, folderId, fileName) ?: return@runCatching null
-
-            val conn = openAuthedConn("https://www.googleapis.com/drive/v3/files/$fileId?alt=media", "GET", token)
-            try {
-                val code = conn.responseCode
-                if (code == 404) return@runCatching null
-                if (code !in 200..299) {
-                    throw IllegalStateException("Google Drive 下載失敗 (HTTP $code)：${SyncHttpUtils.readResponseText(conn).take(200)}")
+            withAuthedRetry("Google Drive 下載") { token ->
+                val (folderId, fileName) = resolveParentAndFileName(token, remotePath)
+                val fileId = findFileIdInFolder(token, folderId, fileName) ?: return@withAuthedRetry null
+                val url = "https://www.googleapis.com/drive/v3/files/$fileId?alt=media"
+                SyncHttpUtils.executeWithTlsRetry("Google Drive 下載") {
+                    val req = Request.Builder()
+                        .url(url)
+                        .get()
+                        .header("Authorization", "Bearer $token")
+                        .build()
+                    SyncHttpUtils.httpClient.newCall(req).execute().use { resp ->
+                        when {
+                            resp.code == 401 -> throw UnauthorizedApiException("Google Drive 存取權杖已失效 (HTTP 401)")
+                            resp.code == 404 -> null
+                            resp.code !in 200..299 -> {
+                                val errText = resp.body?.string().orEmpty().take(200)
+                                throw IllegalStateException("Google Drive 下載失敗 (HTTP ${resp.code})：$errText")
+                            }
+                            else -> resp.body?.bytes() ?: ByteArray(0)
+                        }
+                    }
                 }
-                conn.inputStream.use { it.readBytes() }
-            } finally {
-                conn.disconnect()
             }
         }
     }
@@ -110,26 +139,49 @@ class GoogleDriveClient(
     override suspend fun downloadFile(remotePath: String, destFile: File): Result<Boolean> = withContext(Dispatchers.IO) {
         runCatching {
             ensureRootFolder().getOrThrow()
-            val token = getValidAccessToken()
-            val (folderId, fileName) = resolveParentAndFileName(token, remotePath)
-            val fileId = findFileIdInFolder(token, folderId, fileName) ?: return@runCatching false
-
-            val conn = openAuthedConn("https://www.googleapis.com/drive/v3/files/$fileId?alt=media", "GET", token)
-            try {
-                val code = conn.responseCode
-                if (code == 404) return@runCatching false
-                if (code !in 200..299) {
-                    throw IllegalStateException("Google Drive 下載書檔失敗 (HTTP $code)")
-                }
-                destFile.parentFile?.mkdirs()
-                conn.inputStream.use { input ->
-                    FileOutputStream(destFile).use { output ->
-                        input.copyTo(output, bufferSize = 32 * 1024)
+            withAuthedRetry("Google Drive 下載書檔") { token ->
+                val (folderId, fileName) = resolveParentAndFileName(token, remotePath)
+                val fileId = findFileIdInFolder(token, folderId, fileName) ?: return@withAuthedRetry false
+                val url = "https://www.googleapis.com/drive/v3/files/$fileId?alt=media"
+                val tmpFile = File(destFile.parentFile ?: destFile.absoluteFile.parentFile, "${destFile.name}.part")
+                try {
+                    val ok = SyncHttpUtils.executeWithTlsRetry("Google Drive 下載書檔") {
+                        val req = Request.Builder()
+                            .url(url)
+                            .get()
+                            .header("Authorization", "Bearer $token")
+                            .build()
+                        SyncHttpUtils.httpClient.newCall(req).execute().use { resp ->
+                            when {
+                                resp.code == 401 -> throw UnauthorizedApiException("Google Drive 存取權杖已失效 (HTTP 401)")
+                                resp.code == 404 -> false
+                                resp.code !in 200..299 -> throw IllegalStateException("Google Drive 下載書檔失敗 (HTTP ${resp.code})")
+                                else -> {
+                                    tmpFile.parentFile?.mkdirs()
+                                    val stream = resp.body?.byteStream()
+                                        ?: throw IllegalStateException("Google Drive 回應內容為空")
+                                    stream.use { input ->
+                                        FileOutputStream(tmpFile).use { output ->
+                                            input.copyTo(output, bufferSize = 32 * 1024)
+                                        }
+                                    }
+                                    true
+                                }
+                            }
+                        }
                     }
+                    if (ok) {
+                        destFile.parentFile?.mkdirs()
+                        if (destFile.exists()) destFile.delete()
+                        if (!tmpFile.renameTo(destFile)) {
+                            tmpFile.copyTo(destFile, overwrite = true)
+                            tmpFile.delete()
+                        }
+                    }
+                    ok
+                } finally {
+                    if (tmpFile.exists()) tmpFile.delete()
                 }
-                true
-            } finally {
-                conn.disconnect()
             }
         }
     }
@@ -137,27 +189,23 @@ class GoogleDriveClient(
     override suspend fun uploadBytes(remotePath: String, data: ByteArray, contentType: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             ensureRootFolder().getOrThrow()
-            val token = getValidAccessToken()
-            val (folderId, fileName) = resolveParentAndFileName(token, remotePath)
-            val existingId = findFileIdInFolder(token, folderId, fileName)
-            val uploadUrl = initiateResumableSession(token, folderId, fileName, existingId, contentType, data.size.toLong())
-
-            val conn = (URL(uploadUrl).openConnection() as HttpURLConnection).apply {
-                requestMethod = "PUT"
-                connectTimeout = 20_000
-                readTimeout = 60_000
-                doOutput = true
-                setFixedLengthStreamingMode(data.size)
-                setRequestProperty("Content-Type", contentType)
-            }
-            try {
-                conn.outputStream.use { it.write(data) }
-                val code = conn.responseCode
-                if (code !in 200..299) {
-                    throw IllegalStateException("Google Drive 上傳資料失敗 (HTTP $code)：${SyncHttpUtils.readResponseText(conn).take(200)}")
+            withAuthedRetry("Google Drive 上傳") { token ->
+                val (folderId, fileName) = resolveParentAndFileName(token, remotePath)
+                val existingId = findFileIdInFolder(token, folderId, fileName)
+                val uploadUrl = initiateResumableSession(token, folderId, fileName, existingId, contentType, data.size.toLong())
+                val mediaType = contentType.toMediaTypeOrNull()
+                SyncHttpUtils.executeWithTlsRetry("Google Drive 上傳資料") {
+                    val req = Request.Builder()
+                        .url(uploadUrl)
+                        .put(data.toRequestBody(mediaType))
+                        .build()
+                    SyncHttpUtils.httpClient.newCall(req).execute().use { resp ->
+                        if (resp.code !in 200..299) {
+                            val errText = resp.body?.string().orEmpty().take(200)
+                            throw IllegalStateException("Google Drive 上傳資料失敗 (HTTP ${resp.code})：$errText")
+                        }
+                    }
                 }
-            } finally {
-                conn.disconnect()
             }
         }
     }
@@ -165,32 +213,33 @@ class GoogleDriveClient(
     override suspend fun uploadFile(remotePath: String, sourceFile: File, contentType: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             ensureRootFolder().getOrThrow()
-            val token = getValidAccessToken()
-            val (folderId, fileName) = resolveParentAndFileName(token, remotePath)
-            val existingId = findFileIdInFolder(token, folderId, fileName)
-            val fileLen = sourceFile.length()
-            val uploadUrl = initiateResumableSession(token, folderId, fileName, existingId, contentType, fileLen)
-
-            val conn = (URL(uploadUrl).openConnection() as HttpURLConnection).apply {
-                requestMethod = "PUT"
-                connectTimeout = 20_000
-                readTimeout = 120_000
-                doOutput = true
-                setFixedLengthStreamingMode(fileLen)
-                setRequestProperty("Content-Type", contentType)
-            }
-            try {
-                conn.outputStream.use { output ->
-                    FileInputStream(sourceFile).use { input ->
-                        input.copyTo(output, bufferSize = 32 * 1024)
+            withAuthedRetry("Google Drive 上傳書檔") { token ->
+                val (folderId, fileName) = resolveParentAndFileName(token, remotePath)
+                val existingId = findFileIdInFolder(token, folderId, fileName)
+                val fileLen = sourceFile.length()
+                val uploadUrl = initiateResumableSession(token, folderId, fileName, existingId, contentType, fileLen)
+                val mediaType = contentType.toMediaTypeOrNull()
+                val fileBody = object : RequestBody() {
+                    override fun contentType() = mediaType
+                    override fun contentLength(): Long = fileLen
+                    override fun writeTo(sink: BufferedSink) {
+                        sourceFile.source().use { src ->
+                            sink.writeAll(src)
+                        }
                     }
                 }
-                val code = conn.responseCode
-                if (code !in 200..299) {
-                    throw IllegalStateException("Google Drive 上傳書檔失敗 (HTTP $code)：${SyncHttpUtils.readResponseText(conn).take(200)}")
+                SyncHttpUtils.executeWithTlsRetry("Google Drive 上傳書檔") {
+                    val req = Request.Builder()
+                        .url(uploadUrl)
+                        .put(fileBody)
+                        .build()
+                    SyncHttpUtils.httpClient.newCall(req).execute().use { resp ->
+                        if (resp.code !in 200..299) {
+                            val errText = resp.body?.string().orEmpty().take(200)
+                            throw IllegalStateException("Google Drive 上傳書檔失敗 (HTTP ${resp.code})：$errText")
+                        }
+                    }
                 }
-            } finally {
-                conn.disconnect()
             }
         }
     }
@@ -198,22 +247,28 @@ class GoogleDriveClient(
     override suspend fun deleteFile(remotePath: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             ensureRootFolder().getOrThrow()
-            val token = getValidAccessToken()
-            val (folderId, fileName) = resolveParentAndFileName(token, remotePath)
-            val fileId = findFileIdInFolder(token, folderId, fileName) ?: return@runCatching
-            val conn = openAuthedConn("https://www.googleapis.com/drive/v3/files/$fileId", "DELETE", token)
-            try {
-                val code = conn.responseCode
-                if (code !in 200..299 && code != 404) {
-                    throw IllegalStateException("Google Drive 刪除失敗 (HTTP $code)")
+            withAuthedRetry("Google Drive 刪除") { token ->
+                val (folderId, fileName) = resolveParentAndFileName(token, remotePath)
+                val fileId = findFileIdInFolder(token, folderId, fileName) ?: return@withAuthedRetry
+                val url = "https://www.googleapis.com/drive/v3/files/$fileId"
+                SyncHttpUtils.executeWithTlsRetry("Google Drive 刪除") {
+                    val req = Request.Builder()
+                        .url(url)
+                        .delete()
+                        .header("Authorization", "Bearer $token")
+                        .build()
+                    SyncHttpUtils.httpClient.newCall(req).execute().use { resp ->
+                        if (resp.code == 401) throw UnauthorizedApiException("Google Drive 存取權杖已失效 (HTTP 401)")
+                        if (resp.code !in 200..299 && resp.code != 404) {
+                            throw IllegalStateException("Google Drive 刪除失敗 (HTTP ${resp.code})")
+                        }
+                    }
                 }
-            } finally {
-                conn.disconnect()
             }
         }
     }
 
-    private fun resolveParentAndFileName(token: String, remotePath: String): Pair<String, String> {
+    private suspend fun resolveParentAndFileName(token: String, remotePath: String): Pair<String, String> {
         val clean = remotePath.trim().trim('/')
         val slash = clean.lastIndexOf('/')
         return if (slash < 0) {
@@ -225,7 +280,7 @@ class GoogleDriveClient(
         }
     }
 
-    private fun resolveParentFolderId(token: String, subFolder: String): String {
+    private suspend fun resolveParentFolderId(token: String, subFolder: String): String {
         val rootId = cachedRootFolderId ?: throw IllegalStateException("尚未初始化 Google Drive 根目錄")
         if (subFolder.isBlank()) return rootId
         if (subFolder == "books" && cachedBooksFolderId != null) return cachedBooksFolderId!!
@@ -236,7 +291,7 @@ class GoogleDriveClient(
         return cur
     }
 
-    private fun findOrCreateFolder(token: String, name: String, parentId: String?): String {
+    private suspend fun findOrCreateFolder(token: String, name: String, parentId: String?): String {
         val escaped = name.replace("'", "\\'")
         val parentClause = if (parentId != null) " and '$parentId' in parents" else " and 'root' in parents"
         val q = "name = '$escaped' and mimeType = 'application/vnd.google-apps.folder' and trashed = false$parentClause"
@@ -252,24 +307,27 @@ class GoogleDriveClient(
             put("mimeType", "application/vnd.google-apps.folder")
             if (parentId != null) put("parents", JSONArray().put(parentId))
         }
-        val conn = openAuthedConn("https://www.googleapis.com/drive/v3/files?fields=id", "POST", token).apply {
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-        }
-        try {
-            conn.outputStream.use { it.write(meta.toString().toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            val resp = SyncHttpUtils.readResponseText(conn)
-            if (code !in 200..299) {
-                throw IllegalStateException("建立 Google Drive 資料夾失敗 (HTTP $code)：${resp.take(200)}")
+        val jsonMedia = "application/json; charset=UTF-8".toMediaTypeOrNull()
+        val respText = SyncHttpUtils.executeWithTlsRetry("建立 Google Drive 資料夾") {
+            val req = Request.Builder()
+                .url("https://www.googleapis.com/drive/v3/files?fields=id")
+                .post(meta.toString().toByteArray(Charsets.UTF_8).toRequestBody(jsonMedia))
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/json")
+                .build()
+            SyncHttpUtils.httpClient.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (resp.code == 401) throw UnauthorizedApiException("Google Drive 存取權杖已失效 (HTTP 401)")
+                if (resp.code !in 200..299) {
+                    throw IllegalStateException("建立 Google Drive 資料夾失敗 (HTTP ${resp.code})：${text.take(200)}")
+                }
+                text
             }
-            return JSONObject(resp).getString("id")
-        } finally {
-            conn.disconnect()
         }
+        return JSONObject(respText).getString("id")
     }
 
-    private fun findFileIdInFolder(token: String, folderId: String, fileName: String): String? {
+    private suspend fun findFileIdInFolder(token: String, folderId: String, fileName: String): String? {
         val escaped = fileName.replace("'", "\\'")
         val q = "name = '$escaped' and '$folderId' in parents and trashed = false"
         val url = "https://www.googleapis.com/drive/v3/files?q=${URLEncoder.encode(q, "UTF-8")}&fields=files(id)&pageSize=5"
@@ -278,7 +336,7 @@ class GoogleDriveClient(
         return if (arr != null && arr.length() > 0) arr.getJSONObject(0).getString("id") else null
     }
 
-    private fun initiateResumableSession(
+    private suspend fun initiateResumableSession(
         token: String,
         folderId: String,
         fileName: String,
@@ -297,50 +355,45 @@ class GoogleDriveClient(
                 put("parents", JSONArray().put(folderId))
             }
         }
-        val conn = openAuthedConn(url, "POST", token).apply {
-            doOutput = true
-            if (existingFileId != null) {
-                // Officially supported by Google APIs; avoids HttpURLConnection PATCH limitations
-                setRequestProperty("X-HTTP-Method-Override", "PATCH")
+        val jsonMedia = "application/json; charset=UTF-8".toMediaTypeOrNull()
+        val body = meta.toString().toByteArray(Charsets.UTF_8).toRequestBody(jsonMedia)
+        return SyncHttpUtils.executeWithTlsRetry("初始化 Google Drive 上傳") {
+            val req = Request.Builder()
+                .url(url)
+                .method(if (existingFileId != null) "PATCH" else "POST", body)
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/json")
+                .header("X-Upload-Content-Type", contentType)
+                .header("X-Upload-Content-Length", contentLength.toString())
+                .build()
+            SyncHttpUtils.httpClient.newCall(req).execute().use { resp ->
+                if (resp.code == 401) throw UnauthorizedApiException("Google Drive 存取權杖已失效 (HTTP 401)")
+                if (resp.code !in 200..299) {
+                    val errText = resp.body?.string().orEmpty().take(200)
+                    throw IllegalStateException("初始化 Google Drive 上傳失敗 (HTTP ${resp.code})：$errText")
+                }
+                resp.header("Location")
+                    ?: throw IllegalStateException("Google Drive 未回傳上傳網址 (Location)")
             }
-            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            setRequestProperty("X-Upload-Content-Type", contentType)
-            setRequestProperty("X-Upload-Content-Length", contentLength.toString())
-        }
-        try {
-            conn.outputStream.use { it.write(meta.toString().toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                throw IllegalStateException("初始化 Google Drive 上傳失敗 (HTTP $code)：${SyncHttpUtils.readResponseText(conn).take(200)}")
-            }
-            return conn.getHeaderField("Location")
-                ?: throw IllegalStateException("Google Drive 未回傳上傳網址 (Location)")
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    private fun executeJsonGet(token: String, urlStr: String): String {
-        val conn = openAuthedConn(urlStr, "GET", token)
-        try {
-            val code = conn.responseCode
-            val body = SyncHttpUtils.readResponseText(conn)
-            if (code !in 200..299) {
-                throw IllegalStateException("Google Drive API 錯誤 (HTTP $code)：${body.take(220)}")
-            }
-            return body
-        } finally {
-            conn.disconnect()
         }
     }
 
-    private fun openAuthedConn(urlStr: String, method: String, token: String): HttpURLConnection {
-        return (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = method
-            connectTimeout = 20_000
-            readTimeout = 60_000
-            setRequestProperty("Authorization", "Bearer $token")
-            setRequestProperty("Accept", "application/json")
+    private suspend fun executeJsonGet(token: String, urlStr: String): String {
+        return SyncHttpUtils.executeWithTlsRetry("Google Drive API") {
+            val req = Request.Builder()
+                .url(urlStr)
+                .get()
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/json")
+                .build()
+            SyncHttpUtils.httpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (resp.code == 401) throw UnauthorizedApiException("Google Drive 存取權杖已失效 (HTTP 401)")
+                if (resp.code !in 200..299) {
+                    throw IllegalStateException("Google Drive API 錯誤 (HTTP ${resp.code})：${body.take(220)}")
+                }
+                body
+            }
         }
     }
 }

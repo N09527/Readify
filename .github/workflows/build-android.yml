@@ -20,9 +20,21 @@ on:
       - "gradle.properties"
       - ".github/workflows/build-android.yml"
   workflow_dispatch:
+    inputs:
+      upload_to_tag:
+        description: "（選填）建置完成後直接上傳 .apk 至指定的既有 Release Tag（例如 v1.4.0）"
+        required: false
+        default: ""
+      apk_version:
+        description: "（選填）安裝檔版本號標籤（例如 v1.4.0.1，將輸出 Readify-v1.4.0.1-android-debug.apk）"
+        required: false
+        default: "v1.4.0.1"
+
+permissions:
+  contents: write
 
 concurrency:
-  group: build-android-${{ github.ref }}
+  group: build-android-${{ github.ref }}-${{ inputs.upload_to_tag || 'ci' }}
   cancel-in-progress: true
 
 jobs:
@@ -85,3 +97,21 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Upload APK directly to existing GitHub Release (when upload_to_tag is set)
+        if: inputs.upload_to_tag != '' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPLOAD_TAG: ${{ inputs.upload_to_tag }}
+          APK_VERSION: ${{ inputs.apk_version }}
+        run: |
+          VERSION_LABEL="${APK_VERSION:-${UPLOAD_TAG}}"
+          if [[ "$VERSION_LABEL" != v* ]]; then
+            VERSION_LABEL="v${VERSION_LABEL}"
+          fi
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          TARGET_APK="$GITHUB_WORKSPACE/dist/Readify-${VERSION_LABEL}-android-debug.apk"
+          cp "app/build/outputs/apk/debug/app-debug.apk" "$TARGET_APK"
+          ls -lh "$TARGET_APK"
+          gh release upload "$UPLOAD_TAG" "$TARGET_APK" --clobber
+          echo "::notice title=Uploaded to Release::Successfully uploaded $(basename "$TARGET_APK") to release ${UPLOAD_TAG}"
