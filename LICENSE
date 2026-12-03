@@ -1,0 +1,48 @@
+Readify
+Copyright (c) 2026 N09527. All rights reserved.
+
+本專案（包含原始碼、介面設計、圖示、文件及建置腳本，以下稱「本軟體」）之著作權
+均由著作權人 N09527 保留。
+
+本軟體原始碼公開於 GitHub 僅供檢視與參考，並非開放原始碼軟體。除法律另有規定或
+取得著作權人事先書面同意外，任何人不得：
+
+  1. 複製、重製本軟體之全部或一部分；
+  2. 修改、改作、翻譯或以本軟體為基礎製作衍生著作；
+  3. 散布、公開傳輸、再授權、出租或販售本軟體或其衍生著作；
+  4. 將本軟體全部或一部分用於任何商業用途。
+
+透過官方 GitHub Releases 取得之安裝檔（.exe / .apk / .ipa），僅授權使用者於個人
+裝置上安裝及非商業性個人使用。
+
+本軟體按「現狀」提供，不附任何明示或默示之擔保，包括但不限於適售性、特定目的
+適用性及不侵權之擔保。於任何情況下，著作權人均不對因使用或無法使用本軟體所生之
+任何損害負責。
+
+第三方元件
+----------
+本軟體所包含或使用之第三方元件，依其各自之授權條款使用，不受本聲明之限制。
+相關元件清單與授權資訊請參閱 THIRD_PARTY_NOTICES.md。
+依 MPL-2.0、GPL-2.0（含 Classpath Exception）、EPL-2.0、LGPL-2.1 等授權條款
+所需提供之原始碼，隨各版本 GitHub Releases 一併提供。
+
+-------------------------------------------------------------------------------
+
+Copyright (c) 2026 N09527. All rights reserved.
+
+The source code of this project is made publicly available for viewing and
+reference purposes only. This is NOT open-source software. No permission is
+granted to copy, modify, distribute, sublicense, or use this software, in whole
+or in part, for any purpose (including commercial purposes) without prior
+written permission from the copyright holder, except as expressly permitted by
+applicable law.
+
+Official installers from GitHub Releases may be installed and used for
+personal, non-commercial purposes only.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY ARISING FROM THE USE OF THE SOFTWARE.
+
+Third-party components are licensed under their own respective licenses; see
+THIRD_PARTY_NOTICES.md.
