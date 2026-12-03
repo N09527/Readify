@@ -7,7 +7,6 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
 import okio.BufferedSink
 import okio.source
 import org.jsoup.Jsoup
@@ -289,23 +288,23 @@ class WebDavClient(private val config: WebDavConfig) : CloudStorageClient {
     }
 
     private suspend fun mkcol(urlStr: String) {
-        val statusCode = SyncHttpUtils.executeWithTlsRetry("WebDAV 建立資料夾") {
+        val statusCode = SyncHttpUtils.executeWithTlsRetry<Int>("WebDAV 建立資料夾") {
             val req = buildRequest(urlStr, "MKCOL", body = null)
-            httpClient.newCall(req).execute().use(Response::code)
+            httpClient.newCall(req).execute().use { resp -> resp.code }
         }
         if (statusCode in setOf(200, 201, 204, 405)) return
         if (statusCode == 401 || statusCode == 403) {
             throw IllegalStateException("WebDAV 帳密驗證失敗或無權限 (HTTP $statusCode)")
         }
         val xmlMediaType = "application/xml; charset=utf-8".toMediaTypeOrNull()
-        val probeCode = SyncHttpUtils.executeWithTlsRetry("WebDAV 檢查資料夾") {
+        val probeCode = SyncHttpUtils.executeWithTlsRetry<Int>("WebDAV 檢查資料夾") {
             val probeReq = buildRequest(
                 urlStr = urlStr,
                 method = "PROPFIND",
                 body = ByteArray(0).toRequestBody(xmlMediaType),
                 extraHeaders = mapOf("Depth" to "0")
             )
-            httpClient.newCall(probeReq).execute().use(Response::code)
+            httpClient.newCall(probeReq).execute().use { resp -> resp.code }
         }
         if (probeCode !in 200..299) {
             throw IllegalStateException("建立 WebDAV 資料夾失敗 (MKCOL HTTP $statusCode)")
