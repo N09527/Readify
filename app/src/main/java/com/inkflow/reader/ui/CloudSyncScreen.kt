@@ -1,7 +1,10 @@
 package com.inkflow.reader.ui
 
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -23,6 +26,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import com.inkflow.reader.data.AppRepository
 import com.inkflow.reader.sync.*
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +37,20 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private fun launchOAuthBrowser(context: Context, authUrl: String) {
+    val uri = Uri.parse(authUrl)
+    val customTabIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+        val extras = Bundle()
+        extras.putBinder("android.support.customtabs.extra.SESSION", null)
+        putExtras(extras)
+        putExtra("android.support.customtabs.extra.SHARE_STATE", 2)
+        if (context !is Activity) {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+    context.startActivity(customTabIntent)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -45,20 +65,68 @@ fun CloudSyncScreen(
     val syncManager = remember { CloudSyncManager(repository) }
 
     var config by remember { mutableStateOf(repository.loadCloudSyncConfig()) }
-    var isBusy by remember { mutableStateOf(false) }
+    val oauthState by OAuthPkceHelper.flowState.collectAsState()
+    val isOAuthInProgress = oauthState is OAuthFlowState.WaitingBrowser || oauthState is OAuthFlowState.ExchangingToken
+    var localBusy by remember { mutableStateOf(false) }
+    val isBusy = localBusy || isOAuthInProgress
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var statusIsError by remember { mutableStateOf(false) }
     var showPassword by remember { mutableStateOf(false) }
     var showGuide by remember { mutableStateOf(false) }
+    var showManualCallbackBox by remember { mutableStateOf(false) }
+    var manualCallbackText by remember { mutableStateOf("") }
     var remoteFilesPreview by remember { mutableStateOf<List<RemoteFileEntry>?>(null) }
     var localBackupIncludeBooks by remember { mutableStateOf(true) }
+
+    LaunchedEffect(oauthState) {
+        when (val st = oauthState) {
+            is OAuthFlowState.Idle -> Unit
+            is OAuthFlowState.WaitingBrowser -> {
+                statusIsError = false
+                statusMessage = "正在瀏覽器進行 ${st.provider.label} 授權，完成後將自動跳回 Readify…"
+            }
+            is OAuthFlowState.ExchangingToken -> {
+                statusIsError = false
+                statusMessage = "已收到授權回呼，正在交換存取權杖與 Refresh Token…"
+            }
+            is OAuthFlowState.Succeeded -> {
+                config = repository.loadCloudSyncConfig()
+                showManualCallbackBox = false
+                manualCallbackText = ""
+                statusIsError = false
+                statusMessage = st.message
+            }
+            is OAuthFlowState.Failed -> {
+                config = repository.loadCloudSyncConfig()
+                statusIsError = true
+                statusMessage = st.message
+            }
+        }
+    }
+
+    DisposableEffect(context) {
+        val owner = context as? LifecycleOwner
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val latest = repository.loadCloudSyncConfig()
+                if (latest != config) {
+                    config = latest
+                }
+            }
+        }
+        owner?.lifecycle?.addObserver(observer)
+        onDispose {
+            owner?.lifecycle?.removeObserver(observer)
+        }
+    }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip")
     ) { destUri ->
         if (destUri != null) {
             scope.launch {
-                isBusy = true
+                OAuthPkceHelper.clearFinishedState()
+                localBusy = true
                 statusIsError = false
                 statusMessage = "準備匯出本機完整備份…"
                 val res = syncManager.exportLocalBackupZip(
@@ -75,7 +143,7 @@ fun CloudSyncScreen(
                     statusIsError = true
                     statusMessage = "匯出備份失敗：${err.message}"
                 }
-                isBusy = false
+                localBusy = false
             }
         }
     }
@@ -85,7 +153,8 @@ fun CloudSyncScreen(
     ) { srcUri ->
         if (srcUri != null) {
             scope.launch {
-                isBusy = true
+                OAuthPkceHelper.clearFinishedState()
+                localBusy = true
                 statusIsError = false
                 statusMessage = "準備還原備份檔案…"
                 val res = syncManager.importLocalBackupUri(
@@ -102,7 +171,7 @@ fun CloudSyncScreen(
                     statusIsError = true
                     statusMessage = "還原備份失敗：${err.message}"
                 }
-                isBusy = false
+                localBusy = false
             }
         }
     }
@@ -196,7 +265,7 @@ fun CloudSyncScreen(
                     border = if (eInkMode) BorderStroke(1.dp, Color.Black) else null,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = statusMessage!!,
                             style = MaterialTheme.typography.bodySmall,
@@ -204,6 +273,50 @@ fun CloudSyncScreen(
                         )
                         if (isBusy) {
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                        if (oauthState is OAuthFlowState.WaitingBrowser) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        OAuthPkceHelper.cancelActiveSession()
+                                        showManualCallbackBox = false
+                                        statusIsError = false
+                                        statusMessage = "已取消等待授權"
+                                    }
+                                ) {
+                                    Text("取消等待")
+                                }
+                                TextButton(
+                                    onClick = { showManualCallbackBox = !showManualCallbackBox }
+                                ) {
+                                    Text(if (showManualCallbackBox) "收合手動回呼" else "手動貼上回呼網址")
+                                }
+                            }
+                            if (showManualCallbackBox) {
+                                OutlinedTextField(
+                                    value = manualCallbackText,
+                                    onValueChange = { manualCallbackText = it },
+                                    label = { Text("貼上瀏覽器網址列完整回呼網址 (含 code=...)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Button(
+                                    enabled = manualCallbackText.isNotBlank(),
+                                    onClick = {
+                                        val ok = OAuthPkceHelper.submitManualCallbackUrlOrCode(manualCallbackText)
+                                        if (!ok) {
+                                            statusIsError = true
+                                            statusMessage = "網址中未找到有效的授權碼 (code)，請複製完整網址重試"
+                                        }
+                                    }
+                                ) {
+                                    Text("送出授權碼")
+                                }
+                            }
                         }
                     }
                 }
@@ -298,7 +411,13 @@ fun CloudSyncScreen(
                             }
 
                             Text(
-                                text = if (config.googleDrive.isAuthorized) "授權狀態：已連線 Google Drive" else "授權狀態：尚未授權",
+                                text = when {
+                                    config.googleDrive.refreshToken.isNotBlank() ->
+                                        "授權狀態：已連線 Google Drive（含長期 Refresh Token）"
+                                    config.googleDrive.accessToken.isNotBlank() ->
+                                        "授權狀態：已連線（僅暫時權杖，建議點「重新授權登入」取得長期 Refresh Token）"
+                                    else -> "授權狀態：尚未授權"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.Medium,
                                 color = if (config.googleDrive.isAuthorized) {
@@ -353,36 +472,23 @@ fun CloudSyncScreen(
                                     enabled = !isBusy && config.googleDrive.clientId.isNotBlank(),
                                     onClick = {
                                         scope.launch {
-                                            isBusy = true
+                                            OAuthPkceHelper.clearFinishedState()
+                                            showManualCallbackBox = false
                                             statusIsError = false
-                                            statusMessage = "正在開啟瀏覽器進行 Google 授權，完成後請切回 Readify…"
-                                            val session = OAuthPkceHelper.createGoogleSession(config.googleDrive)
-                                            runCatching {
-                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(session.authUrl)))
-                                            }.onFailure { err ->
-                                                isBusy = false
-                                                statusIsError = true
-                                                statusMessage = "無法開啟瀏覽器：${err.message}"
-                                                return@launch
-                                            }
-                                            val res = OAuthPkceHelper.awaitAndExchangeToken(session)
-                                            res.onSuccess { token ->
-                                                updateConfig(
-                                                    config.copy(
-                                                        googleDrive = config.googleDrive.copy(
-                                                            accessToken = token.accessToken,
-                                                            refreshToken = token.refreshToken,
-                                                            tokenExpiresAtMs = token.expiresAtMs
-                                                        )
-                                                    )
-                                                )
-                                                statusIsError = false
-                                                statusMessage = "Google Drive 授權成功！現在可以點「測試連線」或「立即雙向同步」。"
+                                            statusMessage = "正在啟動本機回呼監聽並開啟 Google 授權視窗…"
+                                            val startRes = OAuthPkceHelper.startGoogleAuth(repository, config)
+                                            startRes.onSuccess { authUrl ->
+                                                runCatching {
+                                                    launchOAuthBrowser(context, authUrl)
+                                                }.onFailure { err ->
+                                                    OAuthPkceHelper.cancelActiveSession()
+                                                    statusIsError = true
+                                                    statusMessage = "無法開啟瀏覽器：${err.message}"
+                                                }
                                             }.onFailure { err ->
                                                 statusIsError = true
-                                                statusMessage = "Google Drive 授權失敗：${err.message}"
+                                                statusMessage = "啟動 Google 授權失敗：${err.message}"
                                             }
-                                            isBusy = false
                                         }
                                     },
                                     modifier = Modifier.weight(1f)
@@ -394,6 +500,7 @@ fun CloudSyncScreen(
                                     OutlinedButton(
                                         enabled = !isBusy,
                                         onClick = {
+                                            OAuthPkceHelper.clearFinishedState()
                                             updateConfig(
                                                 config.copy(
                                                     googleDrive = config.googleDrive.copy(
@@ -444,7 +551,13 @@ fun CloudSyncScreen(
                             }
 
                             Text(
-                                text = if (config.oneDrive.isAuthorized) "授權狀態：已連線 Microsoft OneDrive" else "授權狀態：尚未授權",
+                                text = when {
+                                    config.oneDrive.refreshToken.isNotBlank() ->
+                                        "授權狀態：已連線 Microsoft OneDrive（含長期 Refresh Token）"
+                                    config.oneDrive.accessToken.isNotBlank() ->
+                                        "授權狀態：已連線（僅暫時權杖，建議點「重新授權登入」）"
+                                    else -> "授權狀態：尚未授權"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.Medium,
                                 color = if (config.oneDrive.isAuthorized) {
@@ -490,36 +603,23 @@ fun CloudSyncScreen(
                                     enabled = !isBusy && config.oneDrive.clientId.isNotBlank(),
                                     onClick = {
                                         scope.launch {
-                                            isBusy = true
+                                            OAuthPkceHelper.clearFinishedState()
+                                            showManualCallbackBox = false
                                             statusIsError = false
-                                            statusMessage = "正在開啟瀏覽器進行 Microsoft 授權，授權完會自動跳回 Readify…"
-                                            val session = OAuthPkceHelper.createOneDriveSession(config.oneDrive)
-                                            runCatching {
-                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(session.authUrl)))
-                                            }.onFailure { err ->
-                                                isBusy = false
-                                                statusIsError = true
-                                                statusMessage = "無法開啟瀏覽器：${err.message}"
-                                                return@launch
-                                            }
-                                            val res = OAuthPkceHelper.awaitAndExchangeToken(session)
-                                            res.onSuccess { token ->
-                                                updateConfig(
-                                                    config.copy(
-                                                        oneDrive = config.oneDrive.copy(
-                                                            accessToken = token.accessToken,
-                                                            refreshToken = token.refreshToken,
-                                                            tokenExpiresAtMs = token.expiresAtMs
-                                                        )
-                                                    )
-                                                )
-                                                statusIsError = false
-                                                statusMessage = "Microsoft OneDrive 授權成功！現在可以點「測試連線」或「立即雙向同步」。"
+                                            statusMessage = "正在開啟瀏覽器進行 Microsoft 授權，授權完將自動跳回 Readify…"
+                                            val startRes = OAuthPkceHelper.startOneDriveAuth(repository, config)
+                                            startRes.onSuccess { authUrl ->
+                                                runCatching {
+                                                    launchOAuthBrowser(context, authUrl)
+                                                }.onFailure { err ->
+                                                    OAuthPkceHelper.cancelActiveSession()
+                                                    statusIsError = true
+                                                    statusMessage = "無法開啟瀏覽器：${err.message}"
+                                                }
                                             }.onFailure { err ->
                                                 statusIsError = true
-                                                statusMessage = "OneDrive 授權失敗：${err.message}"
+                                                statusMessage = "啟動 OneDrive 授權失敗：${err.message}"
                                             }
-                                            isBusy = false
                                         }
                                     },
                                     modifier = Modifier.weight(1f)
@@ -531,6 +631,7 @@ fun CloudSyncScreen(
                                     OutlinedButton(
                                         enabled = !isBusy,
                                         onClick = {
+                                            OAuthPkceHelper.clearFinishedState()
                                             updateConfig(
                                                 config.copy(
                                                     oneDrive = config.oneDrive.copy(
@@ -659,7 +760,8 @@ fun CloudSyncScreen(
                             enabled = !isBusy,
                             onClick = {
                                 scope.launch {
-                                    isBusy = true
+                                    OAuthPkceHelper.clearFinishedState()
+                                    localBusy = true
                                     statusIsError = false
                                     statusMessage = "正在測試 ${config.activeProvider.label} 連線…"
                                     val res = syncManager.testConnection(config) { updated -> config = updated }
@@ -670,7 +772,7 @@ fun CloudSyncScreen(
                                         statusIsError = true
                                         statusMessage = "連線測試失敗：${err.message}"
                                     }
-                                    isBusy = false
+                                    localBusy = false
                                 }
                             },
                             modifier = Modifier.weight(1f)
@@ -684,7 +786,8 @@ fun CloudSyncScreen(
                             enabled = !isBusy,
                             onClick = {
                                 scope.launch {
-                                    isBusy = true
+                                    OAuthPkceHelper.clearFinishedState()
+                                    localBusy = true
                                     statusIsError = false
                                     statusMessage = "準備開始雙向同步…"
                                     val res = syncManager.syncNow(
@@ -708,7 +811,7 @@ fun CloudSyncScreen(
                                         statusIsError = true
                                         statusMessage = "同步失敗：${err.message}"
                                     }
-                                    isBusy = false
+                                    localBusy = false
                                 }
                             },
                             modifier = Modifier.weight(1f)
@@ -723,7 +826,8 @@ fun CloudSyncScreen(
                         enabled = !isBusy,
                         onClick = {
                             scope.launch {
-                                isBusy = true
+                                OAuthPkceHelper.clearFinishedState()
+                                localBusy = true
                                 statusIsError = false
                                 statusMessage = "正在讀取雲端同步資料夾清單…"
                                 val res = syncManager.listCloudFiles(config) { updated -> config = updated }
@@ -734,7 +838,7 @@ fun CloudSyncScreen(
                                     statusIsError = true
                                     statusMessage = "讀取雲端清單失敗：${err.message}"
                                 }
-                                isBusy = false
+                                localBusy = false
                             }
                         },
                         modifier = Modifier.fillMaxWidth()
