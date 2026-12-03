@@ -1,5 +1,7 @@
 # Readify（三平台原生版 · Windows PC、Android & iOS / iPadOS）
 
+> **© 2026 N09527. All rights reserved.** 本專案原始碼公開僅供檢視，**並非開源軟體**；未經書面同意不得複製、修改、散布或商業使用。詳見 [LICENSE](LICENSE) 與 [第三方元件授權聲明](THIRD_PARTY_NOTICES.md)。
+
 全格式正體中文直橫排電子書與漫畫閱讀器，單一儲存庫同時內建 **Windows PC 桌面版**、**Android 原生版** 與 **iOS / iPadOS 通用原生版**：
 - **`desktop/`（Windows 10 / 11 x64）**：Kotlin + Compose Multiplatform Desktop + Skia + 內嵌擴充執行主機（打包為免額外環境的 `.exe` 安裝程式）。
 - **`app/`（Android 13～16，API 33–36）**：Kotlin + Jetpack Compose + 自訂 Canvas。
@@ -24,3 +26,13 @@
 ## 發佈三平台版本（GitHub Releases 自動產出 `.exe` ＋ `.apk` ＋ `.ipa`）
 
 本專案已設定 [`.github/workflows/release.yml`](.github/workflows/release.yml)，推送 `v*` 標籤或手動執行 `workflow_dispatch` 即可自動建置並掛載三平台安裝檔至 GitHub Releases。
+
+---
+
+## 授權與版權
+
+Copyright © 2026 N09527. All rights reserved.
+
+本專案原始碼公開於 GitHub 僅供檢視與參考，並非開放原始碼軟體。官方 Releases 安裝檔僅授權個人非商業使用；其餘權利均予保留，詳見 [LICENSE](LICENSE)。
+
+第三方元件依其各自授權條款使用，清單見 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；依 MPL-2.0 / GPL-2.0 / EPL-2.0 / LGPL-2.1 所需提供之原始碼隨各版本 Releases 一併提供。
