@@ -6,36 +6,91 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.inkflow.reader.data.AppRepository
 import com.inkflow.reader.engine.VisualPageCanvasView
 import com.inkflow.reader.engine.VisualSpreadBitmaps
-import com.inkflow.reader.model.*
+import com.inkflow.reader.model.AppThemeMode
+import com.inkflow.reader.model.BookFormat
+import com.inkflow.reader.model.BookItem
+import com.inkflow.reader.model.ComicSpreadMath
+import com.inkflow.reader.model.DualPageMode
+import com.inkflow.reader.model.PageTurnAnimation
+import com.inkflow.reader.model.ReaderSettings
+import com.inkflow.reader.model.ReaderTheme
 import com.inkflow.reader.parser.VisualBookSource
 import com.inkflow.reader.parser.VisualBookSourceFactory
+import com.inkflow.reader.ui.theme.LocalEInkMode
+import com.inkflow.reader.ui.theme.ReadifyProgressIndicator
+import com.inkflow.reader.ui.theme.ReadifyReaderTheme
+import com.inkflow.reader.ui.theme.TapZoneGridEditor
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -46,9 +101,10 @@ fun VisualReaderScreen(
     volumeController: ReaderVolumeController,
     onSettingsChange: (ReaderSettings) -> Unit,
     onSwitchToPdfReflow: (() -> Unit)?,
-    onExitReader: () -> Unit
+    onExitReader: () -> Unit,
 ) {
     val context = LocalContext.current
+    val systemDark = isSystemInDarkTheme()
 
     var source by remember(book.id) { mutableStateOf<VisualBookSource?>(null) }
     var isLoading by remember(book.id) { mutableStateOf(true) }
@@ -63,6 +119,7 @@ fun VisualReaderScreen(
     var cacheEpoch by remember(book.id) { mutableIntStateOf(0) }
 
     var showMenu by remember(book.id) { mutableStateOf(false) }
+    var showQuickChips by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showTapZoneDialog by remember { mutableStateOf(false) }
     var toastMessage by remember { mutableStateOf<String?>(null) }
@@ -87,7 +144,6 @@ fun VisualReaderScreen(
         onExitReader()
     }
 
-    // System Back button & Android gesture swipe-back inside comic/PDF reader flush progress & return to Bookshelf
     BackHandler {
         when {
             showTapZoneDialog -> showTapZoneDialog = false
@@ -197,7 +253,7 @@ fun VisualReaderScreen(
             secondPageIndex = secondIdx,
             firstBitmap = bitmapCache[firstIdx]?.takeUnless { it.isRecycled },
             secondBitmap = secondIdx?.let { bitmapCache[it]?.takeUnless { b -> b.isRecycled } },
-            totalPages = totalPages
+            totalPages = totalPages,
         )
     }
 
@@ -242,137 +298,164 @@ fun VisualReaderScreen(
     val onToggleMenuAction by rememberUpdatedState { showMenu = !showMenu }
 
     DisposableEffect(settings.volumeKeyPageTurn, canvasViewRef) {
+        val nextCb: () -> Unit = { canvasViewRef?.triggerTurnNextAnimated() }
+        val prevCb: () -> Unit = { canvasViewRef?.triggerTurnPrevAnimated() }
         if (settings.volumeKeyPageTurn) {
-            volumeController.onVolumeNext = { canvasViewRef?.triggerTurnNextAnimated() }
-            volumeController.onVolumePrev = { canvasViewRef?.triggerTurnPrevAnimated() }
+            volumeController.onVolumeNext = nextCb
+            volumeController.onVolumePrev = prevCb
         } else {
-            volumeController.onVolumeNext = null
-            volumeController.onVolumePrev = null
+            if (volumeController.onVolumeNext === nextCb) volumeController.onVolumeNext = null
+            if (volumeController.onVolumePrev === prevCb) volumeController.onVolumePrev = null
         }
         onDispose {
-            volumeController.onVolumeNext = null
-            volumeController.onVolumePrev = null
+            if (volumeController.onVolumeNext === nextCb) volumeController.onVolumeNext = null
+            if (volumeController.onVolumePrev === prevCb) volumeController.onVolumePrev = null
         }
     }
 
-    val systemDark = isSystemInDarkTheme()
-    val useDarkCanvas = settings.isEffectiveDarkTheme(systemDark)
-    val loadingBg = when {
-        settings.eInkMode -> Color.White
-        useDarkCanvas -> Color(0xFF14171A)
-        else -> Color(0xFFF4F5F7)
-    }
-    val loadingFg = when {
-        settings.eInkMode -> Color.Black
-        useDarkCanvas -> Color.White
-        else -> Color(0xFF1F2328)
+    fun toggleEInkCleanly(enableEInk: Boolean) {
+        val nextReaderTheme = when {
+            enableEInk -> ReaderTheme.EINK
+            settings.theme == ReaderTheme.EINK -> when (settings.appThemeMode) {
+                AppThemeMode.LIGHT -> ReaderTheme.DAY
+                AppThemeMode.DARK -> ReaderTheme.NIGHT
+                AppThemeMode.SYSTEM -> ReaderTheme.SYSTEM
+            }
+            else -> settings.theme
+        }
+        onSettingsChange(settings.copy(eInkMode = enableEInk, theme = nextReaderTheme))
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                VisualPageCanvasView(ctx).also { view ->
-                    canvasViewRef = view
-                    view.listener = object : VisualPageCanvasView.Listener {
-                        override fun onRequestNextSpread(): Boolean = onNextAction()
-                        override fun onRequestPrevSpread(): Boolean = onPrevAction()
-                        override fun onToggleMenu() = onToggleMenuAction()
-                        override fun onBoundaryReached(isEnd: Boolean) = onBoundaryAction(isEnd)
-                        override fun onViewportReady(w: Int, h: Int, dual: Boolean) {
-                            viewportW = w
-                            viewportH = h
-                            isDualPage = dual
+    val resolvedTheme = settings.resolveReaderTheme(systemDark)
+    val eInk = settings.eInkMode || resolvedTheme == ReaderTheme.EINK
+    val loadingBg = Color(resolvedTheme.bgColor)
+    val loadingFg = Color(resolvedTheme.textColor)
+
+    val progressPercent = remember(currentPageIndex, totalPages, isDualPage) {
+        if (totalPages <= 0) 0
+        else {
+            val step = if (isDualPage) 2 else 1
+            val reached = (currentPageIndex + step).coerceAtMost(totalPages)
+            ((reached.toFloat() / totalPages.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
+        }
+    }
+
+    ReadifyReaderTheme(
+        readerTheme = settings.theme,
+        eInkMode = settings.eInkMode,
+        systemDark = systemDark,
+    ) {
+        val scheme = MaterialTheme.colorScheme
+
+        Box(modifier = Modifier.fillMaxSize()) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    VisualPageCanvasView(ctx).also { view ->
+                        canvasViewRef = view
+                        view.listener = object : VisualPageCanvasView.Listener {
+                            override fun onRequestNextSpread(): Boolean = onNextAction()
+                            override fun onRequestPrevSpread(): Boolean = onPrevAction()
+                            override fun onToggleMenu() = onToggleMenuAction()
+                            override fun onBoundaryReached(isEnd: Boolean) = onBoundaryAction(isEnd)
+                            override fun onViewportReady(w: Int, h: Int, dual: Boolean) {
+                                viewportW = w
+                                viewportH = h
+                                isDualPage = dual
+                            }
                         }
                     }
-                }
-            },
-            update = { view ->
-                view.updateState(
-                    newSettings = settings,
-                    rtlFlow = isRtlFlow,
-                    invertPdfColors = isPdf && settings.pdfNightInvert,
-                    current = currentSpread,
-                    next = nextSpread,
-                    prev = prevSpread
-                )
-            }
-        )
+                },
+                update = { view ->
+                    view.updateState(
+                        newSettings = settings,
+                        rtlFlow = isRtlFlow,
+                        invertPdfColors = isPdf && settings.pdfNightInvert,
+                        current = currentSpread,
+                        next = nextSpread,
+                        prev = prevSpread,
+                    )
+                },
+            )
 
-        if (isLoading) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(loadingBg),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator()
-                    Spacer(Modifier.height(12.dp))
+            if (isLoading) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(loadingBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        ReadifyProgressIndicator(eInkLabel = "載入中")
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = if (book.format == BookFormat.CBR) "正在解壓漫畫檔…" else "正在開啟頁面…",
+                            color = loadingFg,
+                        )
+                    }
+                }
+            } else if (totalPages == 0) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(loadingBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
+                        Text(
+                            text = "此檔案內找不到可顯示的圖片或頁面",
+                            color = loadingFg,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Button(onClick = { exitReaderSafely() }) { Text("返回書架") }
+                    }
+                }
+            }
+
+            toastMessage?.let { msg ->
+                LaunchedEffect(msg) {
+                    delay(2000)
+                    toastMessage = null
+                }
+                Surface(
+                    color = if (eInk) Color.White else scheme.inverseSurface,
+                    border = if (eInk) BorderStroke(1.5.dp, Color.Black) else null,
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 20.dp, vertical = 104.dp),
+                ) {
                     Text(
-                        text = if (book.format == BookFormat.CBR) "正在解壓漫畫檔…" else "正在開啟頁面…",
-                        color = loadingFg
+                        text = msg,
+                        color = if (eInk) Color.Black else scheme.inverseOnSurface,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
                 }
             }
-        } else if (totalPages == 0) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(loadingBg),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
-                    Text(
-                        text = "此檔案內找不到可顯示的圖片或頁面",
-                        color = loadingFg
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Button(onClick = { exitReaderSafely() }) { Text("返回書架") }
-                }
-            }
-        }
 
-        toastMessage?.let { msg ->
-            LaunchedEffect(msg) {
-                delay(2000)
-                toastMessage = null
-            }
-            Surface(
-                color = Color.Black.copy(alpha = 0.82f),
-                shape = RoundedCornerShape(20.dp),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = 20.dp, vertical = 96.dp)
-            ) {
-                Text(
-                    text = msg,
-                    color = Color.White,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
-            }
-        }
+            if (showMenu) {
+                val barBg = if (eInk) Color.White else scheme.surface.copy(alpha = 0.97f)
+                val barFg = if (eInk) Color.Black else scheme.onSurface
+                val barSubFg = if (eInk) Color(0xFF222222) else scheme.onSurfaceVariant
 
-        if (showMenu) {
-            val barBg = if (settings.eInkMode) Color.White else MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
-            val barFg = if (settings.eInkMode) Color.Black else MaterialTheme.colorScheme.onSurface
-
-            Surface(
-                color = barBg,
-                tonalElevation = if (settings.eInkMode) 0.dp else 4.dp,
-                shadowElevation = if (settings.eInkMode) 0.dp else 4.dp,
-                border = if (settings.eInkMode) BorderStroke(1.dp, Color.Black) else null,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-            ) {
-                Column(Modifier.statusBarsPadding()) {
+                // ---------------- Top HUD ----------------
+                Surface(
+                    color = barBg,
+                    tonalElevation = 0.dp,
+                    shadowElevation = if (eInk) 0.dp else 4.dp,
+                    border = if (eInk) BorderStroke(1.25.dp, Color.Black) else BorderStroke(0.5.dp, scheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter),
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .statusBarsPadding()
                             .padding(horizontal = 4.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         IconButton(onClick = { exitReaderSafely() }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回書架", tint = barFg)
@@ -381,207 +464,291 @@ fun VisualReaderScreen(
                             Text(
                                 text = book.title,
                                 style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                color = barFg
+                                color = barFg,
                             )
                             Text(
-                                text = "${book.format.label} · 第 ${currentPageIndex + 1} / $totalPages 頁（支援雙指縮放）",
+                                text = "${book.format.label} · 第 ${currentPageIndex + 1} / $totalPages 頁 · $progressPercent%",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = barFg.copy(alpha = 0.7f)
+                                color = barSubFg,
                             )
                         }
-                    }
 
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (isPdf) {
-                            item {
-                                VisualQuickChip(
-                                    label = if (settings.pdfAutoCrop) "自動裁邊:開" else "自動裁邊",
-                                    active = settings.pdfAutoCrop,
-                                    eInkMode = settings.eInkMode,
-                                    onClick = { onSettingsChange(settings.copy(pdfAutoCrop = !settings.pdfAutoCrop)) }
-                                )
-                            }
-                            if (onSwitchToPdfReflow != null) {
-                                item {
-                                    VisualQuickChip(
-                                        label = "文字重排",
-                                        active = false,
-                                        eInkMode = settings.eInkMode,
-                                        onClick = {
-                                            showMenu = false
-                                            onSwitchToPdfReflow()
-                                        }
-                                    )
-                                }
-                            }
-                            item {
-                                VisualQuickChip(
-                                    label = "夜間反白",
-                                    active = settings.pdfNightInvert,
-                                    eInkMode = settings.eInkMode,
-                                    onClick = { onSettingsChange(settings.copy(pdfNightInvert = !settings.pdfNightInvert)) }
-                                )
-                            }
-                        } else {
-                            item {
-                                VisualQuickChip(
-                                    label = if (settings.comicRtl) "右翻左(日漫)" else "左翻右",
-                                    active = settings.comicRtl,
-                                    eInkMode = settings.eInkMode,
-                                    onClick = { onSettingsChange(settings.copy(comicRtl = !settings.comicRtl)) }
-                                )
-                            }
-                        }
-
-                        item {
+                        if (isPdf && onSwitchToPdfReflow != null) {
                             VisualQuickChip(
-                                label = settings.dualPageMode.label,
-                                active = settings.dualPageMode == DualPageMode.DUAL || isDualPage,
-                                eInkMode = settings.eInkMode,
+                                label = "文字重排",
+                                active = true,
+                                eInkMode = eInk,
                                 onClick = {
-                                    val nextDual = when (settings.dualPageMode) {
-                                        DualPageMode.AUTO -> DualPageMode.DUAL
-                                        DualPageMode.DUAL -> DualPageMode.SINGLE
-                                        DualPageMode.SINGLE -> DualPageMode.AUTO
-                                    }
-                                    onSettingsChange(settings.copy(dualPageMode = nextDual))
-                                }
+                                    showMenu = false
+                                    onSwitchToPdfReflow()
+                                },
                             )
-                        }
-
-                        if (isDualPage && totalPages > 1) {
-                            if (currentPageIndex + 1 < totalPages) {
-                                item {
-                                    VisualQuickChip(
-                                        label = "跨頁+1頁",
-                                        active = false,
-                                        eInkMode = settings.eInkMode,
-                                        onClick = {
-                                            currentPageIndex = ComicSpreadMath.shiftSinglePage(currentPageIndex, totalPages, 1)
-                                        }
-                                    )
-                                }
-                            }
-                            if (currentPageIndex > 0) {
-                                item {
-                                    VisualQuickChip(
-                                        label = "跨頁-1頁",
-                                        active = false,
-                                        eInkMode = settings.eInkMode,
-                                        onClick = {
-                                            currentPageIndex = ComicSpreadMath.shiftSinglePage(currentPageIndex, totalPages, -1)
-                                        }
-                                    )
-                                }
-                            }
-                        }
-
-                        item {
-                            VisualQuickChip(
-                                label = settings.pageTurnAnimation.label,
-                                active = settings.pageTurnAnimation != PageTurnAnimation.NONE && !settings.eInkMode,
-                                eInkMode = settings.eInkMode,
-                                onClick = {
-                                    val nextAnim = when (settings.pageTurnAnimation) {
-                                        PageTurnAnimation.SIMULATION -> PageTurnAnimation.SLIDE
-                                        PageTurnAnimation.SLIDE -> PageTurnAnimation.NONE
-                                        PageTurnAnimation.NONE -> PageTurnAnimation.SIMULATION
-                                    }
-                                    onSettingsChange(settings.copy(pageTurnAnimation = nextAnim))
-                                }
-                            )
-                        }
-
-                        item {
-                            VisualQuickChip(
-                                label = "電子紙",
-                                active = settings.eInkMode,
-                                eInkMode = settings.eInkMode,
-                                onClick = { onSettingsChange(settings.copy(eInkMode = !settings.eInkMode)) }
-                            )
+                            Spacer(Modifier.width(8.dp))
                         }
                     }
                 }
-            }
 
-            Surface(
-                color = barBg,
-                tonalElevation = if (settings.eInkMode) 0.dp else 4.dp,
-                shadowElevation = if (settings.eInkMode) 0.dp else 4.dp,
-                border = if (settings.eInkMode) BorderStroke(1.dp, Color.Black) else null,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.BottomCenter)
-            ) {
-                Column(
+                // ---------------- Bottom HUD Dock (max 640dp on tablets) ----------------
+                Box(
                     modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.BottomCenter,
                 ) {
-                    if (totalPages > 1) {
-                        val maxPageIdx = (totalPages - 1).coerceAtLeast(1)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(text = "${currentPageIndex + 1}", style = MaterialTheme.typography.labelMedium, color = barFg)
-                            Slider(
-                                value = currentPageIndex.coerceIn(0, maxPageIdx).toFloat(),
-                                onValueChange = { v ->
-                                    currentPageIndex = v.roundToInt().coerceIn(0, (totalPages - 1).coerceAtLeast(0))
-                                },
-                                valueRange = 0f..maxPageIdx.toFloat(),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(horizontal = 8.dp)
-                            )
-                            Text(text = "$totalPages", style = MaterialTheme.typography.labelMedium, color = barFg)
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceAround
+                    Surface(
+                        color = barBg,
+                        shape = RoundedCornerShape(16.dp),
+                        tonalElevation = 0.dp,
+                        shadowElevation = if (eInk) 0.dp else 6.dp,
+                        border = if (eInk) BorderStroke(1.5.dp, Color.Black) else BorderStroke(0.75.dp, scheme.outlineVariant),
+                        modifier = Modifier.widthIn(max = 640.dp).fillMaxWidth(),
                     ) {
-                        VisualBottomButton(Icons.Default.Tune, "閱讀設定", barFg) { showSettingsSheet = true }
-                        VisualBottomButton(Icons.Default.TouchApp, "點擊區域", barFg) { showTapZoneDialog = true }
-                        VisualBottomButton(Icons.Default.Close, "隱藏選單", barFg) { showMenu = false }
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (showQuickChips) {
+                                LazyRow(
+                                    contentPadding = PaddingValues(vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (isPdf) {
+                                        item {
+                                            VisualQuickChip(
+                                                label = if (settings.pdfAutoCrop) "自動裁邊:開" else "自動裁邊",
+                                                active = settings.pdfAutoCrop,
+                                                eInkMode = eInk,
+                                                onClick = { onSettingsChange(settings.copy(pdfAutoCrop = !settings.pdfAutoCrop)) },
+                                            )
+                                        }
+                                        item {
+                                            VisualQuickChip(
+                                                label = "夜間反白",
+                                                active = settings.pdfNightInvert,
+                                                eInkMode = eInk,
+                                                onClick = { onSettingsChange(settings.copy(pdfNightInvert = !settings.pdfNightInvert)) },
+                                            )
+                                        }
+                                    } else {
+                                        item {
+                                            VisualQuickChip(
+                                                label = if (settings.comicRtl) "右翻左(日漫)" else "左翻右",
+                                                active = settings.comicRtl,
+                                                eInkMode = eInk,
+                                                onClick = { onSettingsChange(settings.copy(comicRtl = !settings.comicRtl)) },
+                                            )
+                                        }
+                                    }
+
+                                    item {
+                                        VisualQuickChip(
+                                            label = settings.dualPageMode.label,
+                                            active = settings.dualPageMode == DualPageMode.DUAL || isDualPage,
+                                            eInkMode = eInk,
+                                            onClick = {
+                                                val nextDual = when (settings.dualPageMode) {
+                                                    DualPageMode.AUTO -> DualPageMode.DUAL
+                                                    DualPageMode.DUAL -> DualPageMode.SINGLE
+                                                    DualPageMode.SINGLE -> DualPageMode.AUTO
+                                                }
+                                                onSettingsChange(settings.copy(dualPageMode = nextDual))
+                                            },
+                                        )
+                                    }
+
+                                    if (isDualPage && totalPages > 1) {
+                                        if (currentPageIndex + 1 < totalPages) {
+                                            item {
+                                                VisualQuickChip(
+                                                    label = "跨頁+1頁",
+                                                    active = false,
+                                                    eInkMode = eInk,
+                                                    onClick = {
+                                                        currentPageIndex = ComicSpreadMath.shiftSinglePage(currentPageIndex, totalPages, 1)
+                                                    },
+                                                )
+                                            }
+                                        }
+                                        if (currentPageIndex > 0) {
+                                            item {
+                                                VisualQuickChip(
+                                                    label = "跨頁-1頁",
+                                                    active = false,
+                                                    eInkMode = eInk,
+                                                    onClick = {
+                                                        currentPageIndex = ComicSpreadMath.shiftSinglePage(currentPageIndex, totalPages, -1)
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    item {
+                                        VisualQuickChip(
+                                            label = settings.pageTurnAnimation.label,
+                                            active = settings.pageTurnAnimation != PageTurnAnimation.NONE && !settings.eInkMode,
+                                            eInkMode = eInk,
+                                            onClick = {
+                                                val nextAnim = when (settings.pageTurnAnimation) {
+                                                    PageTurnAnimation.SIMULATION -> PageTurnAnimation.SLIDE
+                                                    PageTurnAnimation.SLIDE -> PageTurnAnimation.NONE
+                                                    PageTurnAnimation.NONE -> PageTurnAnimation.SIMULATION
+                                                }
+                                                onSettingsChange(settings.copy(pageTurnAnimation = nextAnim))
+                                            },
+                                        )
+                                    }
+
+                                    item {
+                                        VisualQuickChip(
+                                            label = "電子紙",
+                                            active = settings.eInkMode,
+                                            eInkMode = eInk,
+                                            onClick = { toggleEInkCleanly(!settings.eInkMode) },
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(color = if (eInk) Color.Black else scheme.outlineVariant)
+                            }
+
+                            if (totalPages > 0) {
+                                val secondLbl = if (isDualPage && currentPageIndex + 1 < totalPages) "–${currentPageIndex + 2}" else ""
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "第 ${currentPageIndex + 1}$secondLbl / $totalPages 頁 · $progressPercent%",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = barSubFg,
+                                    )
+                                    if (isRtlFlow) {
+                                        Text(
+                                            text = "← 右翻左日漫進度",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = barSubFg,
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (totalPages > 1) {
+                                val maxPageIdx = (totalPages - 1).coerceAtLeast(1)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (isRtlFlow) {
+                                        TextButton(
+                                            enabled = nextStartIdx != null,
+                                            onClick = { nextStartIdx?.let { currentPageIndex = it } },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        ) { Text("← 下一頁") }
+                                    } else {
+                                        TextButton(
+                                            enabled = prevStartIdx != null,
+                                            onClick = { prevStartIdx?.let { currentPageIndex = it } },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        ) { Text("← 上一頁") }
+                                    }
+
+                                    CompositionLocalProvider(
+                                        LocalLayoutDirection provides if (isRtlFlow) LayoutDirection.Rtl else LayoutDirection.Ltr
+                                    ) {
+                                        Slider(
+                                            value = currentPageIndex.coerceIn(0, maxPageIdx).toFloat(),
+                                            onValueChange = { v ->
+                                                currentPageIndex = v.roundToInt().coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+                                            },
+                                            valueRange = 0f..maxPageIdx.toFloat(),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(horizontal = 4.dp),
+                                        )
+                                    }
+
+                                    if (isRtlFlow) {
+                                        TextButton(
+                                            enabled = prevStartIdx != null,
+                                            onClick = { prevStartIdx?.let { currentPageIndex = it } },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        ) { Text("上一頁 →") }
+                                    } else {
+                                        TextButton(
+                                            enabled = nextStartIdx != null,
+                                            onClick = { nextStartIdx?.let { currentPageIndex = it } },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        ) { Text("下一頁 →") }
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceAround,
+                            ) {
+                                VisualBottomButton(
+                                    icon = Icons.Default.Tune,
+                                    label = "快速切換",
+                                    tint = if (showQuickChips) scheme.primary else barFg,
+                                ) { showQuickChips = !showQuickChips }
+
+                                VisualBottomButton(
+                                    icon = Icons.Default.TextFields,
+                                    label = "版面與主題",
+                                    tint = barFg,
+                                ) { showSettingsSheet = true }
+
+                                VisualBottomButton(
+                                    icon = Icons.Default.TouchApp,
+                                    label = "九宮格",
+                                    tint = barFg,
+                                ) { showTapZoneDialog = true }
+
+                                VisualBottomButton(
+                                    icon = Icons.Default.Close,
+                                    label = "隱藏選單",
+                                    tint = barFg,
+                                ) { showMenu = false }
+                            }
+                        }
                     }
                 }
             }
         }
-    }
 
-    if (showSettingsSheet) {
-        ComicReaderSettingsSheet(
-            isPdf = isPdf,
-            settings = settings,
-            onSettingsChange = onSettingsChange,
-            onSwitchToPdfReflow = onSwitchToPdfReflow?.let { cb ->
-                {
-                    showSettingsSheet = false
-                    showMenu = false
-                    cb()
-                }
-            },
-            isVerticalScrollMode = null,
-            onToggleVerticalScrollMode = null,
-            onDismiss = { showSettingsSheet = false }
-        )
-    }
+        if (showSettingsSheet) {
+            ComicReaderSettingsSheet(
+                isPdf = isPdf,
+                settings = settings,
+                onSettingsChange = onSettingsChange,
+                onSwitchToPdfReflow = onSwitchToPdfReflow?.let { cb ->
+                    {
+                        showSettingsSheet = false
+                        showMenu = false
+                        cb()
+                    }
+                },
+                isVerticalScrollMode = null,
+                onToggleVerticalScrollMode = null,
+                onDismiss = { showSettingsSheet = false },
+            )
+        }
 
-    if (showTapZoneDialog) {
-        ComicTapZoneDialog(
-            settings = settings,
-            onSettingsChange = onSettingsChange,
-            onDismiss = { showTapZoneDialog = false }
-        )
+        if (showTapZoneDialog) {
+            ComicTapZoneDialog(
+                settings = settings,
+                onSettingsChange = onSettingsChange,
+                onDismiss = { showTapZoneDialog = false },
+            )
+        }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun ComicReaderSettingsSheet(
     isPdf: Boolean,
@@ -590,136 +757,193 @@ internal fun ComicReaderSettingsSheet(
     onSwitchToPdfReflow: (() -> Unit)?,
     isVerticalScrollMode: Boolean?,
     onToggleVerticalScrollMode: ((Boolean) -> Unit)?,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp)
-                .navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Text(
-                text = if (isPdf) "PDF 閱讀設定" else "漫畫閱讀設定",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
+    val systemDark = isSystemInDarkTheme()
+    ReadifyReaderTheme(
+        readerTheme = settings.theme,
+        eInkMode = settings.eInkMode,
+        systemDark = systemDark,
+    ) {
+        val scheme = MaterialTheme.colorScheme
+        val eInk = LocalEInkMode.current
 
-            if (isVerticalScrollMode != null && onToggleVerticalScrollMode != null) {
-                Text("閱讀呈現模式", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = !isVerticalScrollMode,
-                        onClick = { onToggleVerticalScrollMode(false) },
-                        label = { Text("分頁翻頁（支援雙頁／動畫）") }
-                    )
-                    FilterChip(
-                        selected = isVerticalScrollMode,
-                        onClick = { onToggleVerticalScrollMode(true) },
-                        label = { Text("條漫上下捲動") }
-                    )
+        fun toggleEInkCleanly(enableEInk: Boolean) {
+            val nextReaderTheme = when {
+                enableEInk -> ReaderTheme.EINK
+                settings.theme == ReaderTheme.EINK -> when (settings.appThemeMode) {
+                    AppThemeMode.LIGHT -> ReaderTheme.DAY
+                    AppThemeMode.DARK -> ReaderTheme.NIGHT
+                    AppThemeMode.SYSTEM -> ReaderTheme.SYSTEM
                 }
+                else -> settings.theme
             }
+            onSettingsChange(settings.copy(eInkMode = enableEInk, theme = nextReaderTheme))
+        }
 
-            if (isPdf) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("PDF 自動裁切白邊", modifier = Modifier.weight(1f))
-                    Switch(checked = settings.pdfAutoCrop, onCheckedChange = { onSettingsChange(settings.copy(pdfAutoCrop = it)) })
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("PDF 夜間深色反白", modifier = Modifier.weight(1f))
-                    Switch(checked = settings.pdfNightInvert, onCheckedChange = { onSettingsChange(settings.copy(pdfNightInvert = it)) })
-                }
-                if (onSwitchToPdfReflow != null) {
-                    Button(
-                        onClick = onSwitchToPdfReflow,
-                        modifier = Modifier.fillMaxWidth()
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            containerColor = if (eInk) Color.White else scheme.surfaceContainerLow,
+            contentColor = scheme.onSurface,
+            tonalElevation = 0.dp,
+            scrimColor = if (eInk) Color.Black.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.22f),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 600.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text(
+                    text = if (isPdf) "PDF 閱讀與外觀設定" else "漫畫閱讀與外觀設定",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+
+                Text("背景與面板主題", style = MaterialTheme.typography.labelLarge)
+                ReaderThemeSwatchSelector(
+                    currentTheme = settings.theme,
+                    eInkMode = settings.eInkMode,
+                    systemDark = systemDark,
+                    onSelectTheme = { chosen ->
+                        val nextAppTheme = when (chosen) {
+                            ReaderTheme.SYSTEM -> AppThemeMode.SYSTEM
+                            ReaderTheme.DAY -> AppThemeMode.LIGHT
+                            ReaderTheme.NIGHT -> AppThemeMode.DARK
+                            else -> settings.appThemeMode
+                        }
+                        onSettingsChange(
+                            settings.copy(
+                                theme = chosen,
+                                appThemeMode = nextAppTheme,
+                                eInkMode = chosen == ReaderTheme.EINK,
+                            )
+                        )
+                    },
+                )
+
+                HorizontalDivider(color = if (eInk) Color.Black else scheme.outlineVariant)
+
+                if (isVerticalScrollMode != null && onToggleVerticalScrollMode != null) {
+                    Text("閱讀呈現模式", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text("切換至 PDF 文字重排模式（可調字體／直橫排）")
+                        FilterChip(
+                            selected = !isVerticalScrollMode,
+                            onClick = { onToggleVerticalScrollMode(false) },
+                            label = { Text("分頁翻頁（支援雙頁／動畫）") },
+                        )
+                        FilterChip(
+                            selected = isVerticalScrollMode,
+                            onClick = { onToggleVerticalScrollMode(true) },
+                            label = { Text("條漫上下捲動") },
+                        )
                     }
                 }
-            } else {
+
+                if (isPdf) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("PDF 自動裁切白邊", modifier = Modifier.weight(1f))
+                        Switch(checked = settings.pdfAutoCrop, onCheckedChange = { onSettingsChange(settings.copy(pdfAutoCrop = it)) })
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("PDF 夜間深色反白", modifier = Modifier.weight(1f))
+                        Switch(checked = settings.pdfNightInvert, onCheckedChange = { onSettingsChange(settings.copy(pdfNightInvert = it)) })
+                    }
+                    if (onSwitchToPdfReflow != null) {
+                        Button(
+                            onClick = onSwitchToPdfReflow,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("切換至 PDF 文字重排模式（可調字體／直橫排）")
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("日漫右翻左順序（右頁→左頁，向右滑下一頁）", modifier = Modifier.weight(1f))
+                        Switch(checked = settings.comicRtl, onCheckedChange = { onSettingsChange(settings.copy(comicRtl = it)) })
+                    }
+                }
+
+                HorizontalDivider(color = if (eInk) Color.Black else scheme.outlineVariant)
+
+                Text(
+                    text = if (settings.eInkMode) "翻頁動畫模式（電子紙模式已自動停用）" else "翻頁動畫模式",
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    PageTurnAnimation.entries.forEach { anim ->
+                        FilterChip(
+                            selected = settings.pageTurnAnimation == anim,
+                            onClick = { onSettingsChange(settings.copy(pageTurnAnimation = anim)) },
+                            label = { Text(anim.label) },
+                        )
+                    }
+                }
+
+                Text("雙頁與橫向跨頁排版", style = MaterialTheme.typography.labelLarge)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    DualPageMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = settings.dualPageMode == mode,
+                            onClick = { onSettingsChange(settings.copy(dualPageMode = mode)) },
+                            label = { Text(mode.label) },
+                        )
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("日漫右翻左順序（右頁→左頁，向右滑下一頁）", modifier = Modifier.weight(1f))
-                    Switch(checked = settings.comicRtl, onCheckedChange = { onSettingsChange(settings.copy(comicRtl = it)) })
+                    Text("雙頁中間仿真書脊陰影", modifier = Modifier.weight(1f))
+                    Switch(checked = settings.showSpineShadow, onCheckedChange = { onSettingsChange(settings.copy(showSpineShadow = it)) })
                 }
-            }
 
-            Text("翻頁動畫模式", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PageTurnAnimation.entries.forEach { anim ->
-                    FilterChip(
-                        selected = settings.pageTurnAnimation == anim,
-                        onClick = { onSettingsChange(settings.copy(pageTurnAnimation = anim)) },
-                        label = { Text(anim.label) }
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("電子紙（E-Ink）高對比模式（純黑白、零動畫）", modifier = Modifier.weight(1f))
+                    Switch(checked = settings.eInkMode, onCheckedChange = { toggleEInkCleanly(it) })
                 }
-            }
 
-            Text("雙頁與旋轉自動分頁（自動雙頁：旋轉橫向時以當前頁接續下一頁）", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DualPageMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = settings.dualPageMode == mode,
-                        onClick = { onSettingsChange(settings.copy(dualPageMode = mode)) },
-                        label = { Text(mode.label) }
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("實體音量鍵翻頁", modifier = Modifier.weight(1f))
+                    Switch(checked = settings.volumeKeyPageTurn, onCheckedChange = { onSettingsChange(settings.copy(volumeKeyPageTurn = it)) })
                 }
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("雙頁中間仿真接縫陰影（書脊陰影）", modifier = Modifier.weight(1f))
-                Switch(checked = settings.showSpineShadow, onCheckedChange = { onSettingsChange(settings.copy(showSpineShadow = it)) })
+                Spacer(Modifier.height(14.dp))
             }
-
-            Text("預設主題外觀", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AppThemeMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = !settings.eInkMode && settings.appThemeMode == mode,
-                        onClick = { onSettingsChange(settings.copy(appThemeMode = mode, eInkMode = false)) },
-                        label = { Text(mode.label) }
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("電子紙（E-ink）模式（純黑白、關閉動畫）", modifier = Modifier.weight(1f))
-                Switch(checked = settings.eInkMode, onCheckedChange = { onSettingsChange(settings.copy(eInkMode = it)) })
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("音量鍵翻頁", modifier = Modifier.weight(1f))
-                Switch(checked = settings.volumeKeyPageTurn, onCheckedChange = { onSettingsChange(settings.copy(volumeKeyPageTurn = it)) })
-            }
-
-            Spacer(Modifier.height(16.dp))
         }
     }
 }
@@ -728,70 +952,47 @@ internal fun ComicReaderSettingsSheet(
 internal fun ComicTapZoneDialog(
     settings: ReaderSettings,
     onSettingsChange: (ReaderSettings) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("自訂九宮格點擊區域") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("點一下任意格子即可輪流切換：上一頁 / 下一頁 / 選單", style = MaterialTheme.typography.bodySmall)
-                for (row in 0 until 3) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for (col in 0 until 3) {
-                            val index = row * 3 + col
-                            val action = settings.tapZones.getOrElse(index) { TapAction.TOGGLE_MENU }
-                            val cellColor = when (action) {
-                                TapAction.PREV_PAGE -> Color(0xFFE0F2FE)
-                                TapAction.NEXT_PAGE -> Color(0xFFDCFCE7)
-                                TapAction.TOGGLE_MENU -> Color(0xFFFEF3C7)
-                            }
-                            Surface(
-                                color = cellColor,
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, Color(0xFF94A3B8)),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(60.dp)
-                                    .clickable {
-                                        val nextAction = when (action) {
-                                            TapAction.PREV_PAGE -> TapAction.NEXT_PAGE
-                                            TapAction.NEXT_PAGE -> TapAction.TOGGLE_MENU
-                                            TapAction.TOGGLE_MENU -> TapAction.PREV_PAGE
-                                        }
-                                        val updated = settings.tapZones.toMutableList()
-                                        updated[index] = nextAction
-                                        onSettingsChange(settings.copy(tapZones = updated))
-                                    }
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = action.label,
-                                        color = Color(0xFF0F172A),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
+    val systemDark = isSystemInDarkTheme()
+    ReadifyReaderTheme(
+        readerTheme = settings.theme,
+        eInkMode = settings.eInkMode,
+        systemDark = systemDark,
+    ) {
+        val scheme = MaterialTheme.colorScheme
+        val eInk = LocalEInkMode.current
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            containerColor = if (eInk) Color.White else scheme.surface,
+            tonalElevation = if (eInk) 0.dp else 4.dp,
+            title = { Text("自訂九宮格點擊區域", fontWeight = FontWeight.Bold) },
+            text = {
+                TapZoneGridEditor(
+                    tapZones = settings.tapZones,
+                    eInkMode = eInk,
+                    leftPresetLabel = "左翻右預設",
+                    rightPresetLabel = "日漫右翻左",
+                    onUpdateZone = { index, nextAction ->
+                        val updated = settings.tapZones.toMutableList()
+                        if (index in updated.indices) {
+                            updated[index] = nextAction
+                            onSettingsChange(settings.copy(tapZones = updated))
                         }
-                    }
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        modifier = Modifier.weight(1f),
-                        onClick = { onSettingsChange(settings.copy(tapZones = ReaderSettings.defaultHorizontalTapZones())) }
-                    ) { Text("左翻右預設") }
-                    OutlinedButton(
-                        modifier = Modifier.weight(1f),
-                        onClick = { onSettingsChange(settings.copy(tapZones = ReaderSettings.defaultVerticalTapZones())) }
-                    ) { Text("日漫右翻左") }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("完成") }
-        }
-    )
+                    },
+                    onApplyHorizontalPreset = {
+                        onSettingsChange(settings.copy(tapZones = ReaderSettings.defaultHorizontalTapZones()))
+                    },
+                    onApplyVerticalPreset = {
+                        onSettingsChange(settings.copy(tapZones = ReaderSettings.defaultVerticalTapZones()))
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = onDismiss) { Text("完成") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -799,29 +1000,31 @@ internal fun VisualQuickChip(
     label: String,
     active: Boolean,
     eInkMode: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
 ) {
+    val scheme = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
         color = when {
             eInkMode && active -> Color.Black
             eInkMode -> Color.White
-            active -> MaterialTheme.colorScheme.primary
-            else -> MaterialTheme.colorScheme.surfaceVariant
+            active -> scheme.primary
+            else -> scheme.surfaceVariant
         },
-        border = if (eInkMode) BorderStroke(1.dp, Color.Black) else null
+        border = if (eInkMode) BorderStroke(1.25.dp, Color.Black) else null,
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
             color = when {
                 eInkMode && active -> Color.White
                 eInkMode -> Color.Black
-                active -> MaterialTheme.colorScheme.onPrimary
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                active -> scheme.onPrimary
+                else -> scheme.onSurfaceVariant
             },
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
         )
     }
 }
@@ -831,14 +1034,14 @@ internal fun VisualBottomButton(
     icon: ImageVector,
     label: String,
     tint: Color,
-    onClick: () -> Unit
+    onClick: () -> Unit,
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
         Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
         Spacer(Modifier.height(2.dp))

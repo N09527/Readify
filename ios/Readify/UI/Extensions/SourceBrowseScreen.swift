@@ -20,11 +20,17 @@ final class SourceBrowseViewModel: ObservableObject {
     @Published var challengeUrl: URL?
     @Published var filters: [SourceFilter]?
 
+    private var defaultFiltersSnapshot: [SourceFilter]?
     private var currentPage = 0
     private var generation = 0
 
     init(source: ExtensionSource) {
         self.source = source
+    }
+
+    var hasModifiedFilters: Bool {
+        guard let filters, let defaults = defaultFiltersSnapshot else { return false }
+        return filters != defaults
     }
 
     func reloadFromFirstPage() async {
@@ -98,7 +104,9 @@ final class SourceBrowseViewModel: ObservableObject {
         guard filters == nil else { return }
         do {
             try await ExtensionRuntime.shared.start()
-            filters = try await ExtensionRuntime.shared.client.filters(source.id)
+            let loaded = try await ExtensionRuntime.shared.client.filters(source.id)
+            filters = loaded
+            defaultFiltersSnapshot = loaded
         } catch let err {
             errorMessage = ExtensionsModel.describe(err)
         }
@@ -106,6 +114,7 @@ final class SourceBrowseViewModel: ObservableObject {
 
     func resetFilters() async {
         filters = nil
+        defaultFiltersSnapshot = nil
         await ensureFiltersLoaded()
     }
 }
@@ -118,6 +127,7 @@ struct SourceBrowseScreen: View {
     let onOpenWork: (OnlineWorkRecord) -> Void
     let onBack: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @StateObject private var viewModel: SourceBrowseViewModel
     @State private var showFilterSheet = false
     @State private var showPreferencesSheet = false
@@ -144,109 +154,82 @@ struct SourceBrowseScreen: View {
         _viewModel = StateObject(wrappedValue: SourceBrowseViewModel(source: source))
     }
 
-    private var bgColor: Color { eInkMode ? .white : Color(uiColor: .systemBackground) }
-    private var fgColor: Color { eInkMode ? .black : .primary }
+    private var palette: ReadifyPalette {
+        ReadifyTheme.palette(eInkMode: eInkMode, colorScheme: colorScheme)
+    }
 
     private var titleFont: Font {
         switch coverSize {
-        case .COMPACT:
-            return .caption.weight(.medium)
-        case .STANDARD, .MEDIUM:
-            return .footnote.weight(.medium)
-        case .LARGE, .EXTRA_LARGE:
-            return .subheadline.weight(.semibold)
+        case .COMPACT: return .caption.weight(.semibold)
+        case .STANDARD, .MEDIUM: return .footnote.weight(.semibold)
+        case .LARGE, .EXTRA_LARGE: return .subheadline.weight(.semibold)
         }
     }
 
     private func applyCoverSize(_ newSize: ShelfCoverSize, withHaptic: Bool) {
-        if withHaptic {
+        if withHaptic && !eInkMode {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
-        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+        if eInkMode {
             onCoverSizeChange(newSize)
             zoomToastText = "書封尺寸：\(newSize.label)"
+        } else {
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
+                onCoverSizeChange(newSize)
+                zoomToastText = "書封尺寸：\(newSize.label)"
+            }
         }
         zoomToastTask?.cancel()
         zoomToastTask = Task {
-            try? await Task.sleep(nanoseconds: 1_300_000_000)
+            try? await Task.sleep(nanoseconds: 1_250_000_000)
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                withAnimation(.easeOut(duration: 0.2)) {
+                if eInkMode {
                     zoomToastText = nil
+                } else {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        zoomToastText = nil
+                    }
                 }
             }
         }
     }
 
     var body: some View {
+        let p = palette
         ZStack {
-            bgColor.ignoresSafeArea()
+            p.background.ignoresSafeArea()
 
-            VStack(spacing: 6) {
+            VStack(spacing: 8) {
                 topBar
 
-                HStack(spacing: 8) {
-                    SelectableChip(
-                        label: "熱門",
-                        selected: viewModel.mode == .popular,
-                        eInkMode: eInkMode
-                    ) {
-                        viewModel.mode = .popular
-                        Task { await viewModel.reloadFromFirstPage() }
-                    }
-
-                    if source.supportsLatest {
-                        SelectableChip(
-                            label: "最新更新",
-                            selected: viewModel.mode == .latest,
-                            eInkMode: eInkMode
-                        ) {
-                            viewModel.mode = .latest
-                            Task { await viewModel.reloadFromFirstPage() }
-                        }
-                    }
-
-                    SelectableChip(
-                        label: "搜尋",
-                        selected: viewModel.mode == .search,
-                        eInkMode: eInkMode
-                    ) {
-                        viewModel.mode = .search
-                    }
-                    Spacer()
-                }
-                .padding(.horizontal, 14)
-
-                if viewModel.mode == .search {
-                    HStack(spacing: 8) {
-                        TextField("輸入作品關鍵字…", text: $viewModel.query)
-                            .textFieldStyle(.roundedBorder)
-                            .submitLabel(.search)
-                            .onSubmit {
-                                Task { await viewModel.reloadFromFirstPage() }
-                            }
-                        Button("搜尋") {
-                            Task { await viewModel.reloadFromFirstPage() }
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
-                    .padding(.horizontal, 14)
-                }
+                unifiedBrowseControlBar
 
                 if viewModel.loading && viewModel.works.isEmpty {
                     Spacer()
-                    ProgressView("正在載入作品清單…")
+                    VStack(spacing: 12) {
+                        if eInkMode {
+                            Image(systemName: "books.vertical")
+                                .font(.title2.weight(.semibold))
+                                .foregroundStyle(Color.black)
+                        } else {
+                            ProgressView()
+                                .tint(p.controlTint)
+                        }
+                        Text("正在載入作品清單…")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(p.textSecondary)
+                    }
                     Spacer()
                 } else if let err = viewModel.errorMessage, viewModel.works.isEmpty {
                     Spacer()
-                    VStack(spacing: 12) {
-                        Image(systemName: "exclamationmark.triangle")
-                            .font(.largeTitle)
-                            .foregroundStyle(.secondary)
-                        Text(err)
-                            .font(.callout)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 24)
+                    ReadifyEmptyStateView(
+                        systemImage: "exclamationmark.triangle",
+                        title: "無法載入來源內容",
+                        subtitle: err,
+                        eInkMode: eInkMode,
+                        palette: p
+                    ) {
                         HStack(spacing: 12) {
                             Button("重試") {
                                 Task { await viewModel.reloadFromFirstPage() }
@@ -261,7 +244,28 @@ struct SourceBrowseScreen: View {
                                     Label("開啟網站瀏覽器", systemImage: "safari")
                                 }
                                 .buttonStyle(.borderedProminent)
+                                .tint(p.controlTint)
                             }
+                        }
+                    }
+                    Spacer()
+                } else if !viewModel.loading && viewModel.works.isEmpty {
+                    Spacer()
+                    ReadifyEmptyStateView(
+                        systemImage: "magnifyingglass",
+                        title: "找不到符合條件的作品",
+                        subtitle: viewModel.mode == .search ? "請調整搜尋關鍵字或篩選條件後再試一次" : "此分類目前沒有作品",
+                        eInkMode: eInkMode,
+                        palette: p
+                    ) {
+                        if viewModel.hasModifiedFilters {
+                            Button("重設篩選條件") {
+                                Task {
+                                    await viewModel.resetFilters()
+                                    await viewModel.reloadFromFirstPage()
+                                }
+                            }
+                            .buttonStyle(.bordered)
                         }
                     }
                     Spacer()
@@ -270,7 +274,7 @@ struct SourceBrowseScreen: View {
                         ScrollView {
                             LazyVGrid(
                                 columns: [GridItem(.adaptive(minimum: coverSize.minWidth), spacing: coverSize.gridSpacing)],
-                                spacing: coverSize.gridSpacing + 2
+                                spacing: coverSize.gridSpacing + 4
                             ) {
                                 ForEach(Array(viewModel.works.enumerated()), id: \.element.url) { index, manga in
                                     let wKey = OnlineKeys.workKey(source.id, manga.url)
@@ -285,29 +289,35 @@ struct SourceBrowseScreen: View {
                                         )).mergedWithSourceManga(manga)
                                         onOpenWork(record)
                                     } label: {
-                                        VStack(alignment: .leading, spacing: 4) {
+                                        VStack(alignment: .leading, spacing: 6) {
                                             ZStack(alignment: .topLeading) {
                                                 SourceCoverView(
                                                     sourceId: source.id,
                                                     url: manga.thumbnailUrl,
-                                                    eInkMode: eInkMode
+                                                    eInkMode: eInkMode,
+                                                    cornerRadius: coverSize.cornerRadius,
+                                                    showSpineCrease: true
                                                 )
-                                                .clipShape(RoundedRectangle(cornerRadius: coverSize.cornerRadius))
+                                                .shadow(color: eInkMode ? .clear : .black.opacity(0.09), radius: 5, y: 2)
 
                                                 if inShelf {
                                                     Text("已在書架")
-                                                        .font(.caption2.weight(.bold))
-                                                        .foregroundStyle(.white)
+                                                        .font(.system(size: 10, weight: .bold))
+                                                        .foregroundStyle(p.onControlTint)
                                                         .padding(.horizontal, 6)
-                                                        .padding(.vertical, 2)
-                                                        .background(Color.accentColor)
-                                                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                                                        .padding(4)
+                                                        .padding(.vertical, 2.5)
+                                                        .background(p.controlTint.opacity(eInkMode ? 1.0 : 0.94))
+                                                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                                                        .overlay(
+                                                            RoundedRectangle(cornerRadius: 5)
+                                                                .strokeBorder(eInkMode ? Color.white : Color.clear, lineWidth: 0.8)
+                                                        )
+                                                        .padding(5)
                                                 }
                                             }
                                             Text(verbatim: manga.title)
                                                 .font(titleFont)
-                                                .foregroundStyle(fgColor)
+                                                .foregroundStyle(p.textPrimary)
                                                 .lineLimit(2)
                                                 .multilineTextAlignment(.leading)
                                         }
@@ -324,52 +334,13 @@ struct SourceBrowseScreen: View {
                                     }
                                 }
                             }
-                            .padding(14)
+                            .padding(.horizontal, 16)
+                            .padding(.top, 4)
+                            .padding(.bottom, 12)
 
-                            if viewModel.loading {
-                                HStack(spacing: 8) {
-                                    ProgressView()
-                                    Text("正在自動載入下一頁…")
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-                                }
-                                .padding(.bottom, 22)
-                            } else if let pageErr = viewModel.paginationErrorMessage {
-                                VStack(spacing: 8) {
-                                    Text(pageErr)
-                                        .font(.caption)
-                                        .foregroundStyle(.red)
-                                        .multilineTextAlignment(.center)
-                                        .padding(.horizontal, 20)
-                                    HStack(spacing: 10) {
-                                        Button("重試載入下一頁") {
-                                            Task { await viewModel.loadNextPage() }
-                                        }
-                                        .buttonStyle(.bordered)
-
-                                        let fallbackURL = viewModel.challengeUrl ?? source.baseUrl.flatMap(URL.init(string:))
-                                        if let fallbackURL, fallbackURL.scheme?.hasPrefix("http") == true {
-                                            Button("開啟網站瀏覽器") {
-                                                browserTarget = SourceWebBrowserTarget(title: source.name, url: fallbackURL)
-                                            }
-                                            .buttonStyle(.borderedProminent)
-                                        }
-                                    }
-                                }
-                                .padding(.bottom, 22)
-                            } else if viewModel.hasNextPage {
-                                Button("載入下一頁") {
-                                    Task { await viewModel.loadNextPage() }
-                                }
-                                .buttonStyle(.bordered)
-                                .padding(.bottom, 22)
-                                .onAppear {
-                                    if !viewModel.loading && viewModel.paginationErrorMessage == nil {
-                                        Task { await viewModel.loadNextPage() }
-                                    }
-                                }
-                            }
+                            paginationFooter(palette: p)
                         }
+                        .scrollDismissesKeyboard(.interactively)
                         .background(
                             BookshelfPinchDetector(
                                 isEnabled: !showFilterSheet && !showPreferencesSheet && browserTarget == nil,
@@ -389,9 +360,8 @@ struct SourceBrowseScreen: View {
                         )
 
                         if let toast = zoomToastText {
-                            ToastBannerView(message: toast)
+                            ToastBannerView(message: toast, eInkMode: eInkMode)
                                 .padding(.top, 10)
-                                .transition(.opacity)
                         }
                     }
                 }
@@ -407,14 +377,14 @@ struct SourceBrowseScreen: View {
             refreshShelfKeys()
         }
         .sheet(isPresented: $showFilterSheet) {
-            SourceFiltersSheet(viewModel: viewModel) {
+            SourceFiltersSheet(viewModel: viewModel, eInkMode: eInkMode) {
                 showFilterSheet = false
                 viewModel.mode = .search
                 Task { await viewModel.reloadFromFirstPage() }
             }
         }
         .sheet(isPresented: $showPreferencesSheet) {
-            SourcePreferencesSheet(source: source) { changed in
+            SourcePreferencesSheet(source: source, eInkMode: eInkMode) { changed in
                 if changed {
                     Task { await viewModel.reloadFromFirstPage() }
                 }
@@ -427,31 +397,32 @@ struct SourceBrowseScreen: View {
         }
     }
 
-    private func refreshShelfKeys() {
-        shelfKeys = Set(OnlineLibraryStore.shared.getAllWorks().filter(\.inShelf).map(\.workKey))
-    }
+    // MARK: - Top Bar & Unified Mode + Search + Filter Bar
 
     private var topBar: some View {
-        HStack(spacing: 8) {
-            Button(action: onBack) {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(fgColor)
-                    .frame(width: 36, height: 36)
-            }
+        let p = palette
+        return HStack(spacing: 8) {
+            HeaderIconButton(
+                systemImage: "chevron.left",
+                accessibilityTitle: "返回擴充中心",
+                eInkMode: eInkMode,
+                palette: p,
+                size: 40,
+                action: onBack
+            )
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: source.name)
                     .font(.headline.weight(.bold))
-                    .foregroundStyle(fgColor)
+                    .foregroundStyle(p.textPrimary)
                     .lineLimit(1)
                 Text(verbatim: "\(source.lang.uppercased()) · 書封：\(coverSize.label)")
                     .font(.caption)
-                    .foregroundStyle(fgColor.opacity(0.65))
+                    .foregroundStyle(p.textSecondary)
                     .lineLimit(1)
             }
 
-            Spacer()
+            Spacer(minLength: 4)
 
             Menu {
                 Section("書封大小（亦支援雙指縮放）") {
@@ -470,59 +441,244 @@ struct SourceBrowseScreen: View {
                 }
             } label: {
                 Image(systemName: "square.grid.2x2")
-                    .font(.system(size: 17))
-                    .foregroundStyle(fgColor)
-                    .frame(width: 34, height: 34)
+                    .font(.system(size: 16.5, weight: .medium))
+                    .foregroundStyle(p.textPrimary)
+                    .frame(width: 40, height: 40)
+                    .background(p.surfaceContainer)
+                    .clipShape(Circle())
+                    .overlay(Circle().strokeBorder(p.border, lineWidth: p.isEInk ? 1.25 : 0.8))
             }
+            .accessibilityLabel("調整書封尺寸")
 
-            Button {
+            HeaderIconButton(
+                systemImage: "line.3.horizontal.decrease",
+                accessibilityTitle: "搜尋篩選條件",
+                isActive: viewModel.hasModifiedFilters,
+                showBadgeDot: viewModel.hasModifiedFilters,
+                eInkMode: eInkMode,
+                palette: p,
+                size: 40
+            ) {
                 showFilterSheet = true
-            } label: {
-                Image(systemName: "line.3.horizontal.decrease.circle")
-                    .font(.system(size: 17))
-                    .foregroundStyle(fgColor)
-                    .frame(width: 34, height: 34)
             }
 
             if let base = source.baseUrl, let webURL = URL(string: base), base.hasPrefix("http") {
-                Button {
+                HeaderIconButton(
+                    systemImage: "safari",
+                    accessibilityTitle: "開啟網站瀏覽器",
+                    eInkMode: eInkMode,
+                    palette: p,
+                    size: 40
+                ) {
                     browserTarget = SourceWebBrowserTarget(title: source.name, url: webURL)
-                } label: {
-                    Image(systemName: "safari")
-                        .font(.system(size: 17))
-                        .foregroundStyle(fgColor)
-                        .frame(width: 34, height: 34)
                 }
             }
 
             if source.isConfigurable {
-                Button {
+                HeaderIconButton(
+                    systemImage: "gearshape",
+                    accessibilityTitle: "來源偏好設定",
+                    eInkMode: eInkMode,
+                    palette: p,
+                    size: 40
+                ) {
                     showPreferencesSheet = true
-                } label: {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 17))
-                        .foregroundStyle(fgColor)
-                        .frame(width: 34, height: 34)
                 }
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+    }
+
+    private var unifiedBrowseControlBar: some View {
+        let p = palette
+        return VStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    SelectableChip(
+                        label: "熱門排行",
+                        systemImage: "flame",
+                        selected: viewModel.mode == .popular,
+                        eInkMode: eInkMode,
+                        palette: p
+                    ) {
+                        viewModel.mode = .popular
+                        Task { await viewModel.reloadFromFirstPage() }
+                    }
+
+                    if source.supportsLatest {
+                        SelectableChip(
+                            label: "最新更新",
+                            systemImage: "clock",
+                            selected: viewModel.mode == .latest,
+                            eInkMode: eInkMode,
+                            palette: p
+                        ) {
+                            viewModel.mode = .latest
+                            Task { await viewModel.reloadFromFirstPage() }
+                        }
+                    }
+
+                    SelectableChip(
+                        label: "關鍵字搜尋",
+                        systemImage: "magnifyingglass",
+                        selected: viewModel.mode == .search,
+                        eInkMode: eInkMode,
+                        palette: p
+                    ) {
+                        viewModel.mode = .search
+                    }
+
+                    SelectableChip(
+                        label: viewModel.hasModifiedFilters ? "篩選中" : "進階篩選",
+                        systemImage: "slider.horizontal.3",
+                        selected: viewModel.hasModifiedFilters,
+                        eInkMode: eInkMode,
+                        palette: p
+                    ) {
+                        showFilterSheet = true
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+
+            if viewModel.mode == .search {
+                HStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(p.textSecondary)
+                        TextField("輸入作品名稱或作者關鍵字…", text: $viewModel.query)
+                            .textFieldStyle(.plain)
+                            .foregroundStyle(p.textPrimary)
+                            .submitLabel(.search)
+                            .onSubmit {
+                                Task { await viewModel.reloadFromFirstPage() }
+                            }
+                        if !viewModel.query.isEmpty {
+                            Button {
+                                viewModel.query = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(p.textSecondary)
+                                    .frame(width: 28, height: 28)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(p.surface)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().strokeBorder(p.border, lineWidth: p.borderWidth))
+
+                    Button {
+                        Task { await viewModel.reloadFromFirstPage() }
+                    } label: {
+                        Text("搜尋")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(p.onControlTint)
+                            .padding(.horizontal, 16)
+                            .frame(height: 38)
+                            .background(p.controlTint)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 16)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func paginationFooter(palette p: ReadifyPalette) -> some View {
+        if viewModel.loading {
+            HStack(spacing: 8) {
+                if !eInkMode {
+                    ProgressView().tint(p.controlTint)
+                }
+                Text("正在載入更多作品…")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(p.textSecondary)
+            }
+            .padding(.vertical, 10)
+            .padding(.horizontal, 16)
+            .background(p.surfaceContainer)
+            .clipShape(Capsule())
+            .overlay(Capsule().strokeBorder(p.border, lineWidth: p.borderWidth))
+            .padding(.bottom, 24)
+        } else if let pageErr = viewModel.paginationErrorMessage {
+            VStack(spacing: 8) {
+                Text(pageErr)
+                    .font(.caption)
+                    .foregroundStyle(p.danger)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 20)
+                HStack(spacing: 10) {
+                    Button("重試載入下一頁") {
+                        Task { await viewModel.loadNextPage() }
+                    }
+                    .buttonStyle(.bordered)
+
+                    let fallbackURL = viewModel.challengeUrl ?? source.baseUrl.flatMap(URL.init(string:))
+                    if let fallbackURL, fallbackURL.scheme?.hasPrefix("http") == true {
+                        Button("開啟網站瀏覽器") {
+                            browserTarget = SourceWebBrowserTarget(title: source.name, url: fallbackURL)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(p.controlTint)
+                    }
+                }
+            }
+            .padding(.bottom, 24)
+        } else if viewModel.hasNextPage {
+            Button {
+                Task { await viewModel.loadNextPage() }
+            } label: {
+                Text("載入下一頁")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(p.textPrimary)
+                    .padding(.horizontal, 18)
+                    .frame(height: 36)
+                    .background(p.surfaceContainer)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().strokeBorder(p.border, lineWidth: p.borderWidth))
+            }
+            .buttonStyle(.plain)
+            .padding(.bottom, 24)
+            .onAppear {
+                if !viewModel.loading && viewModel.paginationErrorMessage == nil {
+                    Task { await viewModel.loadNextPage() }
+                }
+            }
+        }
+    }
+
+    private func refreshShelfKeys() {
+        shelfKeys = Set(OnlineLibraryStore.shared.getAllWorks().filter(\.inShelf).map(\.workKey))
     }
 }
 
 private struct SourceFiltersSheet: View {
     @ObservedObject var viewModel: SourceBrowseViewModel
+    let eInkMode: Bool
     let onApply: () -> Void
+
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let p = ReadifyTheme.palette(eInkMode: eInkMode, colorScheme: colorScheme)
         NavigationStack {
             Group {
                 if let filters = viewModel.filters {
                     if filters.isEmpty {
-                        Text("此來源沒有進階篩選條件")
-                            .foregroundStyle(.secondary)
+                        ReadifyEmptyStateView(
+                            systemImage: "line.3.horizontal.decrease.circle",
+                            title: "沒有進階篩選條件",
+                            subtitle: "此擴充來源僅支援關鍵字搜尋",
+                            eInkMode: eInkMode,
+                            palette: p
+                        )
                     } else {
                         Form {
                             ForEach(Array(filters.enumerated()), id: \.offset) { index, _ in
@@ -530,15 +686,24 @@ private struct SourceFiltersSheet: View {
                                     filter: Binding(
                                         get: { viewModel.filters?[index] ?? filters[index] },
                                         set: { viewModel.filters?[index] = $0 }
-                                    )
+                                    ),
+                                    palette: p
                                 )
                             }
                         }
+                        .scrollContentBackground(.hidden)
                     }
                 } else {
-                    ProgressView("正在載入篩選條件…")
+                    VStack(spacing: 10) {
+                        if !eInkMode { ProgressView() }
+                        Text("正在載入篩選條件…")
+                            .font(.subheadline)
+                            .foregroundStyle(p.textSecondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
+            .background(p.background.ignoresSafeArea())
             .navigationTitle("搜尋篩選條件")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -554,20 +719,25 @@ private struct SourceFiltersSheet: View {
             }
             .task { await viewModel.ensureFiltersLoaded() }
         }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }
 
 private struct SourceFilterRowView: View {
     @Binding var filter: SourceFilter
+    let palette: ReadifyPalette
 
     var body: some View {
         switch filter {
         case let .header(name):
             if !name.isEmpty {
-                Text(verbatim: name).font(.headline)
+                Text(verbatim: name)
+                    .font(.headline)
+                    .foregroundStyle(palette.textPrimary)
             }
         case .separator:
-            Divider()
+            Divider().overlay(palette.border)
         case let .select(name, values, state):
             Picker(
                 selection: Binding(
@@ -598,15 +768,16 @@ private struct SourceFilterRowView: View {
             ) {
                 Text(verbatim: name)
             }
+            .tint(palette.controlTint)
         case let .tristate(name, state):
             Button {
                 filter = .tristate(name: name, state: (state + 1) % 3)
             } label: {
                 HStack {
-                    Text(verbatim: name).foregroundStyle(.primary)
+                    Text(verbatim: name).foregroundStyle(palette.textPrimary)
                     Spacer()
                     Image(systemName: state == 1 ? "checkmark.square.fill" : state == 2 ? "xmark.square.fill" : "square")
-                        .foregroundStyle(state == 2 ? Color.red : Color.accentColor)
+                        .foregroundStyle(state == 2 ? palette.danger : palette.primary)
                 }
             }
         case let .group(name, members):
@@ -627,7 +798,8 @@ private struct SourceFilterRowView: View {
                                     filter = .group(name: gName, state: next)
                                 }
                             }
-                        )
+                        ),
+                        palette: palette
                     )
                 }
             } label: {
@@ -661,6 +833,7 @@ private struct SourceFilterRowView: View {
                         set: { filter = .sort(name: name, values: values, state: .init(index: state.index, ascending: $0)) }
                     )
                 )
+                .tint(palette.controlTint)
             }
         case .unknown:
             EmptyView()

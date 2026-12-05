@@ -14,51 +14,46 @@ struct CloudSyncScreen: View {
     let onSyncCompleted: () -> Void
     let onBack: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
+
     @State private var config: CloudSyncConfig = CloudSyncConfig()
     @State private var isBusy = false
     @State private var statusMessage: String?
     @State private var statusIsError = false
-    @State private var showPassword = false
+    @State private var showWebDavPassword = false
+    @State private var showGoogleSecret = false
     @State private var showGuide = false
+    @State private var showAdvancedOAuth = false
     @State private var remoteFilesPreview: [RemoteFileEntry]?
     @State private var localBackupIncludeBooks = true
     @State private var exportBackupItem: ExportBackupFileItem?
     @State private var showImportBackupPicker = false
 
-    private var bgColor: Color {
-        eInkMode ? .white : Color(uiColor: .systemBackground)
-    }
-
-    private var fgColor: Color {
-        eInkMode ? .black : .primary
-    }
-
-    private var cardBgColor: Color {
-        eInkMode ? .white : Color(uiColor: .secondarySystemGroupedBackground)
-    }
-
-    private var cardBorderColor: Color {
-        eInkMode ? .black : Color.secondary.opacity(0.25)
+    private var palette: ReadifyPalette {
+        ReadifyTheme.palette(eInkMode: eInkMode, colorScheme: colorScheme)
     }
 
     var body: some View {
+        let p = palette
         ZStack {
-            bgColor.ignoresSafeArea()
+            p.background.ignoresSafeArea()
 
             VStack(spacing: 0) {
                 headerBar
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        providerSelectorSection
+                        connectionHeroAndQuickSyncCard
 
                         if let msg = statusMessage {
                             statusBanner(msg)
                         }
 
+                        providerSelectorSection
+
                         providerConfigCard
 
-                        syncScopeAndActionsCard
+                        syncScopeCard
 
                         localBackupAndRestoreCard
 
@@ -66,13 +61,18 @@ struct CloudSyncScreen: View {
                             cloudFilesPreviewCard(files)
                         }
                     }
+                    .frame(maxWidth: 700, alignment: .leading)
+                    .frame(maxWidth: .infinity)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
                 }
+                .scrollDismissesKeyboard(.interactively)
             }
         }
         .onAppear {
-            config = repository.loadCloudSyncConfig()
+            let loaded = repository.loadCloudSyncConfig()
+            config = loaded
+            showAdvancedOAuth = !isCurrentOAuthAuthorized(loaded)
         }
         .sheet(item: $exportBackupItem) { item in
             BackupExportDocumentPicker(fileURL: item.fileURL) { saved in
@@ -94,57 +94,165 @@ struct CloudSyncScreen: View {
         }
     }
 
+    private func isCurrentOAuthAuthorized(_ cfg: CloudSyncConfig) -> Bool {
+        switch cfg.activeProvider {
+        case .WEBDAV: return cfg.webDav.isConfigured
+        case .GOOGLE_DRIVE: return cfg.googleDrive.isAuthorized
+        case .ONEDRIVE: return cfg.oneDrive.isAuthorized
+        }
+    }
+
     private func updateConfig(_ updated: CloudSyncConfig) {
         config = updated
         repository.saveCloudSyncConfig(updated)
     }
 
-    // MARK: - Top Header (Custom, Immune to iOS 26 Liquid Glass Toolbar Compression)
+    // MARK: - Header Bar
 
     private var headerBar: some View {
-        HStack(spacing: 10) {
-            Button {
+        let p = palette
+        return HStack(spacing: 12) {
+            HeaderIconButton(
+                systemImage: "chevron.left",
+                accessibilityTitle: "返回書架",
+                eInkMode: eInkMode,
+                palette: p,
+                size: 40
+            ) {
                 OAuthPkceHelper.cancelActiveSession()
                 onBack()
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(fgColor)
-                    .frame(width: 36, height: 36)
-                    .background(eInkMode ? Color.white : Color(uiColor: .tertiarySystemFill))
-                    .clipShape(Circle())
-                    .overlay {
-                        if eInkMode {
-                            Circle().strokeBorder(Color.black, lineWidth: 1)
-                        }
-                    }
             }
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("雲端同步與備份")
                     .font(.title3.weight(.bold))
-                    .foregroundStyle(fgColor)
+                    .foregroundStyle(p.textPrimary)
                     .lineLimit(1)
-                Text("WebDAV · Google Drive · OneDrive · 本機備份（雙平台互通）")
+                Text("WebDAV · Google Drive · OneDrive · 本機備份（跨平台互通）")
                     .font(.caption)
-                    .foregroundStyle(fgColor.opacity(0.65))
+                    .foregroundStyle(p.textSecondary)
                     .lineLimit(1)
             }
 
             Spacer()
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 6)
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
         .padding(.bottom, 6)
+    }
+
+    // MARK: - Top Connection Status & Quick Sync Hero Card
+
+    private var connectionHeroAndQuickSyncCard: some View {
+        let p = palette
+        let connected = config.isActiveProviderConfigured
+        let statusTitle: String = {
+            switch config.activeProvider {
+            case .WEBDAV:
+                return connected ? "已設定 WebDAV 伺服器" : "尚未設定 WebDAV 伺服器"
+            case .GOOGLE_DRIVE:
+                return connected ? "已連線 Google Drive" : "尚未授權 Google Drive"
+            case .ONEDRIVE:
+                return connected ? "已連線 Microsoft OneDrive" : "尚未授權 Microsoft OneDrive"
+            }
+        }()
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(connected ? (p.isEInk ? Color.black : p.success) : p.textSecondary.opacity(0.45))
+                        .frame(width: 8, height: 8)
+                    Text(connected ? "● 已就緒" : "○ 待設定")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(connected ? p.onPrimaryContainer : p.textSecondary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(connected ? p.primaryContainer : p.surfaceContainer)
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule().strokeBorder(p.isEInk ? Color.black : p.border, lineWidth: p.isEInk ? 1.0 : 0.6)
+                )
+
+                Text(statusTitle)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(p.textPrimary)
+                    .lineLimit(1)
+
+                Spacer()
+            }
+
+            if config.lastSyncTimeMs > 0 {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("上次同步：\(formatTimestamp(config.lastSyncTimeMs))")
+                        .font(.caption.monospacedDigit().weight(.medium))
+                        .foregroundStyle(p.textSecondary)
+                    if !config.lastSyncSummary.isEmpty {
+                        Text(config.lastSyncSummary)
+                            .font(.caption2)
+                            .foregroundStyle(p.textSecondary)
+                            .lineLimit(2)
+                    }
+                }
+            } else {
+                Text("支援跨 iOS、iPadOS、Android 與桌面端雙向合併閱讀進度、書架結構、書籤與擴充套件。")
+                    .font(.caption)
+                    .foregroundStyle(p.textSecondary)
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    runSyncNow()
+                } label: {
+                    Label("立即雙向同步", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(p.controlTint)
+                .disabled(isBusy)
+
+                Button {
+                    runTestConnection()
+                } label: {
+                    Label("測試連線", systemImage: "wifi")
+                        .font(.subheadline.weight(.medium))
+                        .frame(minHeight: 38)
+                }
+                .buttonStyle(.bordered)
+                .disabled(isBusy)
+
+                Button {
+                    runListCloudFiles()
+                } label: {
+                    Image(systemName: "folder.badge.gearshape")
+                        .font(.subheadline.weight(.medium))
+                        .frame(width: 38, height: 38)
+                }
+                .buttonStyle(.bordered)
+                .disabled(isBusy)
+                .accessibilityLabel("檢視雲端檔案清單")
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(p.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(p.border, lineWidth: p.borderWidth)
+        )
     }
 
     // MARK: - Provider Selector
 
     private var providerSelectorSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("選擇雲端服務")
+        let p = palette
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("雲端儲存服務")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(fgColor)
+                .foregroundStyle(p.textPrimary)
 
             HStack(spacing: 8) {
                 ForEach(CloudProviderType.allCases) { provider in
@@ -156,31 +264,20 @@ struct CloudSyncScreen: View {
                         var copy = config
                         copy.activeProvider = provider
                         updateConfig(copy)
+                        showAdvancedOAuth = !isCurrentOAuthAuthorized(copy)
                     } label: {
                         Text(provider.label)
-                            .font(.subheadline.weight(selected ? .semibold : .regular))
+                            .font(.subheadline.weight(selected ? .semibold : .medium))
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 9)
-                            .foregroundStyle(
-                                eInkMode
-                                    ? (selected ? Color.white : Color.black)
-                                    : (selected ? Color.white : fgColor)
-                            )
-                            .background(
-                                eInkMode
-                                    ? (selected ? Color.black : Color.white)
-                                    : (selected ? Color.accentColor : Color(uiColor: .secondarySystemFill))
-                            )
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                            .foregroundStyle(selected ? p.onControlTint : p.textPrimary)
+                            .background(selected ? p.controlTint : p.surfaceContainer)
                             .clipShape(RoundedRectangle(cornerRadius: 10))
-                            .overlay {
+                            .overlay(
                                 RoundedRectangle(cornerRadius: 10)
-                                    .strokeBorder(
-                                        eInkMode ? Color.black : (selected ? Color.accentColor : Color.secondary.opacity(0.25)),
-                                        lineWidth: 1
-                                    )
-                            }
+                                    .strokeBorder(selected ? p.controlTint : p.border, lineWidth: p.borderWidth)
+                            )
                     }
                     .buttonStyle(.plain)
                 }
@@ -189,36 +286,42 @@ struct CloudSyncScreen: View {
     }
 
     private func statusBanner(_ message: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(message)
-                .font(.footnote)
-                .foregroundStyle(
-                    eInkMode ? .black : (statusIsError ? Color.red : fgColor)
-                )
+        let p = palette
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: statusIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(p.isEInk ? Color.black : (statusIsError ? p.danger : p.primary))
+                Text(message)
+                    .font(.footnote)
+                    .foregroundStyle(p.isEInk ? Color.black : (statusIsError ? p.danger : p.textPrimary))
+                Spacer(minLength: 0)
+            }
             if isBusy {
                 ProgressView()
                     .progressViewStyle(.linear)
+                    .tint(p.controlTint)
             }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            eInkMode
-                ? Color(white: 0.94)
-                : (statusIsError ? Color.red.opacity(0.12) : Color.accentColor.opacity(0.12))
+            p.isEInk
+                ? p.surfaceContainer
+                : (statusIsError ? p.danger.opacity(0.12) : p.primaryContainer.opacity(0.6))
         )
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay {
-            if eInkMode {
-                RoundedRectangle(cornerRadius: 10).strokeBorder(Color.black, lineWidth: 1)
-            }
-        }
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(p.isEInk ? Color.black : (statusIsError ? p.danger.opacity(0.45) : p.border), lineWidth: p.borderWidth)
+        )
     }
 
     // MARK: - Provider Config Card
 
     private var providerConfigCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let p = palette
+        return VStack(alignment: .leading, spacing: 12) {
             switch config.activeProvider {
             case .WEBDAV:
                 webDavFields
@@ -228,25 +331,26 @@ struct CloudSyncScreen: View {
                 oneDriveFields
             }
         }
-        .padding(14)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(cardBgColor)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(cardBorderColor, lineWidth: 1)
-        }
+        .background(p.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(p.border, lineWidth: p.borderWidth)
+        )
     }
 
     @ViewBuilder
     private var webDavFields: some View {
+        let p = palette
         Text("WebDAV 伺服器設定")
             .font(.subheadline.weight(.bold))
-            .foregroundStyle(fgColor)
+            .foregroundStyle(p.textPrimary)
 
-        Text("適用 Nextcloud、Synology/QNAP NAS、Alist、堅果雲或任何標準 WebDAV 服務。")
+        Text("適用 Nextcloud、Synology / QNAP NAS、Alist、堅果雲或任何標準 WebDAV 服務。")
             .font(.caption)
-            .foregroundStyle(fgColor.opacity(0.7))
+            .foregroundStyle(p.textSecondary)
 
         labeledTextField(
             label: "伺服器網址",
@@ -273,7 +377,8 @@ struct CloudSyncScreen: View {
             text: Binding(
                 get: { config.webDav.password },
                 set: { val in var c = config; c.webDav.password = val; updateConfig(c) }
-            )
+            ),
+            isRevealed: $showWebDavPassword
         )
 
         labeledTextField(
@@ -288,10 +393,13 @@ struct CloudSyncScreen: View {
 
     @ViewBuilder
     private var googleDriveFields: some View {
+        let p = palette
+        let authorized = config.googleDrive.isAuthorized
+
         HStack {
             Text("Google Drive 授權設定")
                 .font(.subheadline.weight(.bold))
-                .foregroundStyle(fgColor)
+                .foregroundStyle(p.textPrimary)
             Spacer()
             Button(showGuide ? "收合申請說明" : "申請步驟說明") {
                 showGuide.toggle()
@@ -301,51 +409,13 @@ struct CloudSyncScreen: View {
         }
 
         if showGuide {
-            Text(
+            guideCallout(
                 "1. 前往 Google Cloud Console 建立專案並啟用「Google Drive API」。\n" +
                 "2. 在「OAuth 同意畫面」加入你自己的 Gmail 為測試使用者。\n" +
                 "3. 到「憑證 → 建立憑證 → OAuth 用戶端 ID」，可直接選用與 Android 相同的「電腦版應用程式 (Desktop app)」（Redirect URI 維持 http://127.0.0.1:48123/callback），或建立「iOS」憑證。\n" +
-                "4. 貼上 Client ID 與 Client Secret 後點「授權登入 Google」，授權完成後視窗會自動返回 Readify。"
+                "4. 貼上 Client ID 與 Client Secret 後點「授權登入 Google」，完成後自動返回 Readify。"
             )
-            .font(.caption)
-            .foregroundStyle(fgColor.opacity(0.85))
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(uiColor: .tertiarySystemFill))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
         }
-
-        Text(config.googleDrive.isAuthorized ? "授權狀態：已連線 Google Drive" : "授權狀態：尚未授權")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(config.googleDrive.isAuthorized ? (eInkMode ? .black : Color.accentColor) : fgColor.opacity(0.65))
-
-        labeledTextField(
-            label: "Google OAuth Client ID",
-            placeholder: "xxxx.apps.googleusercontent.com",
-            text: Binding(
-                get: { config.googleDrive.clientId },
-                set: { val in var c = config; c.googleDrive.clientId = val; updateConfig(c) }
-            )
-        )
-
-        labeledSecureField(
-            label: "Client Secret（Desktop 憑證必填）",
-            placeholder: "GOCSPX-...",
-            text: Binding(
-                get: { config.googleDrive.clientSecret },
-                set: { val in var c = config; c.googleDrive.clientSecret = val; updateConfig(c) }
-            )
-        )
-
-        labeledTextField(
-            label: "Redirect URI",
-            placeholder: "http://127.0.0.1:48123/callback",
-            text: Binding(
-                get: { config.googleDrive.redirectUri },
-                set: { val in var c = config; c.googleDrive.redirectUri = val; updateConfig(c) }
-            ),
-            keyboard: .URL
-        )
 
         labeledTextField(
             label: "Google Drive 同步資料夾名稱",
@@ -356,26 +426,83 @@ struct CloudSyncScreen: View {
             )
         )
 
-        HStack(spacing: 8) {
+        if authorized {
+            Button {
+                showAdvancedOAuth.toggle()
+            } label: {
+                HStack {
+                    Image(systemName: "key")
+                        .font(.caption.weight(.semibold))
+                    Text(showAdvancedOAuth ? "收合進階 OAuth 憑證設定" : "展開進階 OAuth 憑證設定（已儲存）")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Image(systemName: showAdvancedOAuth ? "chevron.up" : "chevron.down")
+                        .font(.caption2.weight(.bold))
+                }
+                .foregroundStyle(p.textSecondary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(p.surfaceContainer)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border, lineWidth: p.borderWidth))
+            }
+            .buttonStyle(.plain)
+        }
+
+        if !authorized || showAdvancedOAuth {
+            labeledTextField(
+                label: "Google OAuth Client ID",
+                placeholder: "xxxx.apps.googleusercontent.com",
+                text: Binding(
+                    get: { config.googleDrive.clientId },
+                    set: { val in var c = config; c.googleDrive.clientId = val; updateConfig(c) }
+                )
+            )
+
+            labeledSecureField(
+                label: "Client Secret（Desktop 憑證必填）",
+                placeholder: "GOCSPX-...",
+                text: Binding(
+                    get: { config.googleDrive.clientSecret },
+                    set: { val in var c = config; c.googleDrive.clientSecret = val; updateConfig(c) }
+                ),
+                isRevealed: $showGoogleSecret
+            )
+
+            labeledTextField(
+                label: "Redirect URI",
+                placeholder: "http://127.0.0.1:48123/callback",
+                text: Binding(
+                    get: { config.googleDrive.redirectUri },
+                    set: { val in var c = config; c.googleDrive.redirectUri = val; updateConfig(c) }
+                ),
+                keyboard: .URL
+            )
+        }
+
+        HStack(spacing: 10) {
             Button {
                 startGoogleOAuth()
             } label: {
-                Text(config.googleDrive.isAuthorized ? "重新授權登入" : "瀏覽器授權登入 Google")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
+                Label(
+                    authorized ? "重新授權登入" : "瀏覽器授權登入 Google",
+                    systemImage: "person.badge.key.fill"
+                )
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 38)
             }
             .buttonStyle(.borderedProminent)
-            .tint(eInkMode ? .black : .accentColor)
+            .tint(p.controlTint)
             .disabled(isBusy || config.googleDrive.clientId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-            if config.googleDrive.isAuthorized {
+            if authorized {
                 Button("登出") {
                     var c = config
                     c.googleDrive.accessToken = ""
                     c.googleDrive.refreshToken = ""
                     c.googleDrive.tokenExpiresAtMs = 0
                     updateConfig(c)
+                    showAdvancedOAuth = true
                     statusIsError = false
                     statusMessage = "已清除 Google Drive 登入憑證"
                 }
@@ -388,10 +515,13 @@ struct CloudSyncScreen: View {
 
     @ViewBuilder
     private var oneDriveFields: some View {
+        let p = palette
+        let authorized = config.oneDrive.isAuthorized
+
         HStack {
             Text("Microsoft OneDrive 授權設定")
                 .font(.subheadline.weight(.bold))
-                .foregroundStyle(fgColor)
+                .foregroundStyle(p.textPrimary)
             Spacer()
             Button(showGuide ? "收合申請說明" : "申請步驟說明") {
                 showGuide.toggle()
@@ -401,53 +531,15 @@ struct CloudSyncScreen: View {
         }
 
         if showGuide {
-            Text(
+            guideCallout(
                 "1. 前往 Microsoft Entra 管理中心（Azure Portal → 應用程式註冊 → 新增註冊）。\n" +
                 "2. 支援的帳戶類型請選「任何組織目錄中的帳戶和個人 Microsoft 帳戶」（Tenant 保持 common）。\n" +
                 "3. 重新導向 URI 平台選「行動裝置和傳統型應用程式」，填入：\n" +
                 "   com.inkflow.reader://oauth/onedrive\n" +
                 "4. 在「API 權限」確認已加入 Microsoft Graph 委派權限：Files.ReadWrite 與 offline_access。\n" +
-                "5. 將與 Android 相同的「應用程式 (用戶端) 識別碼 (Client ID)」貼到下方後點登入即可（免 Client Secret）。"
+                "5. 將「應用程式 (用戶端) 識別碼 (Client ID)」貼到下方後點登入即可（免 Client Secret）。"
             )
-            .font(.caption)
-            .foregroundStyle(fgColor.opacity(0.85))
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(uiColor: .tertiarySystemFill))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
         }
-
-        Text(config.oneDrive.isAuthorized ? "授權狀態：已連線 Microsoft OneDrive" : "授權狀態：尚未授權")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(config.oneDrive.isAuthorized ? (eInkMode ? .black : Color.accentColor) : fgColor.opacity(0.65))
-
-        labeledTextField(
-            label: "Azure 應用程式 (用戶端) 識別碼 Client ID",
-            placeholder: "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
-            text: Binding(
-                get: { config.oneDrive.clientId },
-                set: { val in var c = config; c.oneDrive.clientId = val; updateConfig(c) }
-            )
-        )
-
-        labeledTextField(
-            label: "Tenant（預設 common，僅個人帳號可填 consumers）",
-            placeholder: "common",
-            text: Binding(
-                get: { config.oneDrive.tenantId },
-                set: { val in var c = config; c.oneDrive.tenantId = val; updateConfig(c) }
-            )
-        )
-
-        labeledTextField(
-            label: "Redirect URI",
-            placeholder: "com.inkflow.reader://oauth/onedrive",
-            text: Binding(
-                get: { config.oneDrive.redirectUri },
-                set: { val in var c = config; c.oneDrive.redirectUri = val; updateConfig(c) }
-            ),
-            keyboard: .URL
-        )
 
         labeledTextField(
             label: "OneDrive 同步資料夾名稱",
@@ -458,26 +550,82 @@ struct CloudSyncScreen: View {
             )
         )
 
-        HStack(spacing: 8) {
+        if authorized {
+            Button {
+                showAdvancedOAuth.toggle()
+            } label: {
+                HStack {
+                    Image(systemName: "key")
+                        .font(.caption.weight(.semibold))
+                    Text(showAdvancedOAuth ? "收合進階 OAuth 憑證設定" : "展開進階 OAuth 憑證設定（已儲存）")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Image(systemName: showAdvancedOAuth ? "chevron.up" : "chevron.down")
+                        .font(.caption2.weight(.bold))
+                }
+                .foregroundStyle(p.textSecondary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(p.surfaceContainer)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border, lineWidth: p.borderWidth))
+            }
+            .buttonStyle(.plain)
+        }
+
+        if !authorized || showAdvancedOAuth {
+            labeledTextField(
+                label: "Azure 應用程式 (用戶端) 識別碼 Client ID",
+                placeholder: "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+                text: Binding(
+                    get: { config.oneDrive.clientId },
+                    set: { val in var c = config; c.oneDrive.clientId = val; updateConfig(c) }
+                )
+            )
+
+            labeledTextField(
+                label: "Tenant（預設 common，僅個人帳號可填 consumers）",
+                placeholder: "common",
+                text: Binding(
+                    get: { config.oneDrive.tenantId },
+                    set: { val in var c = config; c.oneDrive.tenantId = val; updateConfig(c) }
+                )
+            )
+
+            labeledTextField(
+                label: "Redirect URI",
+                placeholder: "com.inkflow.reader://oauth/onedrive",
+                text: Binding(
+                    get: { config.oneDrive.redirectUri },
+                    set: { val in var c = config; c.oneDrive.redirectUri = val; updateConfig(c) }
+                ),
+                keyboard: .URL
+            )
+        }
+
+        HStack(spacing: 10) {
             Button {
                 startOneDriveOAuth()
             } label: {
-                Text(config.oneDrive.isAuthorized ? "重新授權登入" : "瀏覽器授權登入 Microsoft")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
+                Label(
+                    authorized ? "重新授權登入" : "瀏覽器授權登入 Microsoft",
+                    systemImage: "person.badge.key.fill"
+                )
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 38)
             }
             .buttonStyle(.borderedProminent)
-            .tint(eInkMode ? .black : .accentColor)
+            .tint(p.controlTint)
             .disabled(isBusy || config.oneDrive.clientId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-            if config.oneDrive.isAuthorized {
+            if authorized {
                 Button("登出") {
                     var c = config
                     c.oneDrive.accessToken = ""
                     c.oneDrive.refreshToken = ""
                     c.oneDrive.tokenExpiresAtMs = 0
                     updateConfig(c)
+                    showAdvancedOAuth = true
                     statusIsError = false
                     statusMessage = "已清除 OneDrive 登入憑證"
                 }
@@ -488,145 +636,116 @@ struct CloudSyncScreen: View {
         }
     }
 
-    // MARK: - Sync Scope & Actions Card
+    private func guideCallout(_ text: String) -> some View {
+        let p = palette
+        return Text(text)
+            .font(.caption)
+            .foregroundStyle(p.textPrimary)
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(p.surfaceContainer)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.border, lineWidth: p.borderWidth))
+    }
 
-    private var syncScopeAndActionsCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("同步項目與執行")
+    // MARK: - Sync Scope Card
+
+    private var syncScopeCard: some View {
+        let p = palette
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("自動與雙向同步範圍")
                 .font(.subheadline.weight(.bold))
-                .foregroundStyle(fgColor)
+                .foregroundStyle(p.textPrimary)
 
-            Toggle(isOn: Binding(
-                get: { config.autoSyncOnBookOpenClose },
-                set: { val in var c = config; c.autoSyncOnBookOpenClose = val; updateConfig(c) }
-            )) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("開啟與離開書本時自動同步")
-                        .font(.subheadline)
-                        .foregroundStyle(fgColor)
-                    Text("已設定雲端服務時，開書前自動抓取最新進度、按返回離開時自動同步至雲端")
-                        .font(.caption2)
-                        .foregroundStyle(fgColor.opacity(0.65))
-                }
-            }
+            syncToggleRow(
+                title: "開啟與離開書本時自動同步",
+                subtitle: "開書前自動抓取雲端最新進度、返回書架時自動同步進度",
+                isOn: Binding(
+                    get: { config.autoSyncOnBookOpenClose },
+                    set: { val in var c = config; c.autoSyncOnBookOpenClose = val; updateConfig(c) }
+                )
+            )
 
-            Toggle(isOn: Binding(
-                get: { config.syncBookFiles },
-                set: { val in var c = config; c.syncBookFiles = val; updateConfig(c) }
-            )) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("同步電子書／漫畫書檔本體")
-                        .font(.subheadline)
-                        .foregroundStyle(fgColor)
-                    Text("關閉時僅同步書架分組、閱讀進度與書籤（最省流量）")
-                        .font(.caption2)
-                        .foregroundStyle(fgColor.opacity(0.65))
-                }
-            }
+            Divider().overlay(p.border)
 
-            Toggle(isOn: Binding(
-                get: { config.syncReaderSettings },
-                set: { val in var c = config; c.syncReaderSettings = val; updateConfig(c) }
-            )) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("同步排版與閱讀設定")
-                        .font(.subheadline)
-                        .foregroundStyle(fgColor)
-                    Text("同步字級、行距、邊界、主題與點擊區域（保留各裝置本機字體與書封大小）")
-                        .font(.caption2)
-                        .foregroundStyle(fgColor.opacity(0.65))
-                }
-            }
+            syncToggleRow(
+                title: "同步電子書／漫畫書檔本體",
+                subtitle: "關閉時僅同步書架分組、閱讀進度與書籤（最省流量）",
+                isOn: Binding(
+                    get: { config.syncBookFiles },
+                    set: { val in var c = config; c.syncBookFiles = val; updateConfig(c) }
+                )
+            )
 
-            Toggle(isOn: Binding(
-                get: { config.syncExtensions },
-                set: { val in var c = config; c.syncExtensions = val; updateConfig(c) }
-            )) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("同步儲存庫、擴充套件與來源瀏覽")
-                        .font(.subheadline)
-                        .foregroundStyle(fgColor)
-                    Text("同步儲存庫清單、已安裝擴充套件（含安裝包備份）、已釘選來源、18+ 開關與來源偏好設定")
-                        .font(.caption2)
-                        .foregroundStyle(fgColor.opacity(0.65))
-                }
-            }
+            Divider().overlay(p.border)
 
-            if config.lastSyncTimeMs > 0 {
-                Divider()
-                Text("上次同步：\(formatTimestamp(config.lastSyncTimeMs))\n\(config.lastSyncSummary)")
-                    .font(.caption)
-                    .foregroundStyle(fgColor.opacity(0.75))
-            }
+            syncToggleRow(
+                title: "同步排版與閱讀設定",
+                subtitle: "同步字級、行距、邊界、主題與點擊區域（保留各裝置本機字體與書封大小）",
+                isOn: Binding(
+                    get: { config.syncReaderSettings },
+                    set: { val in var c = config; c.syncReaderSettings = val; updateConfig(c) }
+                )
+            )
 
-            HStack(spacing: 10) {
-                Button {
-                    runTestConnection()
-                } label: {
-                    Label("測試連線", systemImage: "wifi")
-                        .font(.subheadline.weight(.medium))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                }
-                .buttonStyle(.bordered)
-                .disabled(isBusy)
+            Divider().overlay(p.border)
 
-                Button {
-                    runSyncNow()
-                } label: {
-                    Label("立即雙向同步", systemImage: "arrow.triangle.2.circlepath")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(eInkMode ? .black : .accentColor)
-                .disabled(isBusy)
-            }
-
-            Button {
-                runListCloudFiles()
-            } label: {
-                Label("檢視雲端檔案清單", systemImage: "icloud")
-                    .font(.subheadline.weight(.medium))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-            }
-            .buttonStyle(.bordered)
-            .disabled(isBusy)
+            syncToggleRow(
+                title: "同步儲存庫、擴充套件與來源瀏覽",
+                subtitle: "同步儲存庫清單、已安裝擴充套件（含安裝包備份）、釘選來源與來源設定",
+                isOn: Binding(
+                    get: { config.syncExtensions },
+                    set: { val in var c = config; c.syncExtensions = val; updateConfig(c) }
+                )
+            )
         }
-        .padding(14)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(cardBgColor)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(cardBorderColor, lineWidth: 1)
+        .background(p.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(p.border, lineWidth: p.borderWidth)
+        )
+    }
+
+    private func syncToggleRow(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
+        let p = palette
+        return Toggle(isOn: isOn) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(p.textPrimary)
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundStyle(p.textSecondary)
+            }
         }
+        .tint(p.controlTint)
     }
 
     // MARK: - Local ZIP Backup & Restore Card
 
     private var localBackupAndRestoreCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("本機檔案備份與還原 (.zip)")
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(fgColor)
-
-            Text("一鍵匯出完整備份檔（可儲存至「檔案」或 iCloud Drive，並與 Android 版互通），包含書架書籍與資料夾結構、閱讀進度、書籤、擴充套件儲存庫、已安裝擴充套件及來源瀏覽設定。")
-                .font(.caption)
-                .foregroundStyle(fgColor.opacity(0.72))
-
-            Toggle(isOn: $localBackupIncludeBooks) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("包含本地電子書／漫畫書檔本體")
-                        .font(.subheadline)
-                        .foregroundStyle(fgColor)
-                    Text("關閉時僅打包進度、書架結構、儲存庫、擴充套件與來源設定")
-                        .font(.caption2)
-                        .foregroundStyle(fgColor.opacity(0.65))
-                }
+        let p = palette
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "archivebox.fill")
+                    .foregroundStyle(p.isEInk ? p.textPrimary : p.primary)
+                Text("本機檔案備份與還原 (.zip)")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(p.textPrimary)
             }
+
+            Text("一鍵匯出完整備份檔（可儲存至「檔案」或 iCloud Drive，並與 Android / 桌面版互通），包含書架書籍、資料夾結構、閱讀進度、書籤及擴充套件。")
+                .font(.caption)
+                .foregroundStyle(p.textSecondary)
+
+            syncToggleRow(
+                title: "包含本地電子書／漫畫書檔本體",
+                subtitle: "關閉時僅打包進度、書架結構、儲存庫、擴充套件與來源設定",
+                isOn: $localBackupIncludeBooks
+            )
 
             HStack(spacing: 10) {
                 Button {
@@ -634,11 +753,10 @@ struct CloudSyncScreen: View {
                 } label: {
                     Label("匯出備份檔", systemImage: "square.and.arrow.up")
                         .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, minHeight: 38)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(eInkMode ? .black : .accentColor)
+                .tint(p.controlTint)
                 .disabled(isBusy)
 
                 Button {
@@ -646,61 +764,74 @@ struct CloudSyncScreen: View {
                 } label: {
                     Label("從備份還原", systemImage: "arrow.counterclockwise")
                         .font(.subheadline.weight(.medium))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, minHeight: 38)
                 }
                 .buttonStyle(.bordered)
                 .disabled(isBusy)
             }
         }
-        .padding(14)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(cardBgColor)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(cardBorderColor, lineWidth: 1)
-        }
+        .background(p.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(p.border, lineWidth: p.borderWidth)
+        )
     }
 
     private func cloudFilesPreviewCard(_ files: [RemoteFileEntry]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("雲端檔案（共 \(files.count) 項）")
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(fgColor)
+        let p = palette
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("雲端同步資料夾（共 \(files.count) 項）")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(p.textPrimary)
+                Spacer()
+                Button("關閉") {
+                    remoteFilesPreview = nil
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.plain)
+                .foregroundStyle(p.textSecondary)
+            }
 
             if files.isEmpty {
-                Text("目前資料夾是空的")
+                Text("目前遠端資料夾是空的")
                     .font(.footnote)
-                    .foregroundStyle(fgColor.opacity(0.65))
+                    .foregroundStyle(p.textSecondary)
             } else {
                 ForEach(files.prefix(40)) { entry in
-                    HStack {
+                    HStack(spacing: 8) {
+                        Image(systemName: entry.isDirectory ? "folder.fill" : "doc")
+                            .font(.caption)
+                            .foregroundStyle(entry.isDirectory ? p.accentAmber : p.textSecondary)
                         Text(entry.name)
                             .font(.footnote)
-                            .foregroundStyle(fgColor)
+                            .foregroundStyle(p.textPrimary)
                             .lineLimit(1)
                         Spacer()
                         Text(entry.isDirectory ? "資料夾" : formatBytes(entry.sizeBytes))
-                            .font(.caption2)
-                            .foregroundStyle(fgColor.opacity(0.65))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(p.textSecondary)
                     }
+                    .padding(.vertical, 2)
                 }
                 if files.count > 40 {
                     Text("…還有 \(files.count - 40) 個檔案")
                         .font(.caption2)
-                        .foregroundStyle(fgColor.opacity(0.65))
+                        .foregroundStyle(p.textSecondary)
                 }
             }
         }
-        .padding(14)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(cardBgColor)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(cardBorderColor, lineWidth: 1)
-        }
+        .background(p.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(p.border, lineWidth: p.borderWidth)
+        )
     }
 
     // MARK: - Field Helpers
@@ -711,34 +842,42 @@ struct CloudSyncScreen: View {
         text: Binding<String>,
         keyboard: UIKeyboardType = .default
     ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let p = palette
+        return VStack(alignment: .leading, spacing: 4) {
             Text(label)
                 .font(.caption.weight(.medium))
-                .foregroundStyle(fgColor.opacity(0.8))
+                .foregroundStyle(p.textSecondary)
             TextField(placeholder, text: text)
                 .keyboardType(keyboard)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .font(.subheadline)
+                .foregroundStyle(p.textPrimary)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(Color(uiColor: .secondarySystemFill))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .padding(.vertical, 10)
+                .background(p.surfaceContainer)
+                .clipShape(RoundedRectangle(cornerRadius: 9))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9)
+                        .strokeBorder(p.border, lineWidth: p.borderWidth)
+                )
         }
     }
 
     private func labeledSecureField(
         label: String,
         placeholder: String,
-        text: Binding<String>
+        text: Binding<String>,
+        isRevealed: Binding<Bool>
     ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let p = palette
+        return VStack(alignment: .leading, spacing: 4) {
             Text(label)
                 .font(.caption.weight(.medium))
-                .foregroundStyle(fgColor.opacity(0.8))
+                .foregroundStyle(p.textSecondary)
             HStack(spacing: 6) {
                 Group {
-                    if showPassword {
+                    if isRevealed.wrappedValue {
                         TextField(placeholder, text: text)
                     } else {
                         SecureField(placeholder, text: text)
@@ -747,20 +886,29 @@ struct CloudSyncScreen: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .font(.subheadline)
+                .foregroundStyle(p.textPrimary)
 
                 Button {
-                    showPassword.toggle()
+                    isRevealed.wrappedValue.toggle()
                 } label: {
-                    Image(systemName: showPassword ? "eye.slash" : "eye")
+                    Image(systemName: isRevealed.wrappedValue ? "eye.slash" : "eye")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(p.textSecondary)
+                        .frame(width: 36, height: 34)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(isRevealed.wrappedValue ? "隱藏密碼" : "顯示密碼")
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(Color(uiColor: .secondarySystemFill))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .padding(.leading, 12)
+            .padding(.trailing, 6)
+            .padding(.vertical, 3)
+            .background(p.surfaceContainer)
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9)
+                    .strokeBorder(p.border, lineWidth: p.borderWidth)
+            )
         }
     }
 
@@ -843,8 +991,9 @@ struct CloudSyncScreen: View {
                 updated.googleDrive.refreshToken = token.refreshToken
                 updated.googleDrive.tokenExpiresAtMs = token.expiresAtMs
                 updateConfig(updated)
+                showAdvancedOAuth = false
                 statusIsError = false
-                statusMessage = "Google Drive 授權成功！現在可以點「測試連線」或「立即雙向同步」。"
+                statusMessage = "Google Drive 授權成功！現在可以點上方「立即雙向同步」。"
             } catch {
                 statusIsError = true
                 statusMessage = "Google Drive 授權失敗：\(error.localizedDescription)"
@@ -865,8 +1014,9 @@ struct CloudSyncScreen: View {
                 updated.oneDrive.refreshToken = token.refreshToken
                 updated.oneDrive.tokenExpiresAtMs = token.expiresAtMs
                 updateConfig(updated)
+                showAdvancedOAuth = false
                 statusIsError = false
-                statusMessage = "Microsoft OneDrive 授權成功！現在可以點「測試連線」或「立即雙向同步」。"
+                statusMessage = "Microsoft OneDrive 授權成功！現在可以點上方「立即雙向同步」。"
             } catch {
                 statusIsError = true
                 statusMessage = "OneDrive 授權失敗：\(error.localizedDescription)"

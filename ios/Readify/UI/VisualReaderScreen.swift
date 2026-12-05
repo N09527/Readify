@@ -11,6 +11,7 @@ struct VisualReaderScreen: View {
     let onExitReader: () -> Void
 
     @Environment(\.colorScheme) private var systemColorScheme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @StateObject private var turnController = ReaderTurnController()
 
     @State private var source: VisualBookSource?
@@ -37,8 +38,34 @@ struct VisualReaderScreen: View {
         settings.isEffectiveDarkTheme(systemDark: systemColorScheme == .dark)
     }
 
+    private var hudPalette: ReadifyPalette {
+        ReadifyTheme.visualStudioPalette(eInkMode: settings.eInkMode)
+    }
+
+    private var progressPercent: Int {
+        guard totalPages > 0 else { return 0 }
+        let step = isDualPage ? 2 : 1
+        let reached = min(totalPages, currentPageIndex + step)
+        if reached >= totalPages { return 100 }
+        return min(99, max(1, Int((Float(reached) / Float(totalPages) * 100.0).rounded())))
+    }
+
     private var prefetchKey: String {
         "\(source != nil)|\(currentPageIndex)|\(isDualPage)|\(Int(viewportW))x\(Int(viewportH))|\(cacheEpoch)"
+    }
+
+    private func setMenuVisible(_ visible: Bool) {
+        if settings.eInkMode {
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                showMenu = visible
+            }
+        } else {
+            withAnimation(.easeOut(duration: 0.16)) {
+                showMenu = visible
+            }
+        }
     }
 
     private func buildSpread(startIdx: Int?) -> VisualSpreadImages? {
@@ -61,13 +88,13 @@ struct VisualReaderScreen: View {
 
     private var canvasBgColor: Color {
         if settings.eInkMode { return .white }
-        if isPdf && settings.pdfNightInvert { return Color(uiColor: UIColor(hex: 0x121212)) }
-        return Color(uiColor: UIColor(hex: useDarkCanvas ? 0x14171A : 0xF4F5F7))
+        if isPdf && settings.pdfNightInvert { return Color(uiColor: UIColor(hex: 0x111415)) }
+        return Color(uiColor: UIColor(hex: useDarkCanvas ? 0x111415 : 0xF3F0EA))
     }
 
     private var canvasFgColor: Color {
         if settings.eInkMode { return .black }
-        return useDarkCanvas ? .white : Color(uiColor: UIColor(hex: 0x1F2328))
+        return useDarkCanvas ? Color(uiColor: UIColor(hex: 0xE3E6E5)) : Color(uiColor: UIColor(hex: 0x1B1F1E))
     }
 
     var body: some View {
@@ -115,7 +142,7 @@ struct VisualReaderScreen: View {
                     }
                 },
                 onToggleMenu: {
-                    showMenu.toggle()
+                    setMenuVisible(!showMenu)
                 },
                 onBoundaryReached: { isEnd in
                     if isEnd {
@@ -145,19 +172,28 @@ struct VisualReaderScreen: View {
                 ZStack {
                     canvasBgColor.ignoresSafeArea()
                     VStack(spacing: 12) {
-                        ProgressView()
-                            .tint(canvasFgColor)
+                        if settings.eInkMode {
+                            Image(systemName: "photo.on.rectangle")
+                                .font(.title2.weight(.semibold))
+                                .foregroundStyle(Color.black)
+                        } else {
+                            ProgressView()
+                                .tint(canvasFgColor)
+                        }
                         Text(book.format == .CBR ? "正在解壓漫畫檔…" : "正在開啟頁面…")
-                            .font(.subheadline)
+                            .font(.subheadline.weight(.medium))
                             .foregroundStyle(canvasFgColor)
                     }
                 }
             } else if totalPages == 0 {
                 ZStack {
                     canvasBgColor.ignoresSafeArea()
-                    VStack(spacing: 12) {
-                        Text("此檔案內找不到可顯示的圖片或頁面")
-                            .foregroundStyle(canvasFgColor)
+                    ReadifyEmptyStateView(
+                        systemImage: "exclamationmark.triangle",
+                        title: "找不到可顯示的圖片或頁面",
+                        subtitle: "請確認此檔案是否損毀或改用其他模式開啟",
+                        eInkMode: settings.eInkMode
+                    ) {
                         Button("返回書架", action: exitReaderSafely)
                             .buttonStyle(.borderedProminent)
                     }
@@ -167,13 +203,15 @@ struct VisualReaderScreen: View {
             if let toast = toastMessage {
                 VStack {
                     Spacer()
-                    ToastBannerView(message: toast)
-                        .padding(.bottom, showMenu ? 120 : 48)
+                    ToastBannerView(message: toast, eInkMode: settings.eInkMode)
+                        .padding(.bottom, showMenu ? 132 : 48)
                 }
+                .transition(.opacity)
             }
 
             if showMenu {
                 menuOverlay
+                    .transition(.opacity)
             }
         }
         .background(canvasBgColor.ignoresSafeArea())
@@ -196,8 +234,6 @@ struct VisualReaderScreen: View {
             }
         }
         .onChange(of: isDualPage) { _ in
-            // Keep currentPageIndex as-is on rotation:
-            // rotating on Page 3 (idx 2) opens Pages 3 & 4; rotating on Page 6 (idx 5) opens Pages 6 & 7.
             persistVisualProgress()
         }
         .onChange(of: currentPageIndex) { _ in
@@ -214,7 +250,7 @@ struct VisualReaderScreen: View {
                 onSwitchToPdfReflow: onSwitchToPdfReflow.map { cb in
                     {
                         showSettingsSheet = false
-                        showMenu = false
+                        setMenuVisible(false)
                         cb()
                     }
                 },
@@ -227,6 +263,7 @@ struct VisualReaderScreen: View {
                 tapZones: settings.tapZones,
                 leftPresetTitle: "左翻右預設",
                 rightPresetTitle: "日漫右翻左",
+                eInkMode: settings.eInkMode,
                 onUpdateTapZones: { updated in
                     var copy = settings
                     copy.tapZones = updated
@@ -237,62 +274,80 @@ struct VisualReaderScreen: View {
     }
 
     private var menuOverlay: some View {
-        let barBg: Color = settings.eInkMode ? .white : Color(uiColor: .systemBackground).opacity(0.96)
-        let barFg: Color = settings.eInkMode ? .black : .primary
+        let p = hudPalette
+        let barBg: Color = settings.eInkMode ? Color.white : p.surface.opacity(0.95)
         let spreadText: String = {
             if isDualPage, currentPageIndex + 1 < totalPages {
                 return "\(currentPageIndex + 1)-\(currentPageIndex + 2)"
             }
-            return "\(currentPageIndex + 1)"
+            return "\(min(currentPageIndex + 1, max(1, totalPages)))"
         }()
 
-        return VStack {
-            VStack(spacing: 6) {
+        return VStack(spacing: 0) {
+            VStack(spacing: 8) {
                 HStack(spacing: 8) {
                     Button(action: exitReaderSafely) {
                         Image(systemName: "chevron.left")
-                            .font(.title3.weight(.semibold))
-                            .foregroundStyle(barFg)
-                            .frame(width: 38, height: 38)
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(p.textPrimary)
+                            .frame(width: 40, height: 40)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("返回書架")
+
                     VStack(alignment: .leading, spacing: 2) {
                         Text(book.title)
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(barFg)
+                            .foregroundStyle(p.textPrimary)
                             .lineLimit(1)
-                        Text("\(book.format.label) · 第 \(spreadText) / \(totalPages) 頁（支援雙指縮放）")
+                        Text("\(book.format.label) · 第 \(spreadText) / \(totalPages) 頁 · \(progressPercent)%")
                             .font(.caption2)
-                            .foregroundStyle(barFg.opacity(0.7))
+                            .foregroundStyle(p.textSecondary)
                             .lineLimit(1)
                     }
-                    Spacer()
+
+                    Spacer(minLength: 4)
+
+                    if let onSwitchToPdfReflow {
+                        Button {
+                            setMenuVisible(false)
+                            onSwitchToPdfReflow()
+                        } label: {
+                            Label("文字重排", systemImage: "doc.plaintext")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(p.onControlTint)
+                                .padding(.horizontal, 10)
+                                .frame(height: 34)
+                                .background(p.controlTint)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 10)
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         if isPdf {
                             SelectableChip(
-                                label: settings.pdfAutoCrop ? "自動裁邊:開" : "自動裁邊",
+                                label: settings.pdfAutoCrop ? "自動裁邊：開" : "自動裁邊",
+                                systemImage: "crop",
                                 selected: settings.pdfAutoCrop,
-                                eInkMode: settings.eInkMode
+                                eInkMode: settings.eInkMode,
+                                palette: p
                             ) {
                                 var copy = settings
                                 copy.pdfAutoCrop.toggle()
                                 onSettingsChange(copy)
                             }
 
-                            if let onSwitchToPdfReflow {
-                                SelectableChip(label: "文字重排", selected: false, eInkMode: settings.eInkMode) {
-                                    showMenu = false
-                                    onSwitchToPdfReflow()
-                                }
-                            }
-
                             SelectableChip(
                                 label: "夜間反白",
+                                systemImage: "circle.lefthalf.filled",
                                 selected: settings.pdfNightInvert,
-                                eInkMode: settings.eInkMode
+                                eInkMode: settings.eInkMode,
+                                palette: p
                             ) {
                                 var copy = settings
                                 copy.pdfNightInvert.toggle()
@@ -300,9 +355,11 @@ struct VisualReaderScreen: View {
                             }
                         } else {
                             SelectableChip(
-                                label: settings.comicRtl ? "右翻左(日漫)" : "左翻右",
+                                label: settings.comicRtl ? "右翻左（日漫）" : "左翻右",
+                                systemImage: settings.comicRtl ? "arrow.left" : "arrow.right",
                                 selected: settings.comicRtl,
-                                eInkMode: settings.eInkMode
+                                eInkMode: settings.eInkMode,
+                                palette: p
                             ) {
                                 var copy = settings
                                 copy.comicRtl.toggle()
@@ -312,8 +369,10 @@ struct VisualReaderScreen: View {
 
                         SelectableChip(
                             label: settings.dualPageMode.label,
+                            systemImage: "book",
                             selected: settings.dualPageMode == .DUAL || isDualPage,
-                            eInkMode: settings.eInkMode
+                            eInkMode: settings.eInkMode,
+                            palette: p
                         ) {
                             var copy = settings
                             switch settings.dualPageMode {
@@ -326,9 +385,10 @@ struct VisualReaderScreen: View {
 
                         if isDualPage && totalPages > 1 {
                             SelectableChip(
-                                label: "跨頁-1頁",
+                                label: "跨頁 -1 頁",
                                 selected: false,
-                                eInkMode: settings.eInkMode
+                                eInkMode: settings.eInkMode,
+                                palette: p
                             ) {
                                 currentPageIndex = ComicSpreadMath.shiftSinglePage(
                                     currentIdx: currentPageIndex,
@@ -337,9 +397,10 @@ struct VisualReaderScreen: View {
                                 )
                             }
                             SelectableChip(
-                                label: "跨頁+1頁",
+                                label: "跨頁 +1 頁",
                                 selected: false,
-                                eInkMode: settings.eInkMode
+                                eInkMode: settings.eInkMode,
+                                palette: p
                             ) {
                                 currentPageIndex = ComicSpreadMath.shiftSinglePage(
                                     currentIdx: currentPageIndex,
@@ -352,7 +413,8 @@ struct VisualReaderScreen: View {
                         SelectableChip(
                             label: settings.pageTurnAnimation.label,
                             selected: !settings.eInkMode && settings.pageTurnAnimation != .NONE,
-                            eInkMode: settings.eInkMode
+                            eInkMode: settings.eInkMode,
+                            palette: p
                         ) {
                             var copy = settings
                             switch settings.pageTurnAnimation {
@@ -365,67 +427,118 @@ struct VisualReaderScreen: View {
 
                         SelectableChip(
                             label: "電子紙",
+                            systemImage: "circle.lefthalf.filled",
                             selected: settings.eInkMode,
-                            eInkMode: settings.eInkMode
+                            eInkMode: settings.eInkMode,
+                            palette: p
                         ) {
-                            var copy = settings
-                            copy.eInkMode.toggle()
-                            onSettingsChange(copy)
+                            onSettingsChange(settings.togglingEInk(!settings.eInkMode))
                         }
                     }
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 14)
                     .padding(.bottom, 8)
                 }
             }
             .padding(.top, 4)
             .background(barBg.ignoresSafeArea(edges: .top))
-            .overlay(alignment: .bottom) { Divider() }
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(p.border)
+                    .frame(height: p.borderWidth)
+            }
 
             Spacer()
 
-            VStack(spacing: 10) {
-                if totalPages > 1 {
-                    HStack(spacing: 8) {
-                        Text("\(currentPageIndex + 1)")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(barFg)
-                        Slider(
-                            value: Binding(
-                                get: { Double(min(max(0, currentPageIndex), max(1, totalPages - 1))) },
-                                set: { v in
-                                    let raw = Int(v.rounded())
-                                    currentPageIndex = min(max(0, raw), max(0, totalPages - 1))
-                                }
-                            ),
-                            in: 0...Double(max(1, totalPages - 1))
-                        )
-                        Text("\(totalPages)")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(barFg)
+            if horizontalSizeClass == .regular {
+                bottomHudContent(palette: p, spreadText: spreadText)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 12)
+                    .padding(.bottom, 8)
+                    .frame(maxWidth: 620)
+                    .background(barBg)
+                    .clipShape(RoundedRectangle(cornerRadius: 18))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18)
+                            .strokeBorder(p.border, lineWidth: p.borderWidth)
+                    )
+                    .shadow(color: settings.eInkMode ? .clear : .black.opacity(0.24), radius: 14, y: 4)
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 12)
+            } else {
+                bottomHudContent(palette: p, spreadText: spreadText)
+                    .padding(.top, 10)
+                    .padding(.bottom, 6)
+                    .background(barBg.ignoresSafeArea(edges: .bottom))
+                    .overlay(alignment: .top) {
+                        Rectangle()
+                            .fill(p.border)
+                            .frame(height: p.borderWidth)
                     }
-                    .padding(.horizontal, 14)
-                }
-
-                HStack {
-                    Spacer()
-                    BottomMenuActionButton(systemImage: "slider.horizontal.3", label: "閱讀設定", tint: barFg) {
-                        showSettingsSheet = true
-                    }
-                    Spacer()
-                    BottomMenuActionButton(systemImage: "square.grid.3x3", label: "點擊區域", tint: barFg) {
-                        showTapZoneSheet = true
-                    }
-                    Spacer()
-                    BottomMenuActionButton(systemImage: "xmark", label: "隱藏選單", tint: barFg) {
-                        showMenu = false
-                    }
-                    Spacer()
-                }
             }
-            .padding(.top, 10)
-            .padding(.bottom, 6)
-            .background(barBg.ignoresSafeArea(edges: .bottom))
-            .overlay(alignment: .top) { Divider() }
+        }
+    }
+
+    private func bottomHudContent(palette p: ReadifyPalette, spreadText: String) -> some View {
+        VStack(spacing: 8) {
+            HStack {
+                Text("第 \(spreadText) / \(max(1, totalPages)) 頁")
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(p.textPrimary)
+                if isRtlFlow {
+                    Text("· 右翻左")
+                        .font(.caption2)
+                        .foregroundStyle(p.textSecondary)
+                }
+                Spacer()
+                Text("\(progressPercent)%")
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(p.isEInk ? p.textPrimary : p.primary)
+            }
+            .padding(.horizontal, 16)
+
+            if totalPages > 1 {
+                HStack(spacing: 10) {
+                    Text(isRtlFlow ? "\(totalPages)" : "\(currentPageIndex + 1)")
+                        .font(.caption.monospacedDigit().weight(.medium))
+                        .foregroundStyle(p.textSecondary)
+                        .frame(minWidth: 28)
+
+                    Slider(
+                        value: Binding(
+                            get: { Double(min(max(0, currentPageIndex), max(1, totalPages - 1))) },
+                            set: { v in
+                                let raw = Int(v.rounded())
+                                currentPageIndex = min(max(0, raw), max(0, totalPages - 1))
+                            }
+                        ),
+                        in: 0...Double(max(1, totalPages - 1))
+                    )
+                    .tint(p.controlTint)
+                    .environment(\.layoutDirection, isRtlFlow ? .rightToLeft : .leftToRight)
+
+                    Text(isRtlFlow ? "\(currentPageIndex + 1)" : "\(totalPages)")
+                        .font(.caption.monospacedDigit().weight(.medium))
+                        .foregroundStyle(p.textSecondary)
+                        .frame(minWidth: 28)
+                }
+                .padding(.horizontal, 14)
+            }
+
+            HStack {
+                Spacer()
+                BottomMenuActionButton(systemImage: "slider.horizontal.3", label: "閱讀設定", tint: p.textPrimary) {
+                    showSettingsSheet = true
+                }
+                Spacer()
+                BottomMenuActionButton(systemImage: "square.grid.3x3", label: "點擊區域", tint: p.textPrimary) {
+                    showTapZoneSheet = true
+                }
+                Spacer()
+                BottomMenuActionButton(systemImage: "xmark", label: "隱藏選單", tint: p.textPrimary) {
+                    setMenuVisible(false)
+                }
+                Spacer()
+            }
         }
     }
 
@@ -538,9 +651,16 @@ struct VisualSettingsSheet: View {
     let onSwitchToPdfReflow: (() -> Void)?
     let isVerticalScrollMode: Bool?
     let onToggleVerticalScrollMode: ((Bool) -> Void)?
+
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var palette: ReadifyPalette {
+        ReadifyTheme.palette(eInkMode: settings.eInkMode, colorScheme: colorScheme)
+    }
 
     var body: some View {
+        let p = palette
         NavigationStack {
             Form {
                 if let isVerticalScrollMode, let onToggleVerticalScrollMode {
@@ -549,7 +669,7 @@ struct VisualSettingsSheet: View {
                             get: { isVerticalScrollMode },
                             set: { onToggleVerticalScrollMode($0) }
                         )) {
-                            Text("分頁翻頁（支援雙頁／動畫）").tag(false)
+                            Text("分頁翻頁（雙頁／動畫）").tag(false)
                             Text("條漫上下捲動").tag(true)
                         }
                         .pickerStyle(.segmented)
@@ -562,10 +682,14 @@ struct VisualSettingsSheet: View {
                             get: { settings.pdfAutoCrop },
                             set: { v in var c = settings; c.pdfAutoCrop = v; onSettingsChange(c) }
                         ))
+                        .tint(p.controlTint)
+
                         Toggle("PDF 夜間深色反白", isOn: Binding(
                             get: { settings.pdfNightInvert },
                             set: { v in var c = settings; c.pdfNightInvert = v; onSettingsChange(c) }
                         ))
+                        .tint(p.controlTint)
+
                         if let onSwitchToPdfReflow {
                             Button(action: onSwitchToPdfReflow) {
                                 Label("切換至 PDF 文字重排模式（可調字體／直橫排）", systemImage: "doc.plaintext")
@@ -578,6 +702,7 @@ struct VisualSettingsSheet: View {
                             get: { settings.comicRtl },
                             set: { v in var c = settings; c.comicRtl = v; onSettingsChange(c) }
                         ))
+                        .tint(p.controlTint)
                     }
                 }
 
@@ -604,27 +729,20 @@ struct VisualSettingsSheet: View {
                         get: { settings.showSpineShadow },
                         set: { v in var c = settings; c.showSpineShadow = v; onSettingsChange(c) }
                     ))
+                    .tint(p.controlTint)
+
                     Toggle("音量鍵翻頁", isOn: Binding(
                         get: { settings.volumeKeyPageTurn },
                         set: { v in var c = settings; c.volumeKeyPageTurn = v; onSettingsChange(c) }
                     ))
+                    .tint(p.controlTint)
                 }
 
                 Section("預設主題與電子紙") {
                     Picker("預設主題", selection: Binding(
                         get: { settings.appThemeMode },
                         set: { v in
-                            var c = settings
-                            c.appThemeMode = v
-                            c.eInkMode = false
-                            if c.theme != .SEPIA {
-                                switch v {
-                                case .SYSTEM: c.theme = .SYSTEM
-                                case .LIGHT: c.theme = .DAY
-                                case .DARK: c.theme = .NIGHT
-                                }
-                            }
-                            onSettingsChange(c)
+                            onSettingsChange(settings.applyingAppTheme(v, eInk: false))
                         }
                     )) {
                         ForEach(AppThemeMode.allCases) { mode in
@@ -632,20 +750,26 @@ struct VisualSettingsSheet: View {
                         }
                     }
 
-                    Toggle("電子紙（E-ink）模式（純黑白、關閉動畫）", isOn: Binding(
+                    Toggle("電子紙（E-Ink）模式（純黑白、關閉動畫）", isOn: Binding(
                         get: { settings.eInkMode },
-                        set: { v in var c = settings; c.eInkMode = v; onSettingsChange(c) }
+                        set: { v in onSettingsChange(settings.togglingEInk(v)) }
                     ))
+                    .tint(p.controlTint)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+            .background(p.background.ignoresSafeArea())
             .navigationTitle(isPdf ? "PDF 閱讀設定" : "漫畫閱讀設定")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
+                        .fontWeight(.semibold)
                 }
             }
         }
         .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }

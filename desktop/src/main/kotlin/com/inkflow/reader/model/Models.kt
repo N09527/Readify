@@ -257,31 +257,31 @@ enum class ReaderTheme(
 ) {
     SYSTEM(
         label = "跟隨系統",
-        bgColor = 0xFFFFFFFF.toInt(),
-        textColor = 0xFF1F2328.toInt(),
-        subTextColor = 0xFF6E7781.toInt(),
-        pageBackColor = 0xFFEFEFEF.toInt()
+        bgColor = 0xFFFAF8F5.toInt(),
+        textColor = 0xFF1B1F1E.toInt(),
+        subTextColor = 0xFF575E5C.toInt(),
+        pageBackColor = 0xFFEDE9E2.toInt()
     ),
     DAY(
         label = "淺色主題",
-        bgColor = 0xFFFFFFFF.toInt(),
-        textColor = 0xFF1F2328.toInt(),
-        subTextColor = 0xFF6E7781.toInt(),
-        pageBackColor = 0xFFEFEFEF.toInt()
+        bgColor = 0xFFFAF8F5.toInt(),
+        textColor = 0xFF1B1F1E.toInt(),
+        subTextColor = 0xFF575E5C.toInt(),
+        pageBackColor = 0xFFEDE9E2.toInt()
     ),
     NIGHT(
         label = "深色主題",
-        bgColor = 0xFF14171A.toInt(),
-        textColor = 0xFFC9D1D9.toInt(),
-        subTextColor = 0xFF7D8590.toInt(),
-        pageBackColor = 0xFF20262D.toInt()
+        bgColor = 0xFF111415.toInt(),
+        textColor = 0xFFE3E6E5.toInt(),
+        subTextColor = 0xFF9AA3A1.toInt(),
+        pageBackColor = 0xFF1D2225.toInt()
     ),
     SEPIA(
         label = "護眼米黃",
         bgColor = 0xFFF5EFE0.toInt(),
         textColor = 0xFF3B2F23.toInt(),
-        subTextColor = 0xFF7C6B5A.toInt(),
-        pageBackColor = 0xFFE6DBC2.toInt()
+        subTextColor = 0xFF756452.toInt(),
+        pageBackColor = 0xFFEAE0CA.toInt()
     ),
     EINK(
         label = "電子紙高對比",

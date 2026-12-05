@@ -10,6 +10,7 @@ struct ExtensionsHubScreen: View {
     let onBack: () -> Void
 
     @ObservedObject private var model = ExtensionsModel.shared
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var selectedTab = 0
     @State private var searchQuery = ""
@@ -24,16 +25,18 @@ struct ExtensionsHubScreen: View {
     @State private var configuringSource: ExtensionSource?
     @State private var browserTarget: SourceWebBrowserTarget?
 
-    private var bgColor: Color { eInkMode ? .white : Color(uiColor: .systemBackground) }
-    private var fgColor: Color { eInkMode ? .black : .primary }
+    private var palette: ReadifyPalette {
+        ReadifyTheme.palette(eInkMode: eInkMode, colorScheme: colorScheme)
+    }
 
     private var updateCount: Int {
         model.visibleInstalled.filter(\.hasUpdate).count
     }
 
     var body: some View {
+        let p = palette
         ZStack {
-            bgColor.ignoresSafeArea()
+            p.background.ignoresSafeArea()
 
             VStack(spacing: 0) {
                 headerBar
@@ -41,29 +44,36 @@ struct ExtensionsHubScreen: View {
                 if model.state == .starting || model.busy {
                     ProgressView()
                         .progressViewStyle(.linear)
-                        .padding(.horizontal, 14)
+                        .tint(p.controlTint)
+                        .padding(.horizontal, 16)
                         .padding(.bottom, 4)
                 }
 
                 if let msg = model.message {
-                    HStack {
+                    HStack(spacing: 8) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(p.isEInk ? Color.black : p.primary)
                         Text(msg)
                             .font(.footnote)
-                            .foregroundStyle(fgColor)
+                            .foregroundStyle(p.textPrimary)
                         Spacer()
                         Button {
                             model.message = nil
                         } label: {
                             Image(systemName: "xmark")
                                 .font(.caption.weight(.bold))
-                                .foregroundStyle(fgColor)
+                                .foregroundStyle(p.textSecondary)
+                                .frame(width: 28, height: 28)
                         }
+                        .buttonStyle(.plain)
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .background(eInkMode ? Color(white: 0.92) : Color.accentColor.opacity(0.12))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .padding(.horizontal, 14)
+                    .background(p.isEInk ? p.surfaceContainer : p.primaryContainer.opacity(0.6))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.border, lineWidth: p.borderWidth))
+                    .padding(.horizontal, 16)
                     .padding(.bottom, 6)
                 }
 
@@ -73,49 +83,48 @@ struct ExtensionsHubScreen: View {
                     Text("儲存庫 (\(model.repos.count))").tag(2)
                 }
                 .pickerStyle(.segmented)
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 16)
                 .padding(.vertical, 6)
 
                 if model.state == .notIncluded {
                     Spacer()
-                    VStack(spacing: 12) {
-                        Image(systemName: "cpu")
-                            .font(.system(size: 40))
-                            .foregroundStyle(.secondary)
-                        Text("此建置尚未內嵌 Java 擴充執行環境")
-                            .font(.headline)
-                        Text("正式發佈版本會自動封裝 OpenJ9 擴充執行環境，即可在 iOS 直接安裝並執行 Tachiyomi / Mihon 擴充套件。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 28)
-                    }
+                    ReadifyEmptyStateView(
+                        systemImage: "cpu",
+                        title: "此建置尚未內嵌 Java 擴充執行環境",
+                        subtitle: "正式發佈版本會自動封裝 OpenJ9 擴充執行環境，即可在 iOS 直接安裝並執行 Tachiyomi / Mihon 擴充套件。",
+                        eInkMode: eInkMode,
+                        palette: p
+                    )
                     Spacer()
                 } else {
                     if selectedTab != 2 {
                         HStack(spacing: 8) {
                             Image(systemName: "magnifyingglass")
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(p.textSecondary)
                             TextField(
                                 selectedTab == 0 ? "搜尋來源名稱或語言（如 zh、ja、en）…" : "搜尋擴充套件名稱或語言…",
                                 text: $searchQuery
                             )
                             .textFieldStyle(.plain)
+                            .foregroundStyle(p.textPrimary)
                             if !searchQuery.isEmpty {
                                 Button {
                                     searchQuery = ""
                                 } label: {
                                     Image(systemName: "xmark.circle.fill")
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(p.textSecondary)
+                                        .frame(width: 30, height: 30)
                                 }
+                                .buttonStyle(.plain)
                             }
                         }
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color(uiColor: .secondarySystemFill))
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 4)
+                        .padding(.vertical, 7)
+                        .background(p.surface)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().strokeBorder(p.border, lineWidth: p.borderWidth))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 5)
                     }
 
                     switch selectedTab {
@@ -209,53 +218,66 @@ struct ExtensionsHubScreen: View {
             }
         }
         .sheet(item: $configuringSource) { src in
-            SourcePreferencesSheet(source: src) { _ in }
+            SourcePreferencesSheet(source: src, eInkMode: eInkMode) { _ in }
         }
         .sheet(item: $browserTarget) { target in
             SourceWebBrowserSheet(target: target) {}
         }
         .sheet(isPresented: $showRuntimeInfo) {
-            RuntimeInfoAndLicensesSheet()
+            RuntimeInfoAndLicensesSheet(eInkMode: eInkMode)
         }
     }
 
+    // MARK: - Top Header (40pt HIG Hit Targets)
+
     private var headerBar: some View {
-        HStack(spacing: 10) {
-            Button(action: onBack) {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(fgColor)
-                    .frame(width: 36, height: 36)
-            }
+        let p = palette
+        return HStack(spacing: 8) {
+            HeaderIconButton(
+                systemImage: "chevron.left",
+                accessibilityTitle: "返回書架",
+                eInkMode: eInkMode,
+                palette: p,
+                size: 40,
+                action: onBack
+            )
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("擴充來源")
+                Text("擴充來源中心")
                     .font(.headline.weight(.bold))
-                    .foregroundStyle(fgColor)
-                Text("\(model.visibleSources.count) 個來源 · \(model.repos.count) 個儲存庫")
-                    .font(.caption)
-                    .foregroundStyle(fgColor.opacity(0.65))
+                    .foregroundStyle(p.textPrimary)
+                    .lineLimit(1)
+                Text(
+                    updateCount > 0
+                        ? "\(model.visibleSources.count) 個來源 · \(updateCount) 項可更新"
+                        : "\(model.visibleSources.count) 個來源 · \(model.repos.count) 個儲存庫"
+                )
+                .font(.caption)
+                .foregroundStyle(updateCount > 0 ? (eInkMode ? p.textPrimary : p.accentAmber) : p.textSecondary)
+                .lineLimit(1)
             }
 
-            Spacer()
+            Spacer(minLength: 4)
 
-            Button {
+            HeaderIconButton(
+                systemImage: "arrow.clockwise",
+                accessibilityTitle: "重新整理套件與來源",
+                eInkMode: eInkMode,
+                palette: p,
+                size: 40
+            ) {
                 Task { await model.refresh() }
-            } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(fgColor)
-                    .frame(width: 34, height: 34)
             }
             .disabled(model.busy || model.state == .starting)
 
-            Button {
+            HeaderIconButton(
+                systemImage: "link.badge.plus",
+                accessibilityTitle: "新增擴充儲存庫",
+                eInkMode: eInkMode,
+                palette: p,
+                size: 40
+            ) {
                 showAddRepoAlert = true
-            } label: {
-                Image(systemName: "link.badge.plus")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(fgColor)
-                    .frame(width: 34, height: 34)
             }
 
             Menu {
@@ -289,82 +311,135 @@ struct ExtensionsHubScreen: View {
                     Label("執行環境診斷與開源授權", systemImage: "info.circle")
                 }
             } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(fgColor)
-                    .frame(width: 34, height: 34)
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 16.5, weight: .medium))
+                    .foregroundStyle(p.textPrimary)
+                    .frame(width: 40, height: 40)
+                    .background(p.surfaceContainer)
+                    .clipShape(Circle())
+                    .overlay(Circle().strokeBorder(p.border, lineWidth: p.isEInk ? 1.25 : 0.8))
             }
+            .accessibilityLabel("更多擴充選項")
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+    }
+
+    // MARK: - Badges
+
+    private func nsfwBadge(palette p: ReadifyPalette) -> some View {
+        Text("18+")
+            .font(.system(size: 10, weight: .bold))
+            .foregroundStyle(p.isEInk ? Color.black : p.danger)
+            .padding(.horizontal, 5.5)
+            .padding(.vertical, 1.5)
+            .background(p.isEInk ? Color.white : p.danger.opacity(0.14))
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(p.isEInk ? Color.black : p.danger.opacity(0.45), lineWidth: p.isEInk ? 1.0 : 0.7)
+            )
+    }
+
+    private func untrustedBadge(palette p: ReadifyPalette) -> some View {
+        Text("未信任")
+            .font(.system(size: 10, weight: .bold))
+            .foregroundStyle(p.isEInk ? Color.black : p.accentAmber)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background(p.isEInk ? Color.white : p.accentAmber.opacity(0.15))
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(p.isEInk ? Color.black : p.accentAmber.opacity(0.45), lineWidth: p.isEInk ? 1.0 : 0.7)
+            )
     }
 
     // MARK: - Tab 0: Sources
 
     @ViewBuilder
     private func sourceRow(_ src: ExtensionSource) -> some View {
+        let p = palette
         let isPinned = model.pinnedSourceIds.contains(src.id)
-        HStack(spacing: 10) {
+        let iconPath = model.installed.first(where: { $0.pkgName == src.pkgName })?.iconPath
+
+        HStack(spacing: 8) {
             Button {
                 onOpenSource(src)
             } label: {
                 HStack(spacing: 12) {
-                    installedExtensionIcon(pkgName: src.pkgName)
-                    VStack(alignment: .leading, spacing: 2) {
+                    ExtensionIconView(iconPath: iconPath, eInkMode: eInkMode, size: 38)
+                    VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
                             Text(verbatim: src.name)
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(fgColor)
+                                .foregroundStyle(p.textPrimary)
+                                .lineLimit(1)
                             if src.contentWarning != .safe {
-                                Text("18+")
-                                    .font(.caption2.weight(.bold))
-                                    .foregroundStyle(.red)
+                                nsfwBadge(palette: p)
                             }
                         }
                         Text(verbatim: "\(src.lang.uppercased()) · \(src.baseUrl ?? src.pkgName)")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(p.textSecondary)
                             .lineLimit(1)
                     }
+                    Spacer(minLength: 4)
                 }
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
-            Spacer()
-
-            Button {
-                model.togglePinSource(src.id)
-            } label: {
-                Image(systemName: isPinned ? "star.fill" : "star")
-                    .foregroundStyle(isPinned ? Color.yellow : Color.secondary)
-            }
-            .buttonStyle(.borderless)
-
-            if let rawBase = src.baseUrl, let webURL = URL(string: rawBase),
-               rawBase.hasPrefix("http") {
+            HStack(spacing: 2) {
                 Button {
-                    browserTarget = SourceWebBrowserTarget(title: src.name, url: webURL)
+                    model.togglePinSource(src.id)
                 } label: {
-                    Image(systemName: "safari")
-                        .foregroundStyle(.secondary)
+                    Image(systemName: isPinned ? "star.fill" : "star")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(isPinned ? p.accentAmber : p.textSecondary)
+                        .frame(width: 40, height: 40)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
-            }
+                .accessibilityLabel(isPinned ? "取消釘選來源" : "釘選來源")
 
-            if src.isConfigurable {
-                Button {
-                    configuringSource = src
-                } label: {
-                    Image(systemName: "gearshape")
-                        .foregroundStyle(.secondary)
+                if let rawBase = src.baseUrl, let webURL = URL(string: rawBase),
+                   rawBase.hasPrefix("http") {
+                    Button {
+                        browserTarget = SourceWebBrowserTarget(title: src.name, url: webURL)
+                    } label: {
+                        Image(systemName: "safari")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(p.textSecondary)
+                            .frame(width: 40, height: 40)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("開啟網站瀏覽器")
                 }
-                .buttonStyle(.borderless)
+
+                if src.isConfigurable {
+                    Button {
+                        configuringSource = src
+                    } label: {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(p.textSecondary)
+                            .frame(width: 40, height: 40)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("來源偏好設定")
+                }
             }
         }
+        .listRowBackground(p.surface)
     }
 
     @ViewBuilder
     private var sourcesTabView: some View {
+        let p = palette
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let filtered = model.visibleSources.filter { src in
             q.isEmpty ||
@@ -385,22 +460,19 @@ struct ExtensionsHubScreen: View {
 
         if sortedLangs.isEmpty {
             Spacer()
-            VStack(spacing: 12) {
-                Image(systemName: "globe.asia.australia")
-                    .font(.system(size: 42))
-                    .foregroundStyle(.secondary)
-                Text(model.state == .starting ? "正在啟動內嵌擴充執行環境…" : "尚無已啟用的擴充來源")
-                    .font(.headline)
-                Text("請先至「儲存庫」分頁新增擴充套件來源網址，再於「擴充套件」分頁安裝所需套件。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 28)
+            ReadifyEmptyStateView(
+                systemImage: "globe.asia.australia",
+                title: model.state == .starting ? "正在啟動內嵌擴充執行環境…" : "尚無已啟用的擴充來源",
+                subtitle: "請先至「儲存庫」分頁新增擴充套件來源網址，再於「擴充套件」分頁安裝所需套件。",
+                eInkMode: eInkMode,
+                palette: p
+            ) {
                 HStack(spacing: 12) {
                     Button("管理儲存庫") { selectedTab = 2 }
                         .buttonStyle(.bordered)
                     Button("前往擴充套件") { selectedTab = 1 }
                         .buttonStyle(.borderedProminent)
+                        .tint(p.controlTint)
                 }
             }
             Spacer()
@@ -422,13 +494,17 @@ struct ExtensionsHubScreen: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+            .background(p.background)
         }
     }
 
-    // MARK: - Tab 1: Extensions
+    // MARK: - Tab 1: Extensions (with Priority Updates Section)
 
     @ViewBuilder
     private var extensionsTabView: some View {
+        let p = palette
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let instList = model.visibleInstalled.filter { ext in
             q.isEmpty ||
@@ -436,6 +512,8 @@ struct ExtensionsHubScreen: View {
                 ext.pkgName.localizedCaseInsensitiveContains(q) ||
                 ext.lang.localizedCaseInsensitiveContains(q)
         }
+        let updatableList = instList.filter { $0.isTrusted && $0.hasUpdate }
+        let regularInstalledList = instList.filter { !($0.isTrusted && $0.hasUpdate) }
         let availList = model.installable.filter { ext in
             q.isEmpty ||
                 ext.name.localizedCaseInsensitiveContains(q) ||
@@ -446,55 +524,51 @@ struct ExtensionsHubScreen: View {
 
         if instList.isEmpty && availList.isEmpty {
             Spacer()
-            VStack(spacing: 12) {
-                Image(systemName: "puzzlepiece.extension")
-                    .font(.system(size: 42))
-                    .foregroundStyle(.secondary)
-                Text(model.repos.isEmpty ? "尚未設定擴充儲存庫" : "找不到符合條件的擴充套件")
-                    .font(.headline)
+            ReadifyEmptyStateView(
+                systemImage: "puzzlepiece.extension",
+                title: model.repos.isEmpty ? "尚未設定擴充儲存庫" : "找不到符合條件的擴充套件",
+                subtitle: model.repos.isEmpty ? "新增儲存庫網址即可一鍵瀏覽並安裝相容擴充套件" : "請嘗試其他語言代碼或關鍵字",
+                eInkMode: eInkMode,
+                palette: p
+            ) {
                 if model.repos.isEmpty {
                     Button("新增擴充儲存庫") { showAddRepoAlert = true }
                         .buttonStyle(.borderedProminent)
+                        .tint(p.controlTint)
                 }
             }
             Spacer()
         } else {
             List {
-                if !instList.isEmpty {
-                    Section("已安裝 (\(instList.count))") {
-                        ForEach(instList) { ext in
-                            HStack(spacing: 12) {
-                                installedExtensionIcon(pkgName: ext.pkgName)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack(spacing: 6) {
-                                        Text(verbatim: ext.name)
-                                            .font(.subheadline.weight(.semibold))
-                                        if ext.contentWarning != .safe {
-                                            Text("18+").font(.caption2.weight(.bold)).foregroundStyle(.red)
+                if !updatableList.isEmpty {
+                    Section {
+                        ForEach(updatableList) { ext in
+                            installedExtensionRow(ext, palette: p)
+                        }
+                    } header: {
+                        HStack {
+                            Text("可更新 (\(updatableList.count))")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(p.isEInk ? p.textPrimary : p.accentAmber)
+                            Spacer()
+                            if updatableList.count > 1 {
+                                Button("全部更新") {
+                                    Task {
+                                        for item in updatableList {
+                                            await model.update(item)
                                         }
                                     }
-                                    Text(verbatim: "\(ext.lang.uppercased()) · v\(ext.versionName)\(ext.isTrusted ? "" : " · 未信任")")
-                                        .font(.caption)
-                                        .foregroundStyle(ext.isTrusted ? Color.secondary : Color.red)
                                 }
-                                Spacer()
-                                if model.progress[ext.pkgName] != nil {
-                                    ProgressView()
-                                } else if !ext.isTrusted {
-                                    Button("信任") { trustPromptExtension = ext }
-                                        .buttonStyle(.borderedProminent)
-                                        .controlSize(.small)
-                                } else if ext.hasUpdate {
-                                    Button("更新") { Task { await model.update(ext) } }
-                                        .buttonStyle(.borderedProminent)
-                                        .controlSize(.small)
-                                }
+                                .font(.caption.weight(.semibold))
                             }
-                            .swipeActions(edge: .trailing) {
-                                Button("移除", role: .destructive) {
-                                    Task { await model.uninstall(ext) }
-                                }
-                            }
+                        }
+                    }
+                }
+
+                if !regularInstalledList.isEmpty {
+                    Section("已安裝 (\(regularInstalledList.count))") {
+                        ForEach(regularInstalledList) { ext in
+                            installedExtensionRow(ext, palette: p)
                         }
                     }
                 }
@@ -503,32 +577,31 @@ struct ExtensionsHubScreen: View {
                     Section("可安裝 (\(availList.count))") {
                         ForEach(availList) { offer in
                             HStack(spacing: 12) {
-                                AsyncImage(url: URL(string: offer.iconUrl)) { phase in
-                                    if let img = phase.image {
-                                        img.resizable().scaledToFit()
-                                    } else {
-                                        Image(systemName: "puzzlepiece.extension")
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                .frame(width: 36, height: 36)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                ExtensionIconView(iconPath: nil, iconUrl: offer.iconUrl, eInkMode: eInkMode, size: 38)
 
-                                VStack(alignment: .leading, spacing: 2) {
+                                VStack(alignment: .leading, spacing: 3) {
                                     HStack(spacing: 6) {
                                         Text(verbatim: offer.name)
                                             .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(p.textPrimary)
+                                            .lineLimit(1)
                                         if offer.contentWarning != .safe {
-                                            Text("18+").font(.caption2.weight(.bold)).foregroundStyle(.red)
+                                            nsfwBadge(palette: p)
                                         }
                                     }
                                     Text(verbatim: "\(offer.lang.uppercased()) · v\(offer.versionName)")
                                         .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(p.textSecondary)
                                 }
+
                                 Spacer()
+
                                 if model.progress[offer.pkgName] != nil {
-                                    ProgressView()
+                                    if eInkMode {
+                                        Text("處理中…").font(.caption2.weight(.bold)).foregroundStyle(Color.black)
+                                    } else {
+                                        ProgressView()
+                                    }
                                 } else {
                                     Button("安裝") {
                                         Task { await model.install(offer) }
@@ -537,11 +610,65 @@ struct ExtensionsHubScreen: View {
                                     .controlSize(.small)
                                 }
                             }
+                            .listRowBackground(p.surface)
                         }
                     }
                 }
             }
             .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+            .background(p.background)
+        }
+    }
+
+    private func installedExtensionRow(_ ext: InstalledExtension, palette p: ReadifyPalette) -> some View {
+        HStack(spacing: 12) {
+            ExtensionIconView(iconPath: ext.iconPath, eInkMode: eInkMode, size: 38)
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(verbatim: ext.name)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(p.textPrimary)
+                        .lineLimit(1)
+                    if ext.contentWarning != .safe {
+                        nsfwBadge(palette: p)
+                    }
+                    if !ext.isTrusted {
+                        untrustedBadge(palette: p)
+                    }
+                }
+                Text(verbatim: "\(ext.lang.uppercased()) · v\(ext.versionName)")
+                    .font(.caption)
+                    .foregroundStyle(p.textSecondary)
+            }
+
+            Spacer()
+
+            if model.progress[ext.pkgName] != nil {
+                if eInkMode {
+                    Text("更新中…").font(.caption2.weight(.bold)).foregroundStyle(Color.black)
+                } else {
+                    ProgressView()
+                }
+            } else if !ext.isTrusted {
+                Button("信任") { trustPromptExtension = ext }
+                    .buttonStyle(.borderedProminent)
+                    .tint(p.controlTint)
+                    .controlSize(.small)
+            } else if ext.hasUpdate {
+                Button("更新") { Task { await model.update(ext) } }
+                    .buttonStyle(.borderedProminent)
+                    .tint(p.controlTint)
+                    .controlSize(.small)
+            }
+        }
+        .listRowBackground(p.surface)
+        .swipeActions(edge: .trailing) {
+            Button("移除", role: .destructive) {
+                Task { await model.uninstall(ext) }
+            }
         }
     }
 
@@ -549,35 +676,35 @@ struct ExtensionsHubScreen: View {
 
     @ViewBuilder
     private var reposTabView: some View {
+        let p = palette
         if model.repos.isEmpty {
             Spacer()
-            VStack(spacing: 12) {
-                Image(systemName: "externaldrive.badge.plus")
-                    .font(.system(size: 42))
-                    .foregroundStyle(.secondary)
-                Text("尚未加入任何擴充儲存庫")
-                    .font(.headline)
-                Text("點擊下方按鈕輸入 index.min.json、index.pb 或 repo.json 網址即可加入。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 28)
+            ReadifyEmptyStateView(
+                systemImage: "externaldrive.badge.plus",
+                title: "尚未加入任何擴充儲存庫",
+                subtitle: "點擊下方按鈕輸入 index.min.json、index.pb 或 repo.json 網址即可加入。",
+                eInkMode: eInkMode,
+                palette: p
+            ) {
                 Button("新增擴充儲存庫") {
                     showAddRepoAlert = true
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(p.controlTint)
             }
             Spacer()
         } else {
             List {
                 Section("已設定的儲存庫 (\(model.repos.count))") {
                     ForEach(model.repos) { repo in
-                        HStack {
+                        HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(verbatim: repo.name).font(.subheadline.weight(.semibold))
+                                Text(verbatim: repo.name)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(p.textPrimary)
                                 Text(verbatim: repo.indexUrl)
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(p.textSecondary)
                                     .lineLimit(2)
                             }
                             Spacer()
@@ -589,7 +716,9 @@ struct ExtensionsHubScreen: View {
                                 )
                             )
                             .labelsHidden()
+                            .tint(p.controlTint)
                         }
+                        .listRowBackground(p.surface)
                         .contextMenu {
                             Button {
                                 UIPasteboard.general.string = repo.indexUrl
@@ -612,25 +741,8 @@ struct ExtensionsHubScreen: View {
                 }
             }
             .listStyle(.insetGrouped)
-        }
-    }
-
-    @ViewBuilder
-    private func installedExtensionIcon(pkgName: String) -> some View {
-        if let path = model.installed.first(where: { $0.pkgName == pkgName })?.iconPath,
-           let uiImg = UIImage(contentsOfFile: path) {
-            Image(uiImage: uiImg)
-                .resizable()
-                .scaledToFit()
-                .frame(width: 36, height: 36)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-        } else {
-            Image(systemName: "puzzlepiece.extension")
-                .font(.title3)
-                .foregroundStyle(.secondary)
-                .frame(width: 36, height: 36)
-                .background(Color(uiColor: .secondarySystemFill))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+            .scrollContentBackground(.hidden)
+            .background(p.background)
         }
     }
 }

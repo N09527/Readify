@@ -19,6 +19,7 @@ struct ReaderScreen: View {
     let onExitReader: () -> Void
 
     @Environment(\.colorScheme) private var systemColorScheme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @StateObject private var turnController = ReaderTurnController()
 
     @State private var isLoading = true
@@ -45,6 +46,18 @@ struct ReaderScreen: View {
     @State private var isScanningFonts = false
     @State private var hasExited = false
 
+    private var resolvedTheme: ReaderTheme {
+        settings.resolveReaderTheme(systemDark: systemColorScheme == .dark)
+    }
+
+    private var hudPalette: ReadifyPalette {
+        ReadifyTheme.readerPalette(for: resolvedTheme)
+    }
+
+    private var isRtlReading: Bool {
+        settings.writingMode == .VERTICAL && settings.verticalNaturalSwipe
+    }
+
     private var layoutMetrics: SpreadLayoutMetrics? {
         guard viewportWidthPt > 10 && viewportHeightPt > 10 else { return nil }
         return ReaderLayoutMetrics.compute(widthPt: viewportWidthPt, heightPt: viewportHeightPt, settings: settings)
@@ -70,8 +83,54 @@ struct ReaderScreen: View {
         return prefix
     }
 
+    private var overallProgressPercent: Int {
+        guard !rawChapters.isEmpty, !pages.isEmpty else { return 0 }
+        let prefix = chapterPrefixChars
+        let totalBookChars = max(1, prefix.last ?? 1)
+        let step = isDualPage ? 2 : 1
+        if currentChapterIndex >= rawChapters.count - 1 && (currentPageIndex + step) >= pages.count {
+            return 100
+        }
+        let prevChars = (currentChapterIndex >= 0 && currentChapterIndex < prefix.count) ? prefix[currentChapterIndex] : 0
+        let curChChars = max(1, rawChapters[currentChapterIndex].content.count)
+        let chPageRatio = Float(min(pages.count, currentPageIndex + step)) / Float(max(1, pages.count))
+        let frac = min(1.0, max(0.0, (Float(prevChars) + Float(curChChars) * chPageRatio) / Float(totalBookChars)))
+        return min(99, max(0, Int((frac * 100.0).rounded())))
+    }
+
+    private var currentSpreadBookmarks: [BookmarkItem] {
+        guard currentPageIndex >= 0 && currentPageIndex < pages.count else { return [] }
+        let first = pages[currentPageIndex]
+        let second = (isDualPage && currentPageIndex + 1 < pages.count) ? pages[currentPageIndex + 1] : nil
+        let startOff = first.startOffset
+        let endOff = max(first.endOffset, second?.endOffset ?? first.endOffset)
+        return bookmarks.filter { bm in
+            bm.chapterIndex == currentChapterIndex &&
+                bm.charOffset >= startOff &&
+                bm.charOffset <= endOff
+        }
+    }
+
+    private var isCurrentSpreadBookmarked: Bool {
+        !currentSpreadBookmarks.isEmpty
+    }
+
     private var paginationConfigKey: String {
         "\(rawChapters.count)|\(Int(contentWidthPt))x\(Int(contentHeightPt))|\(isDualPage)|\(settings.writingMode.rawValue)|\(settings.fontSizeSp)|\(settings.fontBold)|\(settings.letterSpacingEm)|\(settings.lineSpacingMultiplier)|\(settings.paragraphSpacingEm)|\(settings.paragraphIndentChars)|\(settings.customFontPath ?? "")|\(settings.chineseConvertMode.rawValue)"
+    }
+
+    private func setMenuVisible(_ visible: Bool) {
+        if settings.eInkMode {
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                showMenu = visible
+            }
+        } else {
+            withAnimation(.easeOut(duration: 0.16)) {
+                showMenu = visible
+            }
+        }
     }
 
     private func resolveMatchedPageIndex(
@@ -187,7 +246,7 @@ struct ReaderScreen: View {
     }
 
     var body: some View {
-        let resolvedTheme = settings.resolveReaderTheme(systemDark: systemColorScheme == .dark)
+        let p = hudPalette
         ZStack {
             ReaderCanvasRepresentable(
                 settings: settings,
@@ -200,7 +259,7 @@ struct ReaderScreen: View {
                 onRequestNextSpread: handleNextSpread,
                 onRequestPrevSpread: handlePrevSpread,
                 onToggleMenu: {
-                    showMenu.toggle()
+                    setMenuVisible(!showMenu)
                 },
                 onBoundaryReached: { isEnd in
                     if isEnd {
@@ -229,9 +288,16 @@ struct ReaderScreen: View {
                 ZStack {
                     resolvedTheme.bgSwiftUIColor.ignoresSafeArea()
                     VStack(spacing: 12) {
-                        ProgressView()
+                        if settings.eInkMode {
+                            Image(systemName: "book")
+                                .font(.title2.weight(.semibold))
+                                .foregroundStyle(Color.black)
+                        } else {
+                            ProgressView()
+                                .tint(p.controlTint)
+                        }
                         Text(book.format == .PDF ? "正在擷取 PDF 文字重排…" : "正在解析電子書…")
-                            .font(.subheadline)
+                            .font(.subheadline.weight(.medium))
                             .foregroundStyle(resolvedTheme.textSwiftUIColor)
                     }
                 }
@@ -240,14 +306,15 @@ struct ReaderScreen: View {
             if let toast = toastMessage {
                 VStack {
                     Spacer()
-                    ToastBannerView(message: toast)
-                        .padding(.bottom, showMenu ? 120 : 48)
+                    ToastBannerView(message: toast, eInkMode: settings.eInkMode)
+                        .padding(.bottom, showMenu ? 132 : 48)
                 }
                 .transition(.opacity)
             }
 
             if showMenu {
                 menuOverlay
+                    .transition(.opacity)
             }
         }
         .background(resolvedTheme.bgSwiftUIColor.ignoresSafeArea())
@@ -279,6 +346,7 @@ struct ReaderScreen: View {
         .sheet(isPresented: $showSettingsSheet) {
             ReaderTypographySheet(
                 settings: settings,
+                resolvedTheme: resolvedTheme,
                 availableFonts: availableFonts,
                 isScanningFonts: isScanningFonts,
                 onSettingsChange: onSettingsChange,
@@ -303,13 +371,14 @@ struct ReaderScreen: View {
                 currentChapterIndex: currentChapterIndex,
                 chineseConvertMode: settings.chineseConvertMode,
                 bookmarks: bookmarks,
+                resolvedTheme: resolvedTheme,
                 onSelectChapter: { idx in
                     guard !rawChapters.isEmpty else { return }
                     currentChapterIndex = min(max(0, idx), rawChapters.count - 1)
                     targetCharOffset = 0
                     currentPageIndex = 0
                     showTocAndBookmarks = false
-                    showMenu = false
+                    setMenuVisible(false)
                 },
                 onSelectBookmark: { bm in
                     guard !rawChapters.isEmpty else { return }
@@ -321,7 +390,7 @@ struct ReaderScreen: View {
                         currentPageIndex = resolveMatchedPageIndex(chapterPages: cur.pages, desiredOffset: safeOff, dual: isDualPage)
                     }
                     showTocAndBookmarks = false
-                    showMenu = false
+                    setMenuVisible(false)
                 },
                 onDeleteBookmark: { bmId in
                     repository.deleteBookmark(bmId)
@@ -332,6 +401,7 @@ struct ReaderScreen: View {
         .sheet(isPresented: $showSearchSheet) {
             FullBookSearchSheet(
                 chapters: rawChapters,
+                resolvedTheme: resolvedTheme,
                 onSelectHit: { hit in
                     guard !rawChapters.isEmpty else { return }
                     let safeCh = min(max(0, hit.chapterIndex), rawChapters.count - 1)
@@ -342,7 +412,7 @@ struct ReaderScreen: View {
                         currentPageIndex = resolveMatchedPageIndex(chapterPages: cur.pages, desiredOffset: safeOff, dual: isDualPage)
                     }
                     showSearchSheet = false
-                    showMenu = false
+                    setMenuVisible(false)
                 }
             )
         }
@@ -351,6 +421,7 @@ struct ReaderScreen: View {
                 tapZones: settings.tapZones,
                 leftPresetTitle: "套用橫書預設",
                 rightPresetTitle: "套用直書預設",
+                eInkMode: settings.eInkMode,
                 onUpdateTapZones: { updated in
                     var copy = settings
                     copy.tapZones = updated
@@ -360,68 +431,106 @@ struct ReaderScreen: View {
         }
     }
 
-    // MARK: - Menu Overlay
+    // MARK: - Theme-Harmonized HUD Overlay
 
     private var menuOverlay: some View {
-        let barBg: Color = settings.eInkMode ? .white : Color(uiColor: .systemBackground).opacity(0.96)
-        let barFg: Color = settings.eInkMode ? .black : .primary
+        let p = hudPalette
+        let barBg: Color = settings.eInkMode ? Color.white : p.surface.opacity(0.97)
+        let spreadText: String = {
+            guard !pages.isEmpty else { return "1" }
+            if isDualPage && currentPageIndex + 1 < pages.count {
+                return "\(currentPageIndex + 1)-\(currentPageIndex + 2)"
+            }
+            return "\(min(currentPageIndex + 1, pages.count))"
+        }()
 
-        return VStack {
-            // Top Bar
-            VStack(spacing: 6) {
+        return VStack(spacing: 0) {
+            // Top HUD Bar
+            VStack(spacing: 8) {
                 HStack(spacing: 8) {
                     Button(action: exitReaderSafely) {
                         Image(systemName: "chevron.left")
-                            .font(.title3.weight(.semibold))
-                            .foregroundStyle(barFg)
-                            .frame(width: 38, height: 38)
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(p.textPrimary)
+                            .frame(width: 40, height: 40)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("返回書架")
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(book.title)
+                        Text(ChineseConverter.convert(book.title, mode: settings.chineseConvertMode))
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(barFg)
+                            .foregroundStyle(p.textPrimary)
                             .lineLimit(1)
-                        Text(currentChapterData?.title ?? "")
-                            .font(.caption2)
-                            .foregroundStyle(barFg.opacity(0.7))
-                            .lineLimit(1)
+
+                        let chTitle = currentChapterData?.title ?? ""
+                        Text(
+                            chTitle.isEmpty
+                                ? "第 \(spreadText) / \(max(1, pages.count)) 頁 · \(overallProgressPercent)%"
+                                : "\(chTitle) · 第 \(spreadText) / \(max(1, pages.count)) 頁"
+                        )
+                        .font(.caption2)
+                        .foregroundStyle(p.textSecondary)
+                        .lineLimit(1)
                     }
-                    Spacer()
+
+                    Spacer(minLength: 4)
+
+                    if let onSwitchBackToPdfOriginal {
+                        Button {
+                            setMenuVisible(false)
+                            onSwitchBackToPdfOriginal()
+                        } label: {
+                            Label("原版面", systemImage: "doc.richtext")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(p.onControlTint)
+                                .padding(.horizontal, 10)
+                                .frame(height: 34)
+                                .background(p.controlTint)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
 
                     Button {
                         showSearchSheet = true
                     } label: {
                         Image(systemName: "magnifyingglass")
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(barFg)
-                            .frame(width: 36, height: 36)
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundStyle(p.textPrimary)
+                            .frame(width: 40, height: 40)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("全書搜尋")
 
                     Button {
-                        addCurrentPageBookmark()
+                        toggleCurrentPageBookmark()
                     } label: {
-                        Image(systemName: "bookmark")
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(barFg)
-                            .frame(width: 36, height: 36)
+                        Image(systemName: isCurrentSpreadBookmarked ? "bookmark.fill" : "bookmark")
+                            .font(.system(size: 17, weight: isCurrentSpreadBookmarked ? .bold : .medium))
+                            .foregroundStyle(
+                                isCurrentSpreadBookmarked
+                                    ? (settings.eInkMode ? Color.black : p.accentAmber)
+                                    : p.textPrimary
+                            )
+                            .frame(width: 40, height: 40)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isCurrentSpreadBookmarked ? "移除書籤" : "加入書籤")
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 10)
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        if let onSwitchBackToPdfOriginal {
-                            SelectableChip(label: "切回 PDF 原版面", selected: true, eInkMode: settings.eInkMode) {
-                                showMenu = false
-                                onSwitchBackToPdfOriginal()
-                            }
-                        }
-
                         SelectableChip(
-                            label: settings.writingMode == .VERTICAL ? "直排" : "橫排",
+                            label: settings.writingMode == .VERTICAL ? "直排閱讀" : "橫排閱讀",
+                            systemImage: settings.writingMode == .VERTICAL ? "text.alignright" : "text.alignleft",
                             selected: settings.writingMode == .VERTICAL,
-                            eInkMode: settings.eInkMode
+                            eInkMode: settings.eInkMode,
+                            palette: p
                         ) {
                             var copy = settings
                             copy.writingMode = (settings.writingMode == .VERTICAL) ? .HORIZONTAL : .VERTICAL
@@ -430,8 +539,10 @@ struct ReaderScreen: View {
 
                         SelectableChip(
                             label: settings.dualPageMode.label,
+                            systemImage: "book",
                             selected: settings.dualPageMode == .DUAL || isDualPage,
-                            eInkMode: settings.eInkMode
+                            eInkMode: settings.eInkMode,
+                            palette: p
                         ) {
                             var copy = settings
                             switch settings.dualPageMode {
@@ -445,7 +556,8 @@ struct ReaderScreen: View {
                         SelectableChip(
                             label: settings.chineseConvertMode.label,
                             selected: settings.chineseConvertMode != .ORIGINAL,
-                            eInkMode: settings.eInkMode
+                            eInkMode: settings.eInkMode,
+                            palette: p
                         ) {
                             var copy = settings
                             switch settings.chineseConvertMode {
@@ -457,89 +569,199 @@ struct ReaderScreen: View {
                         }
 
                         SelectableChip(
-                            label: "電子紙",
-                            selected: settings.eInkMode,
-                            eInkMode: settings.eInkMode
+                            label: "護眼米黃",
+                            selected: !settings.eInkMode && resolvedTheme == .SEPIA,
+                            eInkMode: settings.eInkMode,
+                            palette: p
                         ) {
-                            var copy = settings
-                            copy.eInkMode.toggle()
-                            onSettingsChange(copy)
+                            if !settings.eInkMode && resolvedTheme == .SEPIA {
+                                onSettingsChange(settings.applyingReaderTheme(.SYSTEM))
+                            } else {
+                                onSettingsChange(settings.applyingReaderTheme(.SEPIA))
+                            }
+                        }
+
+                        SelectableChip(
+                            label: "電子紙",
+                            systemImage: "circle.lefthalf.filled",
+                            selected: settings.eInkMode,
+                            eInkMode: settings.eInkMode,
+                            palette: p
+                        ) {
+                            onSettingsChange(settings.togglingEInk(!settings.eInkMode))
                         }
                     }
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 14)
                     .padding(.bottom, 8)
                 }
             }
             .padding(.top, 4)
             .background(barBg.ignoresSafeArea(edges: .top))
-            .overlay(alignment: .bottom) { Divider() }
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(p.border)
+                    .frame(height: p.borderWidth)
+            }
 
             Spacer()
 
-            // Bottom Bar
-            VStack(spacing: 10) {
-                if pages.count > 1 || rawChapters.count > 1 {
-                    HStack(spacing: 10) {
-                        Button("上一章") {
-                            currentChapterIndex = max(0, currentChapterIndex - 1)
-                            targetCharOffset = 0
-                            currentPageIndex = 0
-                        }
-                        .font(.footnote.weight(.medium))
-                        .disabled(currentChapterIndex <= 0)
-
-                        if pages.count > 1 {
-                            Slider(
-                                value: Binding(
-                                    get: { Double(min(max(0, currentPageIndex), max(1, pages.count - 1))) },
-                                    set: { val in
-                                        let raw = Int(val.rounded())
-                                        let snapped = isDualPage ? ((raw / 2) * 2) : raw
-                                        currentPageIndex = min(max(0, snapped), max(0, pages.count - 1))
-                                    }
-                                ),
-                                in: 0...Double(max(1, pages.count - 1))
-                            )
-                        } else {
-                            Spacer()
-                        }
-
-                        Button("下一章") {
-                            currentChapterIndex = min(max(0, rawChapters.count - 1), currentChapterIndex + 1)
-                            targetCharOffset = 0
-                            currentPageIndex = 0
-                        }
-                        .font(.footnote.weight(.medium))
-                        .disabled(currentChapterIndex >= rawChapters.count - 1)
+            // Bottom HUD (Centered Dock on iPad, Edge-to-Edge on iPhone)
+            if horizontalSizeClass == .regular {
+                bottomHudContent(palette: p, spreadText: spreadText)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 12)
+                    .padding(.bottom, 8)
+                    .frame(maxWidth: 620)
+                    .background(barBg)
+                    .clipShape(RoundedRectangle(cornerRadius: 18))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18)
+                            .strokeBorder(p.border, lineWidth: p.borderWidth)
+                    )
+                    .shadow(color: settings.eInkMode ? .clear : .black.opacity(0.16), radius: 14, y: 4)
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 12)
+            } else {
+                bottomHudContent(palette: p, spreadText: spreadText)
+                    .padding(.top, 10)
+                    .padding(.bottom, 6)
+                    .background(barBg.ignoresSafeArea(edges: .bottom))
+                    .overlay(alignment: .top) {
+                        Rectangle()
+                            .fill(p.border)
+                            .frame(height: p.borderWidth)
                     }
-                    .padding(.horizontal, 14)
-                }
-
-                HStack {
-                    Spacer()
-                    BottomMenuActionButton(systemImage: "list.bullet", label: "目錄/書籤", tint: barFg) {
-                        showTocAndBookmarks = true
-                    }
-                    Spacer()
-                    BottomMenuActionButton(systemImage: "textformat.size", label: "排版與字體", tint: barFg) {
-                        showSettingsSheet = true
-                    }
-                    Spacer()
-                    BottomMenuActionButton(systemImage: "square.grid.3x3", label: "點擊區域", tint: barFg) {
-                        showTapZoneSheet = true
-                    }
-                    Spacer()
-                    BottomMenuActionButton(systemImage: "xmark", label: "隱藏選單", tint: barFg) {
-                        showMenu = false
-                    }
-                    Spacer()
-                }
             }
-            .padding(.top, 10)
-            .padding(.bottom, 6)
-            .background(barBg.ignoresSafeArea(edges: .bottom))
-            .overlay(alignment: .top) { Divider() }
         }
+    }
+
+    private func bottomHudContent(palette p: ReadifyPalette, spreadText: String) -> some View {
+        VStack(spacing: 8) {
+            HStack {
+                Text("第 \(spreadText) / \(max(1, pages.count)) 頁")
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(p.textPrimary)
+                if rawChapters.count > 1 {
+                    Text("· 第 \(currentChapterIndex + 1)/\(rawChapters.count) 章")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(p.textSecondary)
+                }
+                Spacer()
+                Text("全書 \(overallProgressPercent)%")
+                    .font(.caption.monospacedDigit().weight(.medium))
+                    .foregroundStyle(p.isEInk ? p.textPrimary : p.primary)
+            }
+            .padding(.horizontal, 16)
+
+            if pages.count > 1 || rawChapters.count > 1 {
+                HStack(spacing: 10) {
+                    if isRtlReading {
+                        chapterStepButton(
+                            label: "← 下一章",
+                            disabled: currentChapterIndex >= rawChapters.count - 1,
+                            palette: p,
+                            action: stepToNextChapter
+                        )
+                    } else {
+                        chapterStepButton(
+                            label: "← 上一章",
+                            disabled: currentChapterIndex <= 0,
+                            palette: p,
+                            action: stepToPrevChapter
+                        )
+                    }
+
+                    if pages.count > 1 {
+                        Slider(
+                            value: Binding(
+                                get: { Double(min(max(0, currentPageIndex), max(1, pages.count - 1))) },
+                                set: { val in
+                                    let raw = Int(val.rounded())
+                                    let snapped = isDualPage ? ((raw / 2) * 2) : raw
+                                    currentPageIndex = min(max(0, snapped), max(0, pages.count - 1))
+                                }
+                            ),
+                            in: 0...Double(max(1, pages.count - 1))
+                        )
+                        .tint(p.controlTint)
+                        .environment(\.layoutDirection, isRtlReading ? .rightToLeft : .leftToRight)
+                    } else {
+                        Spacer()
+                    }
+
+                    if isRtlReading {
+                        chapterStepButton(
+                            label: "上一章 →",
+                            disabled: currentChapterIndex <= 0,
+                            palette: p,
+                            action: stepToPrevChapter
+                        )
+                    } else {
+                        chapterStepButton(
+                            label: "下一章 →",
+                            disabled: currentChapterIndex >= rawChapters.count - 1,
+                            palette: p,
+                            action: stepToNextChapter
+                        )
+                    }
+                }
+                .padding(.horizontal, 14)
+            }
+
+            HStack {
+                Spacer()
+                BottomMenuActionButton(systemImage: "list.bullet", label: "目錄/書籤", tint: p.textPrimary) {
+                    showTocAndBookmarks = true
+                }
+                Spacer()
+                BottomMenuActionButton(systemImage: "textformat.size", label: "排版與字體", tint: p.textPrimary) {
+                    showSettingsSheet = true
+                }
+                Spacer()
+                BottomMenuActionButton(systemImage: "square.grid.3x3", label: "點擊區域", tint: p.textPrimary) {
+                    showTapZoneSheet = true
+                }
+                Spacer()
+                BottomMenuActionButton(systemImage: "xmark", label: "隱藏選單", tint: p.textPrimary) {
+                    setMenuVisible(false)
+                }
+                Spacer()
+            }
+        }
+    }
+
+    private func chapterStepButton(
+        label: String,
+        disabled: Bool,
+        palette p: ReadifyPalette,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(disabled ? p.textSecondary.opacity(0.4) : p.textPrimary)
+                .padding(.horizontal, 10)
+                .frame(height: 34)
+                .background(p.surfaceContainer.opacity(disabled ? 0.45 : 1.0))
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule().strokeBorder(p.border.opacity(disabled ? 0.35 : 1.0), lineWidth: p.borderWidth)
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+    }
+
+    private func stepToPrevChapter() {
+        currentChapterIndex = max(0, currentChapterIndex - 1)
+        targetCharOffset = 0
+        currentPageIndex = 0
+    }
+
+    private func stepToNextChapter() {
+        currentChapterIndex = min(max(0, rawChapters.count - 1), currentChapterIndex + 1)
+        targetCharOffset = 0
+        currentPageIndex = 0
     }
 
     // MARK: - Logic & Pagination
@@ -755,11 +977,21 @@ struct ReaderScreen: View {
         }
     }
 
-    private func addCurrentPageBookmark() {
+    private func toggleCurrentPageBookmark() {
+        let existing = currentSpreadBookmarks
+        if !existing.isEmpty {
+            for bm in existing {
+                repository.deleteBookmark(bm.id)
+            }
+            bookmarks = repository.loadBookmarksForBook(book.id)
+            showToast("已移除此頁書籤")
+            return
+        }
+
         guard let title = currentChapterData?.title,
               currentPageIndex >= 0 && currentPageIndex < pages.count else { return }
         let pg = pages[currentPageIndex]
-        let preview = String(pg.lines.map { $0.text }.joined().prefix(45))
+        let preview = String(pg.lines.map { $0.text }.joined().prefix(48))
         let bm = BookmarkItem(
             id: UUID().uuidString.lowercased(),
             bookId: book.id,
@@ -784,114 +1016,379 @@ struct ReaderScreen: View {
     }
 }
 
-// MARK: - Typography, Fonts, TOC/Bookmarks, & Search Sheets
+// MARK: - Live-Preview Tabbed Typography Sheet
 
 private struct ReaderTypographySheet: View {
     let settings: ReaderSettings
+    let resolvedTheme: ReaderTheme
     let availableFonts: [LocalFontItem]
     let isScanningFonts: Bool
     let onSettingsChange: (ReaderSettings) -> Void
     let onRescanFonts: () -> Void
     let onImportFontFiles: () -> Void
     let onPickFontsFolder: () -> Void
+
+    @State private var selectedSection = 0
     @Environment(\.dismiss) private var dismiss
 
+    private var palette: ReadifyPalette {
+        ReadifyTheme.readerPalette(for: resolvedTheme)
+    }
+
     var body: some View {
+        let p = palette
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    // Font Selection
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("字體（自動讀取 Readify/Fonts 資料夾）")
-                                    .font(.subheadline.weight(.semibold))
-                                Text("目前：\(settings.customFontName ?? "系統預設明體（Serif）")")
-                                    .font(.caption)
-                                    .foregroundStyle(Color.accentColor)
-                            }
-                            Spacer()
-                            Button(action: onRescanFonts) {
-                                Image(systemName: "arrow.clockwise")
-                            }
+            VStack(spacing: 0) {
+                Picker("排版分類", selection: $selectedSection) {
+                    Text("主題與翻頁").tag(0)
+                    Text("字體與字級").tag(1)
+                    Text("間距與邊界").tag(2)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(p.surface)
+
+                Rectangle()
+                    .fill(p.border)
+                    .frame(height: p.borderWidth)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        switch selectedSection {
+                        case 0:
+                            themeAndPageTurnSection(palette: p)
+                        case 1:
+                            fontAndSizeSection(palette: p)
+                        default:
+                            spacingAndMarginsSection(palette: p)
                         }
+                    }
+                    .padding(18)
+                }
+                .scrollDismissesKeyboard(.interactively)
+            }
+            .background(p.background.ignoresSafeArea())
+            .navigationTitle("閱讀排版與外觀")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                        .fontWeight(.semibold)
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完成") {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+        }
+        .preferredColorScheme(settings.readerPreferredColorScheme)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
 
-                        HStack(spacing: 8) {
-                            Button(action: onImportFontFiles) {
-                                Label("匯入字體檔", systemImage: "plus.circle")
-                                    .font(.caption.weight(.medium))
-                            }
-                            .buttonStyle(.borderedProminent)
+    @ViewBuilder
+    private func themeAndPageTurnSection(palette p: ReadifyPalette) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("閱讀紙張與主題色卡")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(p.textPrimary)
 
-                            Button(action: onPickFontsFolder) {
-                                Label("指定字體資料夾", systemImage: "folder")
-                                    .font(.caption.weight(.medium))
-                            }
-                            .buttonStyle(.bordered)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(ReaderTheme.allCases) { theme in
+                        let isSelected = (settings.eInkMode && theme == .EINK) || (!settings.eInkMode && settings.theme == theme)
+                        themeSwatchButton(theme: theme, isSelected: isSelected, palette: p)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
 
-                            Text(isScanningFonts ? "掃描中…" : "共 \(availableFonts.count) 套自訂字體")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+        settingsGroupCard(palette: p) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("文字方向與語系轉換")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(p.textPrimary)
+
+                HStack(spacing: 8) {
+                    ForEach(WritingMode.allCases, id: \.rawValue) { mode in
+                        SelectableChip(
+                            label: mode.label,
+                            systemImage: mode == .VERTICAL ? "text.alignright" : "text.alignleft",
+                            selected: settings.writingMode == mode,
+                            eInkMode: settings.eInkMode,
+                            palette: p
+                        ) {
+                            var copy = settings
+                            copy.writingMode = mode
+                            onSettingsChange(copy)
                         }
+                    }
+                }
 
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                SelectableChip(label: "系統預設明體", selected: settings.customFontPath == nil) {
-                                    var copy = settings
-                                    copy.customFontPath = nil
-                                    copy.customFontName = nil
-                                    onSettingsChange(copy)
-                                }
-                                ForEach(availableFonts) { font in
-                                    SelectableChip(
-                                        label: font.displayName,
-                                        selected: settings.customFontPath == font.pathOrUri
-                                    ) {
-                                        var copy = settings
-                                        copy.customFontPath = font.pathOrUri
-                                        copy.customFontName = font.displayName
-                                        onSettingsChange(copy)
-                                    }
-                                }
-                            }
-                            .padding(.vertical, 2)
-                        }
-
-                        Toggle("字體加粗（粗體渲染，適用所有自訂字體）", isOn: Binding(
-                            get: { settings.fontBold },
-                            set: { v in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(ChineseConvertMode.allCases, id: \.rawValue) { conv in
+                            SelectableChip(
+                                label: conv.label,
+                                selected: settings.chineseConvertMode == conv,
+                                eInkMode: settings.eInkMode,
+                                palette: p
+                            ) {
                                 var copy = settings
-                                copy.fontBold = v
+                                copy.chineseConvertMode = conv
                                 onSettingsChange(copy)
                             }
-                        ))
-                        .font(.subheadline)
+                        }
                     }
+                }
+            }
+        }
 
-                    Divider()
+        settingsGroupCard(palette: p) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(settings.eInkMode ? "翻頁與雙頁（電子紙模式已自動關閉動畫）" : "翻頁動畫與雙頁呈現")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(p.textPrimary)
 
-                    // Numeric Sliders
-                    NumericSliderControl(label: "字體大小", unit: "pt", value: settings.fontSizeSp, range: 12...48, decimals: 0) { v in
-                        var copy = settings; copy.fontSizeSp = v; onSettingsChange(copy)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(PageTurnAnimation.allCases, id: \.rawValue) { anim in
+                            SelectableChip(
+                                label: anim.label,
+                                selected: settings.pageTurnAnimation == anim,
+                                eInkMode: settings.eInkMode,
+                                palette: p
+                            ) {
+                                var copy = settings
+                                copy.pageTurnAnimation = anim
+                                onSettingsChange(copy)
+                            }
+                        }
                     }
-                    NumericSliderControl(label: "字距", unit: "em", value: settings.letterSpacingEm, range: 0...0.50, decimals: 2) { v in
-                        var copy = settings; copy.letterSpacingEm = v; onSettingsChange(copy)
-                    }
-                    NumericSliderControl(label: "行距倍率", unit: "x", value: settings.lineSpacingMultiplier, range: 1.10...3.00, decimals: 2) { v in
-                        var copy = settings; copy.lineSpacingMultiplier = v; onSettingsChange(copy)
-                    }
-                    NumericSliderControl(label: "段落距", unit: "倍行高", value: settings.paragraphSpacingEm, range: 0...3.00, decimals: 2) { v in
-                        var copy = settings; copy.paragraphSpacingEm = v; onSettingsChange(copy)
-                    }
+                }
 
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("段首縮排（每段開頭空幾字）")
-                            .font(.subheadline.weight(.medium))
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(DualPageMode.allCases, id: \.rawValue) { mode in
+                            SelectableChip(
+                                label: mode.label,
+                                selected: settings.dualPageMode == mode,
+                                eInkMode: settings.eInkMode,
+                                palette: p
+                            ) {
+                                var copy = settings
+                                copy.dualPageMode = mode
+                                onSettingsChange(copy)
+                            }
+                        }
+                    }
+                }
+
+                if settings.writingMode == .VERTICAL {
+                    Toggle("直排依實體書方向滑動（向右滑＝下一頁）", isOn: Binding(
+                        get: { settings.verticalNaturalSwipe },
+                        set: { v in var copy = settings; copy.verticalNaturalSwipe = v; onSettingsChange(copy) }
+                    ))
+                    .font(.subheadline)
+                    .foregroundStyle(p.textPrimary)
+                    .tint(p.controlTint)
+                }
+
+                Toggle("雙頁中間仿真書脊陰影", isOn: Binding(
+                    get: { settings.showSpineShadow },
+                    set: { v in var copy = settings; copy.showSpineShadow = v; onSettingsChange(copy) }
+                ))
+                .font(.subheadline)
+                .foregroundStyle(p.textPrimary)
+                .tint(p.controlTint)
+
+                Toggle("電子紙（E-Ink）高對比無殘影模式", isOn: Binding(
+                    get: { settings.eInkMode },
+                    set: { v in onSettingsChange(settings.togglingEInk(v)) }
+                ))
+                .font(.subheadline)
+                .foregroundStyle(p.textPrimary)
+                .tint(p.controlTint)
+
+                Toggle("音量鍵翻頁（支援藍牙翻頁器）", isOn: Binding(
+                    get: { settings.volumeKeyPageTurn },
+                    set: { v in var copy = settings; copy.volumeKeyPageTurn = v; onSettingsChange(copy) }
+                ))
+                .font(.subheadline)
+                .foregroundStyle(p.textPrimary)
+                .tint(p.controlTint)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func fontAndSizeSection(palette p: ReadifyPalette) -> some View {
+        settingsGroupCard(palette: p) {
+            VStack(alignment: .leading, spacing: 12) {
+                NumericSliderControl(
+                    label: "字體大小",
+                    unit: "pt",
+                    value: settings.fontSizeSp,
+                    range: 12...48,
+                    decimals: 0,
+                    step: 1,
+                    eInkMode: settings.eInkMode,
+                    palette: p
+                ) { v in
+                    var copy = settings
+                    copy.fontSizeSp = v
+                    onSettingsChange(copy)
+                }
+
+                Toggle("字體加粗（粗體渲染，適用所有字體）", isOn: Binding(
+                    get: { settings.fontBold },
+                    set: { v in
+                        var copy = settings
+                        copy.fontBold = v
+                        onSettingsChange(copy)
+                    }
+                ))
+                .font(.subheadline)
+                .foregroundStyle(p.textPrimary)
+                .tint(p.controlTint)
+            }
+        }
+
+        settingsGroupCard(palette: p) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("字體選擇（自動讀取 Readify/Fonts）")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(p.textPrimary)
+                        Text("目前：\(settings.customFontName ?? "系統預設明體（Serif）")")
+                            .font(.caption)
+                            .foregroundStyle(p.isEInk ? p.textSecondary : p.primary)
+                    }
+                    Spacer()
+                    HeaderIconButton(
+                        systemImage: "arrow.clockwise",
+                        accessibilityTitle: "重新掃描字體",
+                        eInkMode: settings.eInkMode,
+                        palette: p,
+                        size: 36,
+                        action: onRescanFonts
+                    )
+                }
+
+                HStack(spacing: 8) {
+                    Button(action: onImportFontFiles) {
+                        Label("匯入字體檔", systemImage: "plus.circle")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(p.controlTint)
+
+                    Button(action: onPickFontsFolder) {
+                        Label("指定資料夾", systemImage: "folder")
+                            .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.bordered)
+
+                    Text(isScanningFonts ? "掃描中…" : "共 \(availableFonts.count) 套自訂字體")
+                        .font(.caption2)
+                        .foregroundStyle(p.textSecondary)
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        SelectableChip(
+                            label: "系統預設明體",
+                            selected: settings.customFontPath == nil,
+                            eInkMode: settings.eInkMode,
+                            palette: p
+                        ) {
+                            var copy = settings
+                            copy.customFontPath = nil
+                            copy.customFontName = nil
+                            onSettingsChange(copy)
+                        }
+
+                        ForEach(availableFonts) { font in
+                            SelectableChip(
+                                label: font.displayName,
+                                selected: settings.customFontPath == font.pathOrUri,
+                                eInkMode: settings.eInkMode,
+                                palette: p
+                            ) {
+                                var copy = settings
+                                copy.customFontPath = font.pathOrUri
+                                copy.customFontName = font.displayName
+                                onSettingsChange(copy)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func spacingAndMarginsSection(palette p: ReadifyPalette) -> some View {
+        settingsGroupCard(palette: p) {
+            VStack(alignment: .leading, spacing: 14) {
+                NumericSliderControl(
+                    label: "字距",
+                    unit: "em",
+                    value: settings.letterSpacingEm,
+                    range: 0...0.50,
+                    decimals: 2,
+                    step: 0.02,
+                    eInkMode: settings.eInkMode,
+                    palette: p
+                ) { v in
+                    var copy = settings; copy.letterSpacingEm = v; onSettingsChange(copy)
+                }
+
+                NumericSliderControl(
+                    label: "行距倍率",
+                    unit: "x",
+                    value: settings.lineSpacingMultiplier,
+                    range: 1.10...3.00,
+                    decimals: 2,
+                    step: 0.05,
+                    eInkMode: settings.eInkMode,
+                    palette: p
+                ) { v in
+                    var copy = settings; copy.lineSpacingMultiplier = v; onSettingsChange(copy)
+                }
+
+                NumericSliderControl(
+                    label: "段落間距",
+                    unit: "倍行高",
+                    value: settings.paragraphSpacingEm,
+                    range: 0...3.00,
+                    decimals: 2,
+                    step: 0.10,
+                    eInkMode: settings.eInkMode,
+                    palette: p
+                ) { v in
+                    var copy = settings; copy.paragraphSpacingEm = v; onSettingsChange(copy)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("段首縮排（每段開頭空幾字）")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(p.textPrimary)
+                    ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach([0, 1, 2, 3, 4], id: \.self) { chars in
                                 SelectableChip(
-                                    label: chars == 0 ? "不縮排" : "\(chars)字",
-                                    selected: settings.paragraphIndentChars == chars
+                                    label: chars == 0 ? "不縮排" : "\(chars) 字",
+                                    selected: settings.paragraphIndentChars == chars,
+                                    eInkMode: settings.eInkMode,
+                                    palette: p
                                 ) {
                                     var copy = settings
                                     copy.paragraphIndentChars = chars
@@ -900,112 +1397,131 @@ private struct ReaderTypographySheet: View {
                             }
                         }
                     }
-
-                    Divider()
-
-                    NumericSliderControl(label: "每頁左右邊界", unit: "pt", value: settings.marginHorizontalDp, range: 0...80, decimals: 0) { v in
-                        var copy = settings; copy.marginHorizontalDp = v; onSettingsChange(copy)
-                    }
-                    NumericSliderControl(label: "每頁上下邊界", unit: "pt", value: settings.marginVerticalDp, range: 0...96, decimals: 0) { v in
-                        var copy = settings; copy.marginVerticalDp = v; onSettingsChange(copy)
-                    }
-
-                    Divider()
-
-                    // Theme & Animation
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("背景主題")
-                            .font(.subheadline.weight(.medium))
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(ReaderTheme.allCases) { theme in
-                                    SelectableChip(
-                                        label: theme.label,
-                                        selected: settings.theme == theme && (!settings.eInkMode || theme == .EINK)
-                                    ) {
-                                        var copy = settings
-                                        copy.theme = theme
-                                        copy.eInkMode = (theme == .EINK)
-                                        onSettingsChange(copy)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(settings.eInkMode ? "翻頁動畫模式（電子紙模式已自動停用動畫）" : "翻頁動畫模式")
-                            .font(.subheadline.weight(.medium))
-                        HStack(spacing: 8) {
-                            ForEach(PageTurnAnimation.allCases, id: \.rawValue) { anim in
-                                SelectableChip(label: anim.label, selected: settings.pageTurnAnimation == anim) {
-                                    var copy = settings
-                                    copy.pageTurnAnimation = anim
-                                    onSettingsChange(copy)
-                                }
-                            }
-                        }
-                    }
-
-                    if settings.writingMode == .VERTICAL {
-                        Toggle("直排依實體書方向滑動（向右滑＝下一頁）", isOn: Binding(
-                            get: { settings.verticalNaturalSwipe },
-                            set: { v in var copy = settings; copy.verticalNaturalSwipe = v; onSettingsChange(copy) }
-                        ))
-                        .font(.subheadline)
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("雙頁模式（橫書與直書皆左右呈現）")
-                            .font(.subheadline.weight(.medium))
-                        HStack(spacing: 8) {
-                            ForEach(DualPageMode.allCases, id: \.rawValue) { mode in
-                                SelectableChip(label: mode.label, selected: settings.dualPageMode == mode) {
-                                    var copy = settings
-                                    copy.dualPageMode = mode
-                                    onSettingsChange(copy)
-                                }
-                            }
-                        }
-                    }
-
-                    Toggle("雙頁中間仿真接縫陰影", isOn: Binding(
-                        get: { settings.showSpineShadow },
-                        set: { v in var copy = settings; copy.showSpineShadow = v; onSettingsChange(copy) }
-                    ))
-                    .font(.subheadline)
-
-                    Toggle("電子紙（E-ink）特化模式（純黑白、關閉動畫）", isOn: Binding(
-                        get: { settings.eInkMode },
-                        set: { v in var copy = settings; copy.eInkMode = v; onSettingsChange(copy) }
-                    ))
-                    .font(.subheadline)
-
-                    Toggle("音量鍵翻頁（支援實體音量鍵與外接藍牙翻頁器）", isOn: Binding(
-                        get: { settings.volumeKeyPageTurn },
-                        set: { v in var copy = settings; copy.volumeKeyPageTurn = v; onSettingsChange(copy) }
-                    ))
-                    .font(.subheadline)
-                }
-                .padding(20)
-            }
-            .navigationTitle("排版、邊界與字體設定")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
                 }
             }
         }
-        .presentationDetents([.large])
+
+        settingsGroupCard(palette: p) {
+            VStack(alignment: .leading, spacing: 14) {
+                NumericSliderControl(
+                    label: "每頁左右邊界",
+                    unit: "pt",
+                    value: settings.marginHorizontalDp,
+                    range: 0...80,
+                    decimals: 0,
+                    step: 2,
+                    eInkMode: settings.eInkMode,
+                    palette: p
+                ) { v in
+                    var copy = settings; copy.marginHorizontalDp = v; onSettingsChange(copy)
+                }
+
+                NumericSliderControl(
+                    label: "每頁上下邊界",
+                    unit: "pt",
+                    value: settings.marginVerticalDp,
+                    range: 0...96,
+                    decimals: 0,
+                    step: 2,
+                    eInkMode: settings.eInkMode,
+                    palette: p
+                ) { v in
+                    var copy = settings; copy.marginVerticalDp = v; onSettingsChange(copy)
+                }
+            }
+        }
+    }
+
+    private func themeSwatchButton(theme: ReaderTheme, isSelected: Bool, palette p: ReadifyPalette) -> some View {
+        let swatchFill: Color = {
+            switch theme {
+            case .SYSTEM: return Color(uiColor: UIColor(hex: 0xECE8DF))
+            case .DAY: return Color(uiColor: UIColor(hex: 0xFAF8F5))
+            case .SEPIA: return Color(uiColor: UIColor(hex: 0xF5EFE0))
+            case .NIGHT: return Color(uiColor: UIColor(hex: 0x111415))
+            case .EINK: return Color.white
+            }
+        }()
+        let swatchText: Color = {
+            switch theme {
+            case .SYSTEM, .DAY: return Color(uiColor: UIColor(hex: 0x1B1F1E))
+            case .SEPIA: return Color(uiColor: UIColor(hex: 0x3B2F23))
+            case .NIGHT: return Color(uiColor: UIColor(hex: 0xE3E6E5))
+            case .EINK: return Color.black
+            }
+        }()
+        let shortTitle: String = {
+            switch theme {
+            case .SYSTEM: return "系統"
+            case .DAY: return "宣紙淺色"
+            case .SEPIA: return "護眼米黃"
+            case .NIGHT: return "玄墨深色"
+            case .EINK: return "電子紙"
+            }
+        }()
+
+        return Button {
+            onSettingsChange(settings.applyingReaderTheme(theme))
+        } label: {
+            VStack(spacing: 6) {
+                ZStack(alignment: .topTrailing) {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(swatchFill)
+                        .frame(width: 68, height: 48)
+                        .overlay {
+                            Text("文")
+                                .font(.system(size: 18, weight: .semibold, design: .serif))
+                                .foregroundStyle(swatchText)
+                        }
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .strokeBorder(
+                                    isSelected ? p.controlTint : (theme == .EINK ? Color.black : p.border),
+                                    lineWidth: isSelected ? 2.2 : (theme == .EINK ? 1.25 : 0.9)
+                                )
+                        )
+
+                    if isSelected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 14))
+                            .foregroundStyle(p.controlTint)
+                            .background(Circle().fill(Color.white).padding(1))
+                            .offset(x: -4, y: 4)
+                    }
+                }
+
+                Text(shortTitle)
+                    .font(.caption2.weight(isSelected ? .bold : .medium))
+                    .foregroundStyle(isSelected ? p.textPrimary : p.textSecondary)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func settingsGroupCard<Content: View>(
+        palette p: ReadifyPalette,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        content()
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(p.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14)
+                    .strokeBorder(p.border, lineWidth: p.borderWidth)
+            )
     }
 }
+
+// MARK: - Auto-Scrolling TOC & Bookmarks Sheet
 
 private struct TocAndBookmarksSheet: View {
     let chapters: [Chapter]
     let currentChapterIndex: Int
     let chineseConvertMode: ChineseConvertMode
     let bookmarks: [BookmarkItem]
+    let resolvedTheme: ReaderTheme
     let onSelectChapter: (Int) -> Void
     let onSelectBookmark: (BookmarkItem) -> Void
     let onDeleteBookmark: (String) -> Void
@@ -1013,7 +1529,12 @@ private struct TocAndBookmarksSheet: View {
     @State private var selectedTab = 0
     @Environment(\.dismiss) private var dismiss
 
+    private var palette: ReadifyPalette {
+        ReadifyTheme.readerPalette(for: resolvedTheme)
+    }
+
     var body: some View {
+        let p = palette
         NavigationStack {
             VStack(spacing: 0) {
                 Picker("", selection: $selectedTab) {
@@ -1022,6 +1543,11 @@ private struct TocAndBookmarksSheet: View {
                 }
                 .pickerStyle(.segmented)
                 .padding(12)
+                .background(p.surface)
+
+                Rectangle()
+                    .fill(p.border)
+                    .frame(height: p.borderWidth)
 
                 if selectedTab == 0 {
                     ScrollViewReader { proxy in
@@ -1030,55 +1556,113 @@ private struct TocAndBookmarksSheet: View {
                             Button {
                                 onSelectChapter(ch.index)
                             } label: {
-                                Text(ChineseConverter.convert(ch.title, mode: chineseConvertMode))
-                                    .font(.subheadline.weight(isCurrent ? .bold : .regular))
-                                    .foregroundStyle(isCurrent ? Color.accentColor : .primary)
+                                HStack(spacing: 10) {
+                                    Text(String(format: "%02d", ch.index + 1))
+                                        .font(.caption.monospacedDigit().weight(.semibold))
+                                        .foregroundStyle(isCurrent ? p.onControlTint : p.textSecondary)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 3)
+                                        .background(isCurrent ? p.controlTint : p.surfaceContainer)
+                                        .clipShape(Capsule())
+
+                                    Text(ChineseConverter.convert(ch.title, mode: chineseConvertMode))
+                                        .font(.subheadline.weight(isCurrent ? .bold : .regular))
+                                        .foregroundStyle(isCurrent ? (p.isEInk ? p.textPrimary : p.primary) : p.textPrimary)
+                                        .lineLimit(2)
+
+                                    Spacer()
+
+                                    if isCurrent {
+                                        Text("目前章節")
+                                            .font(.caption2.weight(.bold))
+                                            .foregroundStyle(p.onPrimaryContainer)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(p.primaryContainer)
+                                            .clipShape(Capsule())
+                                            .overlay(
+                                                Capsule().strokeBorder(p.isEInk ? Color.black : Color.clear, lineWidth: 1)
+                                            )
+                                    }
+                                }
+                                .padding(.vertical, 3)
                             }
+                            .listRowBackground(isCurrent ? p.surfaceContainer.opacity(0.65) : p.background)
                             .id(ch.index)
                         }
                         .listStyle(.plain)
+                        .scrollContentBackground(.hidden)
+                        .background(p.background)
                         .onAppear {
-                            proxy.scrollTo(currentChapterIndex, anchor: .center)
+                            DispatchQueue.main.async {
+                                proxy.scrollTo(currentChapterIndex, anchor: .center)
+                            }
+                        }
+                        .onChange(of: selectedTab) { tab in
+                            if tab == 0 {
+                                DispatchQueue.main.async {
+                                    proxy.scrollTo(currentChapterIndex, anchor: .center)
+                                }
+                            }
                         }
                     }
                 } else {
                     if bookmarks.isEmpty {
                         Spacer()
-                        Text("尚未加入任何書籤")
-                            .foregroundStyle(.secondary)
+                        ReadifyEmptyStateView(
+                            systemImage: "bookmark",
+                            title: "尚未加入任何書籤",
+                            subtitle: "在閱讀畫面點選右上角書籤圖示，即可隨時標記喜愛段落",
+                            eInkMode: p.isEInk,
+                            palette: p
+                        )
                         Spacer()
                     } else {
                         List {
                             ForEach(bookmarks) { bm in
-                                HStack {
+                                HStack(spacing: 10) {
                                     Button {
                                         onSelectBookmark(bm)
                                     } label: {
                                         VStack(alignment: .leading, spacing: 4) {
-                                            Text(bm.chapterTitle)
-                                                .font(.subheadline.weight(.semibold))
-                                                .foregroundStyle(.primary)
+                                            HStack(spacing: 5) {
+                                                Image(systemName: "bookmark.fill")
+                                                    .font(.caption2)
+                                                    .foregroundStyle(p.accentAmber)
+                                                Text(bm.chapterTitle)
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundStyle(p.textPrimary)
+                                                    .lineLimit(1)
+                                            }
                                             Text(bm.preview)
                                                 .font(.caption)
-                                                .foregroundStyle(.secondary)
+                                                .foregroundStyle(p.textSecondary)
                                                 .lineLimit(2)
                                         }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
                                     }
-                                    Spacer()
+                                    .buttonStyle(.plain)
+
                                     Button(role: .destructive) {
                                         onDeleteBookmark(bm.id)
                                     } label: {
                                         Image(systemName: "trash")
-                                            .foregroundStyle(.red)
+                                            .foregroundStyle(p.danger)
+                                            .frame(width: 38, height: 38)
+                                            .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
                                 }
+                                .listRowBackground(p.background)
                             }
                         }
                         .listStyle(.plain)
+                        .scrollContentBackground(.hidden)
+                        .background(p.background)
                     }
                 }
             }
+            .background(p.background.ignoresSafeArea())
             .navigationTitle("目錄與書籤")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1087,58 +1671,124 @@ private struct TocAndBookmarksSheet: View {
                 }
             }
         }
+        .preferredColorScheme(resolvedTheme == .NIGHT ? .dark : .light)
         .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }
 
+// MARK: - Highlighted Full-Book Search Sheet
+
 private struct FullBookSearchSheet: View {
     let chapters: [Chapter]
+    let resolvedTheme: ReaderTheme
     let onSelectHit: (SearchHit) -> Void
 
     @State private var query = ""
     @State private var hits: [SearchHit] = []
     @Environment(\.dismiss) private var dismiss
 
+    private var palette: ReadifyPalette {
+        ReadifyTheme.readerPalette(for: resolvedTheme)
+    }
+
+    private func highlightedSnippet(_ snippet: String, keyword: String, palette p: ReadifyPalette) -> AttributedString {
+        let full = "…\(snippet)…"
+        var attr = AttributedString(full)
+        attr.swiftUI.foregroundColor = p.textPrimary
+
+        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return attr }
+
+        var searchRange = attr.startIndex..<attr.endIndex
+        while let match = attr[searchRange].range(of: trimmed, options: [.caseInsensitive]) {
+            if p.isEInk {
+                attr[match].swiftUI.backgroundColor = Color.black
+                attr[match].swiftUI.foregroundColor = Color.white
+            } else {
+                attr[match].swiftUI.backgroundColor = p.primaryContainer
+                attr[match].swiftUI.foregroundColor = p.onPrimaryContainer
+            }
+            attr[match].inlinePresentationIntent = .stronglyEmphasized
+            searchRange = match.upperBound..<attr.endIndex
+        }
+        return attr
+    }
+
     var body: some View {
+        let p = palette
         NavigationStack {
             VStack(spacing: 8) {
-                HStack {
+                HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(p.textSecondary)
                     TextField("輸入關鍵字搜尋全書…", text: $query)
                         .textFieldStyle(.plain)
+                        .foregroundStyle(p.textPrimary)
+                        .submitLabel(.search)
                     if !query.isEmpty {
                         Button {
                             query = ""
                         } label: {
                             Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(p.textSecondary)
+                                .frame(width: 30, height: 30)
                         }
+                        .buttonStyle(.plain)
                     }
                 }
-                .padding(10)
-                .background(Color(uiColor: .secondarySystemFill))
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(p.surfaceContainer)
+                .clipShape(Capsule())
+                .overlay(Capsule().strokeBorder(p.border, lineWidth: p.borderWidth))
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
 
-                List(hits) { hit in
-                    Button {
-                        onSelectHit(hit)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(hit.chapterTitle)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color.accentColor)
-                            Text("…\(hit.snippet)…")
-                                .font(.footnote)
-                                .foregroundStyle(.primary)
-                                .lineLimit(2)
+                if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Spacer()
+                    ReadifyEmptyStateView(
+                        systemImage: "text.magnifyingglass",
+                        title: "全書關鍵字檢索",
+                        subtitle: "輸入詞彙即可快速定位章節與段落位置",
+                        eInkMode: p.isEInk,
+                        palette: p
+                    )
+                    Spacer()
+                } else if hits.isEmpty {
+                    Spacer()
+                    ReadifyEmptyStateView(
+                        systemImage: "magnifyingglass",
+                        title: "找不到相符內容",
+                        subtitle: "請嘗試其他關鍵字",
+                        eInkMode: p.isEInk,
+                        palette: p
+                    )
+                    Spacer()
+                } else {
+                    List(hits) { hit in
+                        Button {
+                            onSelectHit(hit)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(hit.chapterTitle)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(p.isEInk ? p.textSecondary : p.primary)
+                                Text(highlightedSnippet(hit.snippet, keyword: query, palette: p))
+                                    .font(.footnote)
+                                    .lineLimit(2)
+                            }
+                            .padding(.vertical, 3)
                         }
+                        .listRowBackground(p.background)
                     }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                    .scrollDismissesKeyboard(.interactively)
+                    .background(p.background)
                 }
-                .listStyle(.plain)
             }
+            .background(p.background.ignoresSafeArea())
             .navigationTitle("全書文字搜尋")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1166,8 +1816,8 @@ private struct FullBookSearchSheet: View {
                                   range: searchStart..<ch.content.endIndex
                               ) {
                             let charOff = ch.content.distance(from: ch.content.startIndex, to: range.lowerBound)
-                            let snipStart = ch.content.index(range.lowerBound, offsetBy: -15, limitedBy: ch.content.startIndex) ?? ch.content.startIndex
-                            let snipEnd = ch.content.index(range.upperBound, offsetBy: 25, limitedBy: ch.content.endIndex) ?? ch.content.endIndex
+                            let snipStart = ch.content.index(range.lowerBound, offsetBy: -18, limitedBy: ch.content.startIndex) ?? ch.content.startIndex
+                            let snipEnd = ch.content.index(range.upperBound, offsetBy: 26, limitedBy: ch.content.endIndex) ?? ch.content.endIndex
                             let snippet = String(ch.content[snipStart..<snipEnd]).replacingOccurrences(of: "\n", with: " ")
                             out.append(SearchHit(chapterIndex: ch.index, chapterTitle: ch.title, charOffset: charOff, snippet: snippet))
                             searchStart = range.upperBound
@@ -1181,6 +1831,8 @@ private struct FullBookSearchSheet: View {
                 }
             }
         }
+        .preferredColorScheme(resolvedTheme == .NIGHT ? .dark : .light)
         .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }

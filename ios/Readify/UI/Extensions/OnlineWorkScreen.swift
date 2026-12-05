@@ -9,12 +9,16 @@ struct OnlineWorkScreen: View {
     let onBookshelfChanged: () -> Void
     let onBack: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
     @State private var work: OnlineWorkRecord
     @State private var loading = false
     @State private var errorMessage: String?
     @State private var challengeUrl: URL?
     @State private var browserTarget: SourceWebBrowserTarget?
     @State private var reverseChapterOrder = false
+    @State private var isSynopsisExpanded = false
     @State private var downloadingChapterUrl: String?
     @State private var downloadStatusText: String?
 
@@ -35,16 +39,26 @@ struct OnlineWorkScreen: View {
         _work = State(initialValue: OnlineLibraryStore.shared.getWork(initialWork.workKey) ?? initialWork)
     }
 
-    private var bgColor: Color { eInkMode ? .white : Color(uiColor: .systemBackground) }
-    private var fgColor: Color { eInkMode ? .black : .primary }
+    private var palette: ReadifyPalette {
+        ReadifyTheme.palette(eInkMode: eInkMode, colorScheme: colorScheme)
+    }
 
     private var displayedChapters: [SourceChapter] {
         reverseChapterOrder ? work.chapters.reversed() : work.chapters
     }
 
+    private var genreChips: [String] {
+        guard let raw = work.genre, !raw.isEmpty else { return [] }
+        return raw
+            .components(separatedBy: CharacterSet(charactersIn: ",，、/；;"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
     var body: some View {
+        let p = palette
         ZStack {
-            bgColor.ignoresSafeArea()
+            p.background.ignoresSafeArea()
 
             VStack(spacing: 0) {
                 topBar
@@ -52,150 +66,23 @@ struct OnlineWorkScreen: View {
                 if loading {
                     ProgressView()
                         .progressViewStyle(.linear)
-                        .padding(.horizontal, 14)
+                        .tint(p.controlTint)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 4)
                 }
 
-                List {
-                    Section {
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack(alignment: .top, spacing: 14) {
-                                SourceCoverView(
-                                    sourceId: work.sourceId,
-                                    url: work.thumbnailUrl,
-                                    eInkMode: eInkMode
-                                )
-                                .frame(width: 108)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        editorialHeroCard(palette: p)
 
-                                VStack(alignment: .leading, spacing: 5) {
-                                    Text(verbatim: work.title)
-                                        .font(.headline.weight(.bold))
-                                        .foregroundStyle(fgColor)
-                                    if let author = work.author, !author.isEmpty {
-                                        Text(verbatim: author)
-                                            .font(.subheadline)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    if let artist = work.artist, !artist.isEmpty, artist != work.author {
-                                        Text("繪者：\(artist)")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Text("\(OnlineWorkRecord.statusLabel(work.status)) · \(work.sourceName)")
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(Color.accentColor)
-                                    if !work.chapters.isEmpty {
-                                        Text("共 \(work.chapters.count) 話 · 未讀 \(work.unreadChapterCount) 話")
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                            }
-
-                            HStack(spacing: 10) {
-                                if work.inShelf {
-                                    Button {
-                                        work = OnlineLibraryStore.shared.setInShelf(
-                                            work: work,
-                                            inShelf: false,
-                                            repository: repository
-                                        )
-                                        onBookshelfChanged()
-                                    } label: {
-                                        Label("已在書架（移除）", systemImage: "bookmark.fill")
-                                            .frame(maxWidth: .infinity)
-                                    }
-                                    .buttonStyle(.bordered)
-                                } else {
-                                    Button {
-                                        Task {
-                                            var coverBytes: Data?
-                                            if let thumb = work.thumbnailUrl, !thumb.isEmpty {
-                                                coverBytes = await SourceCoverView.fetchRawCoverData(
-                                                    sourceId: work.sourceId,
-                                                    url: thumb
-                                                )
-                                            }
-                                            work = OnlineLibraryStore.shared.setInShelf(
-                                                work: work,
-                                                inShelf: true,
-                                                tags: work.tags,
-                                                coverData: coverBytes,
-                                                repository: repository
-                                            )
-                                            onBookshelfChanged()
-                                        }
-                                    } label: {
-                                        Label("加入書架", systemImage: "bookmark")
-                                            .frame(maxWidth: .infinity)
-                                    }
-                                    .buttonStyle(.bordered)
-                                }
-
-                                let nextCh = work.nextChapterToRead()
-                                Button {
-                                    if let nextCh {
-                                        let saved = OnlineLibraryStore.shared.upsertWork(work, repository: repository)
-                                        onStartReadingChapter(saved, nextCh)
-                                    }
-                                } label: {
-                                    Label(work.computedReadingProgress > 0 ? "繼續閱讀" : "開始閱讀", systemImage: "play.fill")
-                                        .frame(maxWidth: .infinity)
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(nextCh == nil)
-                            }
-
-                            if let err = errorMessage {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(err).font(.footnote).foregroundStyle(.red)
-                                    if let verifyURL = challengeUrl {
-                                        Button("開啟內建瀏覽器驗證或查看") {
-                                            browserTarget = SourceWebBrowserTarget(title: work.title, url: verifyURL)
-                                        }
-                                        .font(.footnote.weight(.semibold))
-                                    }
-                                }
-                            }
-
-                            if let dlMsg = downloadStatusText {
-                                Text(dlMsg)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(Color.accentColor)
-                            }
-
-                            if let genre = work.genre, !genre.isEmpty {
-                                Text(verbatim: genre)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-
-                            if let desc = work.description, !desc.isEmpty {
-                                Text(verbatim: desc)
-                                    .font(.footnote)
-                                    .foregroundStyle(fgColor.opacity(0.88))
-                            }
-                        }
-                        .padding(.vertical, 4)
+                        chaptersSection(palette: p)
                     }
-
-                    Section {
-                        ForEach(displayedChapters) { ch in
-                            chapterRow(ch)
-                        }
-                    } header: {
-                        HStack {
-                            Text("章節清單 (\(work.chapters.count))")
-                            Spacer()
-                            Button {
-                                reverseChapterOrder.toggle()
-                            } label: {
-                                Label(reverseChapterOrder ? "舊→新" : "新→舊", systemImage: "arrow.up.arrow.down")
-                                    .font(.caption)
-                            }
-                        }
-                    }
+                    .frame(maxWidth: 920, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
+                    .padding(.bottom, 28)
                 }
-                .listStyle(.insetGrouped)
                 .refreshable {
                     await refreshWorkFromSource()
                 }
@@ -220,32 +107,42 @@ struct OnlineWorkScreen: View {
     }
 
     private var topBar: some View {
-        HStack(spacing: 8) {
-            Button(action: onBack) {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(fgColor)
-                    .frame(width: 36, height: 36)
-            }
+        let p = palette
+        return HStack(spacing: 8) {
+            HeaderIconButton(
+                systemImage: "chevron.left",
+                accessibilityTitle: "返回",
+                eInkMode: eInkMode,
+                palette: p,
+                size: 40,
+                action: onBack
+            )
 
             Text(verbatim: work.title)
                 .font(.headline.weight(.bold))
-                .foregroundStyle(fgColor)
+                .foregroundStyle(p.textPrimary)
                 .lineLimit(1)
 
-            Spacer()
+            Spacer(minLength: 4)
 
-            Button {
+            HeaderIconButton(
+                systemImage: "arrow.clockwise",
+                accessibilityTitle: "重新整理作品與章節",
+                eInkMode: eInkMode,
+                palette: p,
+                size: 40
+            ) {
                 Task { await refreshWorkFromSource() }
-            } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 16))
-                    .foregroundStyle(fgColor)
-                    .frame(width: 34, height: 34)
             }
             .disabled(loading)
 
-            Button {
+            HeaderIconButton(
+                systemImage: "safari",
+                accessibilityTitle: "開啟原網站頁面",
+                eInkMode: eInkMode,
+                palette: p,
+                size: 40
+            ) {
                 Task {
                     if let webStr = try? await ExtensionRuntime.shared.client.mangaWebURL(
                         work.sourceId,
@@ -254,117 +151,430 @@ struct OnlineWorkScreen: View {
                         browserTarget = SourceWebBrowserTarget(title: work.title, url: webURL)
                     }
                 }
-            } label: {
-                Image(systemName: "safari")
-                    .font(.system(size: 16))
-                    .foregroundStyle(fgColor)
-                    .frame(width: 34, height: 34)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
     }
 
-    @ViewBuilder
-    private func chapterRow(_ ch: SourceChapter) -> some View {
+    private func editorialHeroCard(palette p: ReadifyPalette) -> some View {
+        let coverW: CGFloat = horizontalSizeClass == .regular ? 132 : 108
+        let nextCh = work.nextChapterToRead()
+        let hasStarted = work.computedReadingProgress > 0
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 16) {
+                SourceCoverView(
+                    sourceId: work.sourceId,
+                    url: work.thumbnailUrl,
+                    eInkMode: eInkMode,
+                    cornerRadius: 10,
+                    showSpineCrease: true
+                )
+                .frame(width: coverW)
+                .shadow(color: eInkMode ? .clear : .black.opacity(0.14), radius: 8, y: 3)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(verbatim: work.title)
+                        .font(.system(size: horizontalSizeClass == .regular ? 21 : 18, weight: .bold, design: .serif))
+                        .foregroundStyle(p.textPrimary)
+                        .lineLimit(3)
+
+                    if let author = work.author, !author.isEmpty {
+                        Label(author, systemImage: "person")
+                            .font(.subheadline)
+                            .foregroundStyle(p.textSecondary)
+                            .lineLimit(1)
+                    }
+
+                    if let artist = work.artist, !artist.isEmpty, artist != work.author {
+                        Text("繪者：\(artist)")
+                            .font(.caption)
+                            .foregroundStyle(p.textSecondary)
+                            .lineLimit(1)
+                    }
+
+                    HStack(spacing: 6) {
+                        Text(OnlineWorkRecord.statusLabel(work.status))
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(p.onPrimaryContainer)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(p.primaryContainer)
+                            .clipShape(Capsule())
+                            .overlay(
+                                Capsule().strokeBorder(eInkMode ? Color.black : Color.clear, lineWidth: 1)
+                            )
+
+                        Text(verbatim: work.sourceName)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(p.isEInk ? p.textPrimary : p.primary)
+                            .lineLimit(1)
+                    }
+
+                    if !work.chapters.isEmpty {
+                        Text("共 \(work.chapters.count) 話 · 未讀 \(work.unreadChapterCount) 話")
+                            .font(.caption)
+                            .foregroundStyle(p.textSecondary)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+
+            // Primary Reading CTA & Bookshelf Toggle
+            VStack(spacing: 10) {
+                Button {
+                    if let nextCh {
+                        let saved = OnlineLibraryStore.shared.upsertWork(work, repository: repository)
+                        onStartReadingChapter(saved, nextCh)
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "play.fill")
+                            .font(.subheadline.weight(.bold))
+                        if let nextCh {
+                            Text("\(hasStarted ? "繼續閱讀" : "開始閱讀") · \(nextCh.name)")
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                        } else {
+                            Text("暫無可讀章節")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                    }
+                    .foregroundStyle(nextCh == nil ? p.textSecondary : p.onControlTint)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .padding(.horizontal, 14)
+                    .background(nextCh == nil ? p.surfaceContainer : p.controlTint)
+                    .clipShape(RoundedRectangle(cornerRadius: 11))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 11)
+                            .strokeBorder(nextCh == nil ? p.border : p.controlTint, lineWidth: p.borderWidth)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(nextCh == nil)
+
+                Button {
+                    if work.inShelf {
+                        work = OnlineLibraryStore.shared.setInShelf(
+                            work: work,
+                            inShelf: false,
+                            repository: repository
+                        )
+                        onBookshelfChanged()
+                    } else {
+                        Task {
+                            var coverBytes: Data?
+                            if let thumb = work.thumbnailUrl, !thumb.isEmpty {
+                                coverBytes = await SourceCoverView.fetchRawCoverData(
+                                    sourceId: work.sourceId,
+                                    url: thumb
+                                )
+                            }
+                            work = OnlineLibraryStore.shared.setInShelf(
+                                work: work,
+                                inShelf: true,
+                                tags: work.tags,
+                                coverData: coverBytes,
+                                repository: repository
+                            )
+                            onBookshelfChanged()
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: work.inShelf ? "bookmark.fill" : "bookmark")
+                            .foregroundStyle(work.inShelf ? (p.isEInk ? Color.black : p.accentAmber) : p.textPrimary)
+                        Text(work.inShelf ? "已收藏於書架（點擊移除）" : "加入書架收藏")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(p.textPrimary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .background(p.surfaceContainer)
+                    .clipShape(RoundedRectangle(cornerRadius: 11))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 11)
+                            .strokeBorder(p.border, lineWidth: p.borderWidth)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+
+            if let err = errorMessage {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(err)
+                        .font(.footnote)
+                        .foregroundStyle(p.danger)
+                    if let verifyURL = challengeUrl {
+                        Button("開啟內建瀏覽器驗證或查看") {
+                            browserTarget = SourceWebBrowserTarget(title: work.title, url: verifyURL)
+                        }
+                        .font(.footnote.weight(.semibold))
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(p.isEInk ? p.surfaceContainer : p.danger.opacity(0.10))
+                .clipShape(RoundedRectangle(cornerRadius: 9))
+            }
+
+            if let dlMsg = downloadStatusText {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.caption)
+                    Text(dlMsg)
+                        .font(.caption.weight(.medium))
+                }
+                .foregroundStyle(p.isEInk ? p.textPrimary : p.primary)
+            }
+
+            if !genreChips.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(genreChips, id: \.self) { g in
+                            Text(verbatim: g)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(p.textSecondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(p.surfaceContainer)
+                                .clipShape(Capsule())
+                                .overlay(
+                                    Capsule().strokeBorder(p.border, lineWidth: p.isEInk ? 1.0 : 0.6)
+                                )
+                        }
+                    }
+                }
+            }
+
+            if let desc = work.description?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(verbatim: desc)
+                        .font(.footnote)
+                        .foregroundStyle(p.textPrimary.opacity(0.92))
+                        .lineSpacing(3)
+                        .lineLimit(isSynopsisExpanded ? nil : 3)
+
+                    if desc.count > 85 || desc.contains("\n") {
+                        Button {
+                            if eInkMode {
+                                isSynopsisExpanded.toggle()
+                            } else {
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    isSynopsisExpanded.toggle()
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(isSynopsisExpanded ? "收合簡介" : "展開簡介")
+                                Image(systemName: isSynopsisExpanded ? "chevron.up" : "chevron.down")
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(p.isEInk ? p.textPrimary : p.primary)
+                            .padding(.vertical, 2)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .background(p.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16)
+                .strokeBorder(p.border, lineWidth: p.borderWidth)
+        )
+    }
+
+    private func chaptersSection(palette p: ReadifyPalette) -> some View {
+        let columns: [GridItem] = horizontalSizeClass == .regular
+            ? [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+            : [GridItem(.flexible(), spacing: 8)]
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("章節清單 (\(work.chapters.count))")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(p.textPrimary)
+                Spacer()
+                SelectableChip(
+                    label: reverseChapterOrder ? "舊 → 新" : "新 → 舊",
+                    systemImage: "arrow.up.arrow.down",
+                    selected: false,
+                    eInkMode: eInkMode,
+                    palette: p
+                ) {
+                    reverseChapterOrder.toggle()
+                }
+            }
+
+            if displayedChapters.isEmpty && !loading {
+                ReadifyEmptyStateView(
+                    systemImage: "list.bullet.rectangle",
+                    title: "尚無章節資料",
+                    subtitle: "可下拉或點擊右上角重新整理取得最新章節",
+                    eInkMode: eInkMode,
+                    palette: p
+                )
+            } else {
+                LazyVGrid(columns: columns, spacing: 8) {
+                    ForEach(displayedChapters) { ch in
+                        chapterCard(ch, palette: p)
+                    }
+                }
+            }
+        }
+    }
+
+    private func chapterCard(_ ch: SourceChapter, palette p: ReadifyPalette) -> some View {
         let prog = work.chapterProgress[ch.url]
         let isRead = prog?.read == true
         let isDownloading = downloadingChapterUrl == ch.url
 
-        HStack(spacing: 10) {
+        return HStack(spacing: 8) {
             Button {
                 let saved = OnlineLibraryStore.shared.upsertWork(work, repository: repository)
                 onStartReadingChapter(saved, ch)
             } label: {
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: ch.name)
-                        .font(.subheadline.weight(isRead ? .regular : .medium))
-                        .foregroundStyle(isRead ? Color.secondary : fgColor)
+                        .font(.subheadline.weight(isRead ? .regular : .semibold))
+                        .foregroundStyle(isRead ? p.textSecondary : p.textPrimary)
                         .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+
                     HStack(spacing: 6) {
                         if ch.dateUpload > 0 {
                             Text(Date(timeIntervalSince1970: Double(ch.dateUpload) / 1000.0), style: .date)
                         }
                         if let scanlator = ch.scanlator, !scanlator.isEmpty {
                             Text(verbatim: scanlator)
+                                .lineLimit(1)
                         }
-                        if !isRead, let p = prog, p.lastPageRead > 0 {
-                            Text("第 \(p.lastPageRead + 1) 頁")
+                        if !isRead, let prog, prog.lastPageRead > 0 {
+                            Text("讀至第 \(prog.lastPageRead + 1) 頁")
+                                .foregroundStyle(p.isEInk ? p.textPrimary : p.primary)
+                                .fontWeight(.medium)
                         }
                         if isRead {
                             Text("已讀")
                         }
                     }
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(p.textSecondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
-            Button {
-                OnlineLibraryStore.shared.upsertWork(work, repository: repository)
-                if let updated = OnlineLibraryStore.shared.setChapterReadStatus(
-                    workKey: work.workKey,
-                    chapterUrl: ch.url,
-                    read: !isRead,
-                    repository: repository
-                ) {
-                    work = updated
+            HStack(spacing: 2) {
+                Button {
+                    toggleChapterRead(ch, currentlyRead: isRead)
+                } label: {
+                    Image(systemName: isRead ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(isRead ? p.controlTint : p.textSecondary)
+                        .frame(width: 40, height: 40)
+                        .contentShape(Rectangle())
                 }
-                onBookshelfChanged()
-            } label: {
-                Image(systemName: isRead ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(isRead ? Color.accentColor : Color.secondary)
+                .buttonStyle(.plain)
+                .accessibilityLabel(isRead ? "標記為未讀" : "標記為已讀")
+
+                Button {
+                    downloadChapterOffline(ch)
+                } label: {
+                    Group {
+                        if isDownloading {
+                            if eInkMode {
+                                Image(systemName: "arrow.down")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(Color.black)
+                            } else {
+                                ProgressView().controlSize(.small)
+                            }
+                        } else {
+                            Image(systemName: "arrow.down.circle")
+                                .font(.system(size: 18, weight: .medium))
+                                .foregroundStyle(p.textSecondary)
+                        }
+                    }
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(downloadingChapterUrl != nil)
+                .accessibilityLabel("離線下載本章節 (.cbz)")
             }
-            .buttonStyle(.borderless)
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        .padding(.vertical, 8)
+        .background(p.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 11))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11)
+                .strokeBorder(p.border, lineWidth: p.borderWidth)
+        )
+        .contextMenu {
+            Button {
+                let saved = OnlineLibraryStore.shared.upsertWork(work, repository: repository)
+                onStartReadingChapter(saved, ch)
+            } label: {
+                Label("開始閱讀本章", systemImage: "book")
+            }
 
             Button {
-                Task {
-                    downloadingChapterUrl = ch.url
-                    downloadStatusText = "正在下載「\(ch.name)」…"
-                    do {
-                        _ = try await OnlineLibraryStore.shared.downloadChapterAsLocalCbz(
-                            work: work,
-                            chapter: ch,
-                            repository: repository
-                        ) { cur, total in
-                            Task { @MainActor in
-                                downloadStatusText = "正在下載「\(ch.name)」(\(cur) / \(total))…"
-                            }
-                        }
-                        downloadStatusText = "已下載「\(ch.name)」至本機書架 (.cbz)"
-                        onBookshelfChanged()
-                    } catch {
-                        downloadStatusText = "下載失敗：\(ExtensionsModel.describe(error))"
-                    }
-                    downloadingChapterUrl = nil
-                }
+                toggleChapterRead(ch, currentlyRead: isRead)
             } label: {
-                if isDownloading {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: "arrow.down.circle")
-                        .foregroundStyle(.secondary)
-                }
+                Label(isRead ? "標記為未讀" : "標記為已讀", systemImage: isRead ? "circle" : "checkmark.circle")
             }
-            .buttonStyle(.borderless)
+
+            Button {
+                downloadChapterOffline(ch)
+            } label: {
+                Label("離線下載至書架 (.cbz)", systemImage: "arrow.down.circle")
+            }
             .disabled(downloadingChapterUrl != nil)
         }
-        .swipeActions(edge: .leading) {
-            Button(isRead ? "標為未讀" : "標為已讀") {
-                OnlineLibraryStore.shared.upsertWork(work, repository: repository)
-                if let updated = OnlineLibraryStore.shared.setChapterReadStatus(
-                    workKey: work.workKey,
-                    chapterUrl: ch.url,
-                    read: !isRead,
+    }
+
+    private func toggleChapterRead(_ ch: SourceChapter, currentlyRead: Bool) {
+        OnlineLibraryStore.shared.upsertWork(work, repository: repository)
+        if let updated = OnlineLibraryStore.shared.setChapterReadStatus(
+            workKey: work.workKey,
+            chapterUrl: ch.url,
+            read: !currentlyRead,
+            repository: repository
+        ) {
+            work = updated
+        }
+        onBookshelfChanged()
+    }
+
+    private func downloadChapterOffline(_ ch: SourceChapter) {
+        guard downloadingChapterUrl == nil else { return }
+        Task {
+            downloadingChapterUrl = ch.url
+            downloadStatusText = "正在下載「\(ch.name)」…"
+            do {
+                _ = try await OnlineLibraryStore.shared.downloadChapterAsLocalCbz(
+                    work: work,
+                    chapter: ch,
                     repository: repository
-                ) {
-                    work = updated
+                ) { cur, total in
+                    Task { @MainActor in
+                        downloadStatusText = "正在下載「\(ch.name)」(\(cur) / \(total))…"
+                    }
                 }
+                downloadStatusText = "已下載「\(ch.name)」至本機書架 (.cbz)"
                 onBookshelfChanged()
+            } catch {
+                downloadStatusText = "下載失敗：\(ExtensionsModel.describe(error))"
             }
-            .tint(.accentColor)
+            downloadingChapterUrl = nil
         }
     }
 
@@ -392,7 +602,7 @@ struct OnlineWorkScreen: View {
     }
 }
 
-// MARK: - Unified Online Comic Reader Screen (Respects iPhone Top Status Bar Safe Area + Full Spread/Curl Engine)
+// MARK: - Unified Online Comic Reader Screen
 
 struct OnlineReaderScreen: View {
     let initialWork: OnlineWorkRecord
@@ -404,6 +614,7 @@ struct OnlineReaderScreen: View {
     let onExitReader: () -> Void
 
     @Environment(\.colorScheme) private var systemColorScheme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @StateObject private var turnController = ReaderTurnController()
 
     @State private var currentWork: OnlineWorkRecord
@@ -453,6 +664,10 @@ struct OnlineReaderScreen: View {
         settings.isEffectiveDarkTheme(systemDark: systemColorScheme == .dark)
     }
 
+    private var hudPalette: ReadifyPalette {
+        ReadifyTheme.visualStudioPalette(eInkMode: settings.eInkMode)
+    }
+
     private var chapterPos: Int? {
         currentWork.chapters.firstIndex(where: { $0.url == currentChapter.url })
     }
@@ -467,18 +682,50 @@ struct OnlineReaderScreen: View {
         return currentWork.chapters[pos - 1]
     }
 
+    private var isAtFinalSpreadOfChapter: Bool {
+        guard !isLoading, errorMessage == nil, totalPages > 0, !isVerticalScrollMode else { return false }
+        return ComicSpreadMath.nextStartIndex(
+            currentIdx: currentPageIndex,
+            totalPages: totalPages,
+            isDualPage: isDualPage
+        ) == nil
+    }
+
+    private var progressPercent: Int {
+        guard totalPages > 0 else { return 0 }
+        let step = (!isVerticalScrollMode && isDualPage) ? 2 : 1
+        let reached = min(totalPages, currentPageIndex + step)
+        if reached >= totalPages { return 100 }
+        return min(99, max(1, Int((Float(reached) / Float(totalPages) * 100.0).rounded())))
+    }
+
     private var canvasBg: Color {
         if settings.eInkMode { return .white }
-        return Color(uiColor: UIColor(hex: useDarkCanvas ? 0x14171A : 0xF4F5F7))
+        return Color(uiColor: UIColor(hex: useDarkCanvas ? 0x111415 : 0xF3F0EA))
     }
 
     private var canvasFg: Color {
         if settings.eInkMode { return .black }
-        return useDarkCanvas ? .white : Color(uiColor: UIColor(hex: 0x1F2328))
+        return useDarkCanvas ? Color(uiColor: UIColor(hex: 0xE3E6E5)) : Color(uiColor: UIColor(hex: 0x1B1F1E))
     }
 
     private var prefetchKey: String {
         "\(currentChapter.url)|\(pages.count)|\(currentPageIndex)|\(isDualPage)|\(isVerticalScrollMode)"
+    }
+
+    private func setMenuVisible(_ visible: Bool) {
+        if settings.eInkMode {
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                showMenu = visible
+            }
+        } else {
+            withAnimation(.easeOut(duration: 0.16)) {
+                showMenu = visible
+            }
+        }
+        onMenuVisibilityChange(visible)
     }
 
     private func buildSpread(startIdx: Int?) -> VisualSpreadImages? {
@@ -501,7 +748,6 @@ struct OnlineReaderScreen: View {
 
     var body: some View {
         ZStack {
-            // Only the background color extends edge-to-edge; reader canvas & HUD stay inside Safe Area (v1.1.7)
             canvasBg.ignoresSafeArea()
 
             VolumePageTurnBridge(
@@ -532,19 +778,26 @@ struct OnlineReaderScreen: View {
 
             if isLoading {
                 VStack(spacing: 12) {
-                    ProgressView()
-                        .tint(canvasFg)
+                    if settings.eInkMode {
+                        Image(systemName: "book")
+                            .font(.title2.weight(.semibold))
+                            .foregroundStyle(Color.black)
+                    } else {
+                        ProgressView()
+                            .tint(canvasFg)
+                    }
                     Text("正在載入「\(currentChapter.name)」…")
-                        .font(.subheadline)
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(canvasFg)
                         .lineLimit(1)
                 }
             } else if let err = errorMessage {
-                VStack(spacing: 14) {
-                    Text(err)
-                        .foregroundStyle(canvasFg)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
+                ReadifyEmptyStateView(
+                    systemImage: "exclamationmark.triangle",
+                    title: "無法載入章節頁面",
+                    subtitle: err,
+                    eInkMode: settings.eInkMode
+                ) {
                     HStack(spacing: 12) {
                         Button("返回", action: exitSafely)
                             .buttonStyle(.bordered)
@@ -566,14 +819,20 @@ struct OnlineReaderScreen: View {
                                             page: page,
                                             cachedImage: imageCache[page.index],
                                             fgColor: canvasFg,
+                                            eInkMode: settings.eInkMode,
                                             onImageLoaded: { img in
                                                 imageCache[page.index] = img
                                             },
                                             onDoubleTapStrip: {
-                                                withAnimation(.easeInOut(duration: 0.2)) {
-                                                    let next: CGFloat = stripScale > 1.05 ? 1.0 : 2.0
+                                                let next: CGFloat = stripScale > 1.05 ? 1.0 : 2.0
+                                                if settings.eInkMode {
                                                     stripScale = next
                                                     stripBaseScale = next
+                                                } else {
+                                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                                        stripScale = next
+                                                        stripBaseScale = next
+                                                    }
                                                 }
                                             },
                                             onToggleMenu: toggleMenu
@@ -585,12 +844,8 @@ struct OnlineReaderScreen: View {
                                         }
                                     }
                                     if let next = nextStoryChapter {
-                                        Button("下一話：\(next.name)") {
-                                            currentChapter = next
-                                            Task { await loadChapterPages() }
-                                        }
-                                        .buttonStyle(.borderedProminent)
-                                        .padding(24)
+                                        nextChapterCapsuleButton(next: next)
+                                            .padding(24)
                                     }
                                 }
                                 .frame(width: max(1, geo.size.width * stripScale))
@@ -602,8 +857,12 @@ struct OnlineReaderScreen: View {
                                     }
                                     .onEnded { _ in
                                         if stripScale < 1.04 {
-                                            withAnimation(.easeOut(duration: 0.15)) {
+                                            if settings.eInkMode {
                                                 stripScale = 1.0
+                                            } else {
+                                                withAnimation(.easeOut(duration: 0.15)) {
+                                                    stripScale = 1.0
+                                                }
                                             }
                                             stripBaseScale = 1.0
                                         } else {
@@ -643,7 +902,7 @@ struct OnlineReaderScreen: View {
                                 return true
                             } else {
                                 if let next = nextStoryChapter {
-                                    showToast("本話已結束（點擊選單可前往下一話：\(next.name)）")
+                                    showToast("本話已結束，可點下方按鈕進入「\(next.name)」")
                                 } else {
                                     showToast("已經是最後一頁了")
                                 }
@@ -667,7 +926,7 @@ struct OnlineReaderScreen: View {
                         onBoundaryReached: { isEnd in
                             if isEnd {
                                 if let next = nextStoryChapter {
-                                    showToast("本話已結束（可在選單前往下一話：\(next.name)）")
+                                    showToast("本話已結束，可點下方按鈕進入「\(next.name)」")
                                 } else {
                                     showToast("已經是最後一頁了")
                                 }
@@ -686,16 +945,28 @@ struct OnlineReaderScreen: View {
                 }
             }
 
+            // Floating "Next Chapter" pill when reaching the last spread of a chapter
+            if isAtFinalSpreadOfChapter, let next = nextStoryChapter {
+                VStack {
+                    Spacer()
+                    nextChapterCapsuleButton(next: next)
+                        .padding(.bottom, showMenu ? 146 : 22)
+                }
+                .transition(.opacity)
+            }
+
             if let toast = toastMessage {
                 VStack {
                     Spacer()
-                    ToastBannerView(message: toast)
-                        .padding(.bottom, showMenu ? 140 : 48)
+                    ToastBannerView(message: toast, eInkMode: settings.eInkMode)
+                        .padding(.bottom, showMenu ? 196 : (isAtFinalSpreadOfChapter && nextStoryChapter != nil ? 76 : 48))
                 }
+                .transition(.opacity)
             }
 
             if showMenu {
                 menuOverlay
+                    .transition(.opacity)
             }
         }
         .preferredColorScheme(settings.preferredSwiftUIColorScheme)
@@ -709,8 +980,6 @@ struct OnlineReaderScreen: View {
             persistProgress(newIdx)
         }
         .onChange(of: isDualPage) { _ in
-            // Keep currentPageIndex intact on rotation:
-            // Page 3 (idx 2) -> Pages 3 & 4; Page 6 (idx 5) -> Pages 6 & 7.
             persistProgress(currentPageIndex)
         }
         .task(id: currentChapter.url) {
@@ -736,6 +1005,7 @@ struct OnlineReaderScreen: View {
                 tapZones: settings.tapZones,
                 leftPresetTitle: "左翻右預設",
                 rightPresetTitle: "日漫右翻左",
+                eInkMode: settings.eInkMode,
                 onUpdateTapZones: { updated in
                     var copy = settings
                     copy.tapZones = updated
@@ -745,9 +1015,37 @@ struct OnlineReaderScreen: View {
         }
     }
 
+    private func nextChapterCapsuleButton(next: SourceChapter) -> some View {
+        let p = hudPalette
+        return Button {
+            currentChapter = next
+        } label: {
+            HStack(spacing: 6) {
+                Text("下一話：\(next.name)")
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                Image(systemName: "arrow.right")
+                    .font(.caption.weight(.bold))
+            }
+            .foregroundStyle(p.onControlTint)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 11)
+            .background(p.controlTint)
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(settings.eInkMode ? Color.black : Color.white.opacity(0.22), lineWidth: settings.eInkMode ? 1.5 : 0.8)
+            )
+            .shadow(color: settings.eInkMode ? .clear : .black.opacity(0.28), radius: 10, y: 3)
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Safe-Area Aware Studio / E-Ink HUD Overlay
+
     private var menuOverlay: some View {
-        let barBg: Color = settings.eInkMode ? .white : Color(uiColor: .systemBackground).opacity(0.96)
-        let barFg: Color = settings.eInkMode ? .black : .primary
+        let p = hudPalette
+        let barBg: Color = settings.eInkMode ? Color.white : p.surface.opacity(0.95)
         let spreadText: String = {
             if !isVerticalScrollMode, isDualPage, currentPageIndex + 1 < totalPages {
                 return "\(currentPageIndex + 1)-\(currentPageIndex + 2)"
@@ -756,37 +1054,42 @@ struct OnlineReaderScreen: View {
         }()
 
         return VStack(spacing: 0) {
-            VStack(spacing: 6) {
+            VStack(spacing: 8) {
                 HStack(spacing: 8) {
                     Button(action: exitSafely) {
                         Image(systemName: "chevron.left")
-                            .font(.title3.weight(.semibold))
-                            .foregroundStyle(barFg)
-                            .frame(width: 38, height: 38)
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(p.textPrimary)
+                            .frame(width: 40, height: 40)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("離開閱讀")
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: currentWork.title)
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(barFg)
+                            .foregroundStyle(p.textPrimary)
                             .lineLimit(1)
-                        Text("\(currentChapter.name) · 第 \(spreadText) / \(totalPages) 頁")
+                        Text("\(currentChapter.name) · 第 \(spreadText) / \(totalPages) 頁 · \(progressPercent)%")
                             .font(.caption2)
-                            .foregroundStyle(barFg.opacity(0.7))
+                            .foregroundStyle(p.textSecondary)
                             .lineLimit(1)
                     }
 
                     Spacer()
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 10)
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         if !isVerticalScrollMode {
                             SelectableChip(
-                                label: settings.comicRtl ? "右翻左(日漫)" : "左翻右",
+                                label: settings.comicRtl ? "右翻左（日漫）" : "左翻右",
+                                systemImage: settings.comicRtl ? "arrow.left" : "arrow.right",
                                 selected: settings.comicRtl,
-                                eInkMode: settings.eInkMode
+                                eInkMode: settings.eInkMode,
+                                palette: p
                             ) {
                                 var copy = settings
                                 copy.comicRtl.toggle()
@@ -795,8 +1098,10 @@ struct OnlineReaderScreen: View {
 
                             SelectableChip(
                                 label: settings.dualPageMode.label,
+                                systemImage: "book",
                                 selected: settings.dualPageMode == .DUAL || isDualPage,
-                                eInkMode: settings.eInkMode
+                                eInkMode: settings.eInkMode,
+                                palette: p
                             ) {
                                 var copy = settings
                                 switch settings.dualPageMode {
@@ -809,9 +1114,10 @@ struct OnlineReaderScreen: View {
 
                             if isDualPage && totalPages > 1 {
                                 SelectableChip(
-                                    label: "跨頁-1頁",
+                                    label: "跨頁 -1 頁",
                                     selected: false,
-                                    eInkMode: settings.eInkMode
+                                    eInkMode: settings.eInkMode,
+                                    palette: p
                                 ) {
                                     currentPageIndex = ComicSpreadMath.shiftSinglePage(
                                         currentIdx: currentPageIndex,
@@ -820,9 +1126,10 @@ struct OnlineReaderScreen: View {
                                     )
                                 }
                                 SelectableChip(
-                                    label: "跨頁+1頁",
+                                    label: "跨頁 +1 頁",
                                     selected: false,
-                                    eInkMode: settings.eInkMode
+                                    eInkMode: settings.eInkMode,
+                                    palette: p
                                 ) {
                                     currentPageIndex = ComicSpreadMath.shiftSinglePage(
                                         currentIdx: currentPageIndex,
@@ -835,7 +1142,8 @@ struct OnlineReaderScreen: View {
                             SelectableChip(
                                 label: settings.pageTurnAnimation.label,
                                 selected: !settings.eInkMode && settings.pageTurnAnimation != .NONE,
-                                eInkMode: settings.eInkMode
+                                eInkMode: settings.eInkMode,
+                                palette: p
                             ) {
                                 var copy = settings
                                 switch settings.pageTurnAnimation {
@@ -848,94 +1156,176 @@ struct OnlineReaderScreen: View {
                         }
 
                         SelectableChip(
-                            label: isVerticalScrollMode ? "條漫捲動:開" : "條漫捲動",
+                            label: isVerticalScrollMode ? "條漫捲動：開" : "條漫捲動",
+                            systemImage: "arrow.up.and.down",
                             selected: isVerticalScrollMode,
-                            eInkMode: settings.eInkMode
+                            eInkMode: settings.eInkMode,
+                            palette: p
                         ) {
                             isVerticalScrollMode.toggle()
                         }
 
                         SelectableChip(
                             label: "電子紙",
+                            systemImage: "circle.lefthalf.filled",
                             selected: settings.eInkMode,
-                            eInkMode: settings.eInkMode
+                            eInkMode: settings.eInkMode,
+                            palette: p
                         ) {
-                            var copy = settings
-                            copy.eInkMode.toggle()
-                            onSettingsChange(copy)
+                            onSettingsChange(settings.togglingEInk(!settings.eInkMode))
                         }
                     }
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 14)
                     .padding(.bottom, 8)
                 }
             }
             .padding(.top, 4)
-            .background(barBg)
-            .overlay(alignment: .bottom) { Divider() }
+            .background(barBg.ignoresSafeArea(edges: .top))
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(p.border)
+                    .frame(height: p.borderWidth)
+            }
 
             Spacer()
 
-            VStack(spacing: 10) {
-                HStack(spacing: 10) {
-                    Button("上一話") {
-                        if let prev = prevStoryChapter {
-                            currentChapter = prev
-                        }
+            if horizontalSizeClass == .regular {
+                bottomHudContent(palette: p, spreadText: spreadText)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 12)
+                    .padding(.bottom, 8)
+                    .frame(maxWidth: 620)
+                    .background(barBg)
+                    .clipShape(RoundedRectangle(cornerRadius: 18))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18)
+                            .strokeBorder(p.border, lineWidth: p.borderWidth)
+                    )
+                    .shadow(color: settings.eInkMode ? .clear : .black.opacity(0.24), radius: 14, y: 4)
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 12)
+            } else {
+                bottomHudContent(palette: p, spreadText: spreadText)
+                    .padding(.top, 10)
+                    .padding(.bottom, 6)
+                    .background(barBg.ignoresSafeArea(edges: .bottom))
+                    .overlay(alignment: .top) {
+                        Rectangle()
+                            .fill(p.border)
+                            .frame(height: p.borderWidth)
                     }
-                    .font(.footnote.weight(.medium))
-                    .disabled(prevStoryChapter == nil)
-
-                    if totalPages > 1 {
-                        Slider(
-                            value: Binding(
-                                get: { Double(min(max(0, currentPageIndex), max(1, totalPages - 1))) },
-                                set: { val in
-                                    let idx = min(max(0, Int(val.rounded())), max(0, totalPages - 1))
-                                    currentPageIndex = idx
-                                }
-                            ),
-                            in: 0...Double(max(1, totalPages - 1))
-                        )
-                    } else {
-                        Spacer()
-                    }
-
-                    Button("下一話") {
-                        if let next = nextStoryChapter {
-                            currentChapter = next
-                        }
-                    }
-                    .font(.footnote.weight(.medium))
-                    .disabled(nextStoryChapter == nil)
-                }
-                .padding(.horizontal, 14)
-
-                HStack {
-                    Spacer()
-                    BottomMenuActionButton(systemImage: "slider.horizontal.3", label: "閱讀設定", tint: barFg) {
-                        showSettingsSheet = true
-                    }
-                    Spacer()
-                    BottomMenuActionButton(systemImage: "square.grid.3x3", label: "點擊區域", tint: barFg) {
-                        showTapZoneSheet = true
-                    }
-                    Spacer()
-                    BottomMenuActionButton(systemImage: "xmark", label: "隱藏選單", tint: barFg) {
-                        toggleMenu()
-                    }
-                    Spacer()
-                }
             }
-            .padding(.top, 10)
-            .padding(.bottom, 8)
-            .background(barBg)
-            .overlay(alignment: .top) { Divider() }
         }
     }
 
+    private func bottomHudContent(palette p: ReadifyPalette, spreadText: String) -> some View {
+        let rtlSlider = !isVerticalScrollMode && isRtlFlow
+        return VStack(spacing: 8) {
+            HStack {
+                Text("第 \(spreadText) / \(max(1, totalPages)) 頁")
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(p.textPrimary)
+                Spacer()
+                Text("\(progressPercent)%")
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(p.isEInk ? p.textPrimary : p.primary)
+            }
+            .padding(.horizontal, 16)
+
+            HStack(spacing: 10) {
+                if rtlSlider {
+                    storyChapterStepButton(
+                        label: "← 下一話",
+                        target: nextStoryChapter,
+                        palette: p
+                    )
+                } else {
+                    storyChapterStepButton(
+                        label: "← 上一話",
+                        target: prevStoryChapter,
+                        palette: p
+                    )
+                }
+
+                if totalPages > 1 {
+                    Slider(
+                        value: Binding(
+                            get: { Double(min(max(0, currentPageIndex), max(1, totalPages - 1))) },
+                            set: { val in
+                                let idx = min(max(0, Int(val.rounded())), max(0, totalPages - 1))
+                                currentPageIndex = idx
+                            }
+                        ),
+                        in: 0...Double(max(1, totalPages - 1))
+                    )
+                    .tint(p.controlTint)
+                    .environment(\.layoutDirection, rtlSlider ? .rightToLeft : .leftToRight)
+                } else {
+                    Spacer()
+                }
+
+                if rtlSlider {
+                    storyChapterStepButton(
+                        label: "上一話 →",
+                        target: prevStoryChapter,
+                        palette: p
+                    )
+                } else {
+                    storyChapterStepButton(
+                        label: "下一話 →",
+                        target: nextStoryChapter,
+                        palette: p
+                    )
+                }
+            }
+            .padding(.horizontal, 14)
+
+            HStack {
+                Spacer()
+                BottomMenuActionButton(systemImage: "slider.horizontal.3", label: "閱讀設定", tint: p.textPrimary) {
+                    showSettingsSheet = true
+                }
+                Spacer()
+                BottomMenuActionButton(systemImage: "square.grid.3x3", label: "點擊區域", tint: p.textPrimary) {
+                    showTapZoneSheet = true
+                }
+                Spacer()
+                BottomMenuActionButton(systemImage: "xmark", label: "隱藏選單", tint: p.textPrimary) {
+                    setMenuVisible(false)
+                }
+                Spacer()
+            }
+        }
+    }
+
+    private func storyChapterStepButton(
+        label: String,
+        target: SourceChapter?,
+        palette p: ReadifyPalette
+    ) -> some View {
+        let disabled = target == nil
+        return Button {
+            if let target {
+                currentChapter = target
+            }
+        } label: {
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(disabled ? p.textSecondary.opacity(0.4) : p.textPrimary)
+                .padding(.horizontal, 10)
+                .frame(height: 34)
+                .background(p.surfaceContainer.opacity(disabled ? 0.45 : 1.0))
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule().strokeBorder(p.border.opacity(disabled ? 0.35 : 1.0), lineWidth: p.borderWidth)
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+    }
+
     private func toggleMenu() {
-        showMenu.toggle()
-        onMenuVisibilityChange(showMenu)
+        setMenuVisible(!showMenu)
     }
 
     private func exitSafely() {
@@ -1031,7 +1421,6 @@ struct OnlineReaderScreen: View {
             }
         }
 
-        // Keep nearby pages in memory without unbounded growth
         let keepSet = Set(neededIndices + [max(0, currentPageIndex - 3), min(total - 1, currentPageIndex + 4)])
         if imageCache.count > 12 {
             for key in Array(imageCache.keys) where !keepSet.contains(key) {
@@ -1043,7 +1432,6 @@ struct OnlineReaderScreen: View {
     private func persistProgress(_ pageIdx: Int) {
         guard !pages.isEmpty else { return }
         let step = (!isVerticalScrollMode && isDualPage) ? 2 : 1
-        // Mark as reaching the end when the second page of a dual spread is the final page
         let effectiveLastIdx = min(pages.count - 1, max(0, pageIdx + step - 1))
         if let updated = OnlineLibraryStore.shared.saveChapterProgress(
             workKey: currentWork.workKey,
@@ -1062,6 +1450,7 @@ private struct OnlineStripPageView: View {
     let page: SourcePage
     let cachedImage: UIImage?
     let fgColor: Color
+    let eInkMode: Bool
     let onImageLoaded: (UIImage) -> Void
     let onDoubleTapStrip: () -> Void
     let onToggleMenu: () -> Void
@@ -1094,10 +1483,12 @@ private struct OnlineStripPageView: View {
                 .onTapGesture(perform: onToggleMenu)
             } else {
                 VStack(spacing: 8) {
-                    ProgressView().tint(fgColor)
-                    Text("第 \(page.index + 1) 頁")
+                    if !eInkMode {
+                        ProgressView().tint(fgColor)
+                    }
+                    Text("正在載入第 \(page.index + 1) 頁…")
                         .font(.caption2)
-                        .foregroundStyle(fgColor.opacity(0.7))
+                        .foregroundStyle(fgColor.opacity(0.75))
                 }
                 .padding(32)
                 .frame(maxWidth: .infinity, minHeight: 240)

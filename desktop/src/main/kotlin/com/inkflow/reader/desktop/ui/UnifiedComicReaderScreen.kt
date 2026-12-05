@@ -1,22 +1,24 @@
 package com.inkflow.reader.desktop.ui
 
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -29,16 +31,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.*
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.isCtrlPressed
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.inkflow.reader.desktop.DesktopImageCache
@@ -53,6 +54,7 @@ import com.inkflow.reader.model.*
 import com.inkflow.reader.parser.VisualBookSource
 import com.inkflow.reader.parser.VisualBookSourceFactory
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -101,6 +103,9 @@ fun UnifiedComicReaderScreen(
     var panOffset by remember { mutableStateOf(Offset.Zero) }
 
     var showMenuOverlay by remember { mutableStateOf(false) }
+    var showRightInspector by remember { mutableStateOf(true) }
+    var showOnlineChapterDialog by remember { mutableStateOf(false) }
+    var isCursorNearTopEdge by remember { mutableStateOf(false) }
     var snackMessage by remember { mutableStateOf<String?>(null) }
 
     val isPdf = (input as? ComicFeedInput.LocalBook)?.book?.format == BookFormat.PDF
@@ -169,6 +174,7 @@ fun UnifiedComicReaderScreen(
         }
     }
 
+    val onlineInput = input as? ComicFeedInput.OnlineChapter
     val prevOnlineChapter: OnlineChapterRecord? = remember(input) {
         val oc = input as? ComicFeedInput.OnlineChapter ?: return@remember null
         val list = oc.work.chapters
@@ -259,543 +265,1068 @@ fun UnifiedComicReaderScreen(
         if (effectiveRtl) ReaderSettings.defaultVerticalTapZones() else ReaderSettings.defaultHorizontalTapZones()
     }
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(bgColor)
-            .onSizeChanged { viewportSize = it }
-            .focusRequester(focusRequester)
-            .focusable()
-            .onPreviewKeyEvent { evt ->
-                if (evt.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                when (evt.key) {
-                    Key.Escape -> {
-                        if (showMenuOverlay) showMenuOverlay = false else onBack()
-                        true
-                    }
-                    Key.DirectionLeft -> {
-                        if (effectiveRtl) goNext() else goPrev()
-                        true
-                    }
-                    Key.DirectionRight -> {
-                        if (effectiveRtl) goPrev() else goNext()
-                        true
-                    }
-                    Key.PageDown, Key.Spacebar -> {
-                        goNext()
-                        true
-                    }
-                    Key.PageUp -> {
-                        goPrev()
-                        true
-                    }
-                    Key.Equals, Key.NumPadAdd -> {
-                        zoomScale = (zoomScale + 0.25f).coerceIn(1f, 4f)
-                        true
-                    }
-                    Key.Minus, Key.NumPadSubtract -> {
-                        zoomScale = (zoomScale - 0.25f).coerceIn(1f, 4f)
-                        if (zoomScale <= 1.02f) panOffset = Offset.Zero
-                        true
-                    }
-                    Key.Zero, Key.NumPad0 -> {
-                        zoomScale = 1f
-                        panOffset = Offset.Zero
-                        true
-                    }
-                    else -> false
-                }
-            }
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val evt = awaitPointerEvent(PointerEventPass.Initial)
-                        if (evt.type == PointerEventType.Scroll && evt.keyboardModifiers.isCtrlPressed) {
-                            val ch = evt.changes.firstOrNull() ?: continue
-                            val dy = ch.scrollDelta.y
-                            if (abs(dy) > 0.05f) {
-                                val nextZoom = (zoomScale * (if (dy < 0f) 1.15f else 0.87f)).coerceIn(1f, 4f)
-                                zoomScale = nextZoom
-                                if (nextZoom <= 1.02f) panOffset = Offset.Zero
-                                ch.consume()
-                            }
-                        }
-                    }
-                }
-            }
-    ) {
-        val winHeight = maxHeight
-        val isCompactWindow = maxWidth < 520.dp
+    ReadifyReaderTheme(resolvedTheme = resolvedTheme, eInkMode = settings.eInkMode) {
+        val eInk = LocalEInkMode.current
+        val cs = MaterialTheme.colorScheme
 
-        when {
-            isLoading -> {
-                Column(
-                    modifier = Modifier.align(Alignment.Center),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    CircularProgressIndicator()
-                    Text("正在載入漫畫頁面…", color = Color(resolvedTheme.textColor))
-                }
-            }
-            loadError != null -> {
-                Column(
-                    modifier = Modifier.align(Alignment.Center).padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(loadError.orEmpty(), color = MaterialTheme.colorScheme.error)
-                    Button(onClick = onBack) { Text("返回") }
-                }
-            }
-            totalPages == 0 -> {
-                Column(
-                    modifier = Modifier.align(Alignment.Center),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text("找不到可顯示的圖片頁面", color = Color(resolvedTheme.textColor))
-                    Spacer(Modifier.height(12.dp))
-                    Button(onClick = onBack) { Text("返回") }
-                }
-            }
-            isWebtoonStripMode -> {
-                val listState = rememberLazyListState(initialFirstVisibleItemIndex = currentPageIdx)
-                LaunchedEffect(listState.firstVisibleItemIndex) {
-                    currentPageIdx = listState.firstVisibleItemIndex.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clipToBounds()
-                        .pointerInput(Unit) {
-                            detectTapGestures(
-                                onDoubleTap = {
-                                    if (zoomScale > 1.05f) {
-                                        zoomScale = 1f
-                                        panOffset = Offset.Zero
-                                    } else {
-                                        zoomScale = 2f
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(bgColor)
+                .onSizeChanged { viewportSize = it }
+                .focusRequester(focusRequester)
+                .focusable()
+                .pointerInput(eInk, density) {
+                    if (eInk) {
+                        isCursorNearTopEdge = false
+                        return@pointerInput
+                    }
+                    awaitPointerEventScope {
+                        while (true) {
+                            val evt = awaitPointerEvent(PointerEventPass.Initial)
+                            when (evt.type) {
+                                PointerEventType.Move, PointerEventType.Enter -> {
+                                    val pos = evt.changes.firstOrNull()?.position
+                                    if (pos != null) {
+                                        isCursorNearTopEdge = pos.y <= 40f * density
                                     }
-                                },
-                                onTap = { showMenuOverlay = !showMenuOverlay }
-                            )
-                        }
-                        .graphicsLayer {
-                            scaleX = zoomScale
-                            scaleY = zoomScale
-                            translationX = panOffset.x
-                        }
-                ) {
-                    LazyColumn(
-                        state = listState,
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        itemsIndexed((0 until totalPages).toList(), key = { _, idx -> idx }) { _, pgIdx ->
-                            ComicSinglePageLoader(
-                                pageIndex = pgIdx,
-                                loadBitmap = ::loadPageBitmap,
-                                textColor = Color(resolvedTheme.textColor),
-                                contentScale = ContentScale.FillWidth,
-                                modifier = Modifier.fillMaxWidth().widthIn(max = 980.dp)
-                            )
-                        }
-                        if (nextOnlineChapter != null && onSwitchOnlineChapter != null) {
-                            item {
-                                Box(
-                                    modifier = Modifier.fillMaxWidth().padding(24.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Button(onClick = { onSwitchOnlineChapter(nextOnlineChapter) }) {
-                                        Text("前往下一話：${nextOnlineChapter.name}")
-                                    }
+                                }
+                                PointerEventType.Exit -> {
+                                    isCursorNearTopEdge = false
                                 }
                             }
                         }
                     }
                 }
-            }
-            else -> {
-                val spread = ComicSpreadMath.spreadIndices(currentPageIdx, totalPages, isDualPage)
-                val firstIdx = spread?.first ?: currentPageIdx
-                val secondIdx = spread?.second
-
-                LaunchedEffect(firstIdx, totalPages) {
-                    for (ahead in 1..3) {
-                        val candidate = firstIdx + ahead
-                        if (candidate in 0 until totalPages) {
-                            loadPageBitmap(candidate)
+                .onPreviewKeyEvent { evt ->
+                    if (evt.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (evt.key) {
+                        Key.Escape -> {
+                            if (showMenuOverlay) showMenuOverlay = false else onBack()
+                            true
+                        }
+                        Key.DirectionLeft -> {
+                            if (effectiveRtl) goNext() else goPrev()
+                            true
+                        }
+                        Key.DirectionRight -> {
+                            if (effectiveRtl) goPrev() else goNext()
+                            true
+                        }
+                        Key.PageDown, Key.Spacebar -> {
+                            goNext()
+                            true
+                        }
+                        Key.PageUp -> {
+                            goPrev()
+                            true
+                        }
+                        Key.Equals, Key.NumPadAdd -> {
+                            zoomScale = (zoomScale + 0.25f).coerceIn(1f, 4f)
+                            true
+                        }
+                        Key.Minus, Key.NumPadSubtract -> {
+                            zoomScale = (zoomScale - 0.25f).coerceIn(1f, 4f)
+                            if (zoomScale <= 1.02f) panOffset = Offset.Zero
+                            true
+                        }
+                        Key.Zero, Key.NumPad0 -> {
+                            zoomScale = 1f
+                            panOffset = Offset.Zero
+                            true
+                        }
+                        else -> false
+                    }
+                }
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val evt = awaitPointerEvent(PointerEventPass.Initial)
+                            if (evt.type == PointerEventType.Scroll && evt.keyboardModifiers.isCtrlPressed) {
+                                val ch = evt.changes.firstOrNull() ?: continue
+                                val dy = ch.scrollDelta.y
+                                if (abs(dy) > 0.05f) {
+                                    val nextZoom = (zoomScale * (if (dy < 0f) 1.15f else 0.87f)).coerceIn(1f, 4f)
+                                    zoomScale = nextZoom
+                                    if (nextZoom <= 1.02f) panOffset = Offset.Zero
+                                    ch.consume()
+                                }
+                            }
                         }
                     }
                 }
+        ) {
+            val winWidth = maxWidth
+            val winHeight = maxHeight
+            val isWideInspectorLayout = winWidth >= 700.dp
+            val isCompactWindow = winWidth < 520.dp
 
-                val isZoomed = zoomScale > 1.02f
-
-                InteractivePageTurnBox(
-                    stateKey = "$firstIdx:$secondIdx:$isDualPage:$effectiveRtl",
-                    animationMode = settings.effectiveAnimation,
-                    pageBackColor = Color(resolvedTheme.pageBackColor),
-                    isRtlDirection = effectiveRtl,
-                    tapZones = activeTapZones,
-                    gestureEnabled = !showMenuOverlay && !isZoomed,
-                    enableWheelTurn = !showMenuOverlay && !isZoomed,
-                    onPrevPage = ::goPrev,
-                    onNextPage = ::goNext,
-                    onToggleMenu = { showMenuOverlay = !showMenuOverlay },
-                    onDoubleTap = {
-                        if (zoomScale > 1.05f) {
-                            zoomScale = 1f
-                            panOffset = Offset.Zero
-                        } else {
-                            zoomScale = 2.2f
-                        }
-                    },
-                    modifier = if (isZoomed) {
-                        Modifier.pointerInput(isZoomed) {
-                            detectTapGestures(
-                                onDoubleTap = {
-                                    zoomScale = 1f
-                                    panOffset = Offset.Zero
-                                },
-                                onTap = { showMenuOverlay = !showMenuOverlay }
-                            )
-                        }.pointerInput(isZoomed, zoomScale) {
-                            detectDragGestures { change, dragAmount ->
-                                change.consume()
-                                val maxPanX = size.width * (zoomScale - 1f) * 0.5f
-                                val maxPanY = size.height * (zoomScale - 1f) * 0.5f
-                                panOffset = Offset(
-                                    (panOffset.x + dragAmount.x).coerceIn(-maxPanX, maxPanX),
-                                    (panOffset.y + dragAmount.y).coerceIn(-maxPanY, maxPanY)
-                                )
-                            }
-                        }
-                    } else Modifier
-                ) {
+            when {
+                isLoading -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        ReadifyLoadingIndicator(label = "正在載入漫畫頁面…")
+                    }
+                }
+                loadError != null -> {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(loadError.orEmpty(), color = cs.error, fontWeight = FontWeight.Medium)
+                        Button(onClick = onBack, modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)) { Text("返回") }
+                    }
+                }
+                totalPages == 0 -> {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text("找不到可顯示的圖片頁面", color = Color(resolvedTheme.textColor))
+                        Button(onClick = onBack, modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)) { Text("返回") }
+                    }
+                }
+                isWebtoonStripMode -> {
+                    val listState = rememberLazyListState(initialFirstVisibleItemIndex = currentPageIdx)
+                    LaunchedEffect(listState.firstVisibleItemIndex) {
+                        currentPageIdx = listState.firstVisibleItemIndex.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .graphicsLayer {
-                                scaleX = zoomScale
-                                scaleY = zoomScale
-                                translationX = panOffset.x
-                                translationY = panOffset.y
+                            .clipToBounds()
+                            .pointerInput(Unit) {
+                                detectTapGestures(
+                                    onDoubleTap = {
+                                        if (zoomScale > 1.05f) {
+                                            zoomScale = 1f
+                                            panOffset = Offset.Zero
+                                        } else {
+                                            zoomScale = 2f
+                                        }
+                                    },
+                                    onTap = { showMenuOverlay = !showMenuOverlay }
+                                )
+                            }
+                            .pointerInput(zoomScale) {
+                                if (zoomScale > 1.02f) {
+                                    detectHorizontalDragGestures { change, dragAmount ->
+                                        change.consume()
+                                        val maxPanX = size.width * (zoomScale - 1f) * 0.5f
+                                        panOffset = Offset(
+                                            (panOffset.x + dragAmount).coerceIn(-maxPanX, maxPanX),
+                                            0f
+                                        )
+                                    }
+                                }
                             }
                     ) {
-                        if (!isDualPage || secondIdx == null) {
-                            ComicSinglePageLoader(
-                                pageIndex = firstIdx,
-                                loadBitmap = ::loadPageBitmap,
-                                textColor = Color(resolvedTheme.textColor),
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            val leftPageIdx = if (effectiveRtl) secondIdx else firstIdx
-                            val rightPageIdx = if (effectiveRtl) firstIdx else secondIdx
-                            Row(modifier = Modifier.fillMaxSize()) {
+                        LazyColumn(
+                            state = listState,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(end = 10.dp)
+                                .graphicsLayer {
+                                    scaleX = zoomScale
+                                    scaleY = zoomScale
+                                    translationX = panOffset.x
+                                }
+                        ) {
+                            itemsIndexed((0 until totalPages).toList(), key = { _, idx -> idx }) { _, pgIdx ->
                                 ComicSinglePageLoader(
-                                    pageIndex = leftPageIdx,
+                                    pageIndex = pgIdx,
                                     loadBitmap = ::loadPageBitmap,
                                     textColor = Color(resolvedTheme.textColor),
-                                    contentScale = ContentScale.Fit,
-                                    alignment = Alignment.CenterEnd,
-                                    modifier = Modifier.weight(1f).fillMaxHeight()
-                                )
-                                ComicSinglePageLoader(
-                                    pageIndex = rightPageIdx,
-                                    loadBitmap = ::loadPageBitmap,
-                                    textColor = Color(resolvedTheme.textColor),
-                                    contentScale = ContentScale.Fit,
-                                    alignment = Alignment.CenterStart,
-                                    modifier = Modifier.weight(1f).fillMaxHeight()
+                                    contentScale = ContentScale.FillWidth,
+                                    modifier = Modifier.fillMaxWidth().widthIn(max = 980.dp)
                                 )
                             }
-                            SpineShadowOverlay(
-                                showSpineShadow = settings.effectiveSpineShadow,
-                                eInkMode = settings.eInkMode,
-                                backgroundColor = bgColor
+                            if (nextOnlineChapter != null && onSwitchOnlineChapter != null) {
+                                item {
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth().padding(24.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Button(
+                                            onClick = { onSwitchOnlineChapter(nextOnlineChapter) },
+                                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                                        ) {
+                                            Text("前往下一話：${nextOnlineChapter.name}")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        ReadifyVerticalScrollbar(
+                            lazyListState = listState,
+                            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 4.dp, horizontal = 2.dp)
+                        )
+
+                        if (!showMenuOverlay) {
+                            ComicCornerPagePill(
+                                label = "${currentPageIdx + 1} / $totalPages" +
+                                    if (zoomScale > 1.03f) " · ${(zoomScale * 100).roundToInt()}%" else "",
+                                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 6.dp)
                             )
                         }
                     }
+                }
+                else -> {
+                    val spread = ComicSpreadMath.spreadIndices(currentPageIdx, totalPages, isDualPage)
+                    val firstIdx = spread?.first ?: currentPageIdx
+                    val secondIdx = spread?.second
 
-                    val pageBadge = if (isDualPage && secondIdx != null) {
-                        "${firstIdx + 1}-${secondIdx + 1} / $totalPages"
-                    } else {
-                        "${firstIdx + 1} / $totalPages"
+                    LaunchedEffect(firstIdx, totalPages) {
+                        for (ahead in 1..3) {
+                            val candidate = firstIdx + ahead
+                            if (candidate in 0 until totalPages) {
+                                loadPageBitmap(candidate)
+                            }
+                        }
                     }
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.52f),
-                        shape = RoundedCornerShape(topStart = 8.dp),
-                        modifier = Modifier.align(Alignment.BottomEnd)
+
+                    val isZoomed = zoomScale > 1.02f
+
+                    InteractivePageTurnBox(
+                        stateKey = "$firstIdx:$secondIdx:$isDualPage:$effectiveRtl",
+                        animationMode = settings.effectiveAnimation,
+                        pageBackColor = Color(resolvedTheme.pageBackColor),
+                        isRtlDirection = effectiveRtl,
+                        tapZones = activeTapZones,
+                        gestureEnabled = !showMenuOverlay && !isZoomed,
+                        enableWheelTurn = !showMenuOverlay && !isZoomed,
+                        onPrevPage = ::goPrev,
+                        onNextPage = ::goNext,
+                        onToggleMenu = { showMenuOverlay = !showMenuOverlay },
+                        onDoubleTap = {
+                            if (zoomScale > 1.05f) {
+                                zoomScale = 1f
+                                panOffset = Offset.Zero
+                            } else {
+                                zoomScale = 2.2f
+                            }
+                        },
+                        modifier = if (isZoomed) {
+                            Modifier.pointerInput(isZoomed) {
+                                detectTapGestures(
+                                    onDoubleTap = {
+                                        zoomScale = 1f
+                                        panOffset = Offset.Zero
+                                    },
+                                    onTap = { showMenuOverlay = !showMenuOverlay }
+                                )
+                            }.pointerInput(isZoomed, zoomScale) {
+                                detectDragGestures { change, dragAmount ->
+                                    change.consume()
+                                    val maxPanX = size.width * (zoomScale - 1f) * 0.5f
+                                    val maxPanY = size.height * (zoomScale - 1f) * 0.5f
+                                    panOffset = Offset(
+                                        (panOffset.x + dragAmount.x).coerceIn(-maxPanX, maxPanX),
+                                        (panOffset.y + dragAmount.y).coerceIn(-maxPanY, maxPanY)
+                                    )
+                                }
+                            }
+                        } else Modifier
                     ) {
-                        Text(
-                            text = pageBadge + if (zoomScale > 1.03f) " · ${(zoomScale * 100).roundToInt()}%" else "",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    scaleX = zoomScale
+                                    scaleY = zoomScale
+                                    translationX = panOffset.x
+                                    translationY = panOffset.y
+                                }
+                        ) {
+                            if (!isDualPage || secondIdx == null) {
+                                ComicSinglePageLoader(
+                                    pageIndex = firstIdx,
+                                    loadBitmap = ::loadPageBitmap,
+                                    textColor = Color(resolvedTheme.textColor),
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                val leftPageIdx = if (effectiveRtl) secondIdx else firstIdx
+                                val rightPageIdx = if (effectiveRtl) firstIdx else secondIdx
+                                Row(modifier = Modifier.fillMaxSize()) {
+                                    ComicSinglePageLoader(
+                                        pageIndex = leftPageIdx,
+                                        loadBitmap = ::loadPageBitmap,
+                                        textColor = Color(resolvedTheme.textColor),
+                                        contentScale = ContentScale.Fit,
+                                        alignment = Alignment.CenterEnd,
+                                        modifier = Modifier.weight(1f).fillMaxHeight()
+                                    )
+                                    ComicSinglePageLoader(
+                                        pageIndex = rightPageIdx,
+                                        loadBitmap = ::loadPageBitmap,
+                                        textColor = Color(resolvedTheme.textColor),
+                                        contentScale = ContentScale.Fit,
+                                        alignment = Alignment.CenterStart,
+                                        modifier = Modifier.weight(1f).fillMaxHeight()
+                                    )
+                                }
+                                SpineShadowOverlay(
+                                    showSpineShadow = settings.effectiveSpineShadow,
+                                    eInkMode = settings.eInkMode,
+                                    backgroundColor = bgColor
+                                )
+                            }
+                        }
+
+                        // Hide corner page pill when showMenuOverlay is open!
+                        if (!showMenuOverlay) {
+                            val pageBadge = if (isDualPage && secondIdx != null) {
+                                "${firstIdx + 1}-${secondIdx + 1} / $totalPages"
+                            } else {
+                                "${firstIdx + 1} / $totalPages"
+                            }
+                            ComicCornerPagePill(
+                                label = pageBadge + if (zoomScale > 1.03f) " · ${(zoomScale * 100).roundToInt()}%" else "",
+                                modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp)
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        // Responsive Top & Bottom Controls Overlay (Wraps & scrolls cleanly down to 280dp width!)
-        if (showMenuOverlay) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                        indication = null
-                    ) { showMenuOverlay = false }
+            // Subtle Top-Edge Mouse Hover Affordance
+            AnimatedVisibility(
+                visible = !eInk && !showMenuOverlay && isCursorNearTopEdge,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
             ) {
                 Surface(
-                    tonalElevation = 6.dp,
+                    shape = CircleShape,
+                    color = cs.surface.copy(alpha = 0.94f),
+                    tonalElevation = 4.dp,
                     shadowElevation = 6.dp,
-                    modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).clickable(enabled = false) {}
+                    border = BorderStroke(1.dp, cs.outlineVariant)
                 ) {
-                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        TextButton(
+                            onClick = onBack,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(28.dp).pointerHoverIcon(PointerIcon.Hand)
                         ) {
-                            IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                            }
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(4.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    titleText,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = if (isCompactWindow) 14.sp else 16.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    subtitleText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            IconButton(onClick = { showMenuOverlay = false }, modifier = Modifier.size(36.dp)) {
-                                Icon(Icons.Default.Close, contentDescription = "關閉選單")
-                            }
+                            Text("返回", fontSize = 12.sp)
                         }
-
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp)
+                        VerticalDivider(modifier = Modifier.height(14.dp))
+                        TextButton(
+                            onClick = { showMenuOverlay = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(28.dp).pointerHoverIcon(PointerIcon.Hand)
                         ) {
-                            OutlinedButton(
-                                onClick = {
-                                    zoomScale = (zoomScale - 0.25f).coerceIn(1f, 4f)
-                                    if (zoomScale <= 1.02f) panOffset = Offset.Zero
-                                },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                            ) { Text("縮放 -", fontSize = 12.sp) }
-
-                            OutlinedButton(
-                                onClick = {
-                                    zoomScale = 1f
-                                    panOffset = Offset.Zero
-                                },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                            ) { Text("${(zoomScale * 100).roundToInt()}%", fontSize = 12.sp) }
-
-                            OutlinedButton(
-                                onClick = { zoomScale = (zoomScale + 0.25f).coerceIn(1f, 4f) },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                            ) { Text("縮放 +", fontSize = 12.sp) }
-
-                            FilterChip(
-                                selected = isWebtoonStripMode,
-                                onClick = {
-                                    isWebtoonStripMode = !isWebtoonStripMode
-                                    zoomScale = 1f
-                                    panOffset = Offset.Zero
-                                },
-                                label = { Text(if (isWebtoonStripMode) "條漫捲動中" else "條漫捲動", fontSize = 12.sp) }
-                            )
-
-                            if (isPdf && onSwitchPdfToReflow != null) {
-                                OutlinedButton(
-                                    onClick = onSwitchPdfToReflow,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                ) { Text("PDF 文字重排", fontSize = 12.sp) }
-                            }
+                            Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("漫畫閱讀選單", fontSize = 12.sp)
                         }
                     }
                 }
+            }
 
-                Surface(
-                    tonalElevation = 8.dp,
-                    shadowElevation = 10.dp,
-                    shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+            // ---------------- Theme-Harmonized HUD & Live Inspector Overlay ----------------
+            if (showMenuOverlay) {
+                val isRtlSlider = effectiveRtl && !isWebtoonStripMode
+
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = (winHeight * 0.58f).coerceAtLeast(200.dp))
-                        .align(Alignment.BottomCenter)
-                        .clickable(enabled = false) {}
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { showMenuOverlay = false }
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = if (isCompactWindow) 12.dp else 20.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    // Top HUD Header
+                    Surface(
+                        color = if (eInk) Color.White else cs.surface.copy(alpha = 0.97f),
+                        tonalElevation = if (eInk) 0.dp else 3.dp,
+                        shadowElevation = if (eInk) 0.dp else 4.dp,
+                        modifier = Modifier.fillMaxWidth().clickable(enabled = false) {}
                     ) {
-                        // Full-width Page Slider
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Slider(
-                                value = currentPageIdx.toFloat(),
-                                onValueChange = { v ->
-                                    currentPageIdx = v.roundToInt().coerceIn(0, (totalPages - 1).coerceAtLeast(0))
-                                },
-                                valueRange = 0f..(totalPages - 1).coerceAtLeast(1).toFloat(),
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                "${currentPageIdx + 1}/${totalPages.coerceAtLeast(1)}",
-                                style = MaterialTheme.typography.labelMedium
+                        Column {
+                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    ReadifyTooltipIconButton(
+                                        tooltip = "返回 (Esc)",
+                                        onClick = onBack,
+                                        size = 36.dp
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            titleText,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = if (isCompactWindow) 14.sp else 16.sp,
+                                            color = cs.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            subtitleText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = cs.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+
+                                    if (isWideInspectorLayout) {
+                                        FilterChip(
+                                            selected = showRightInspector,
+                                            onClick = { showRightInspector = !showRightInspector },
+                                            leadingIcon = {
+                                                Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            },
+                                            label = { Text("檢視設定", fontSize = 12.sp) },
+                                            modifier = Modifier.padding(end = 6.dp).pointerHoverIcon(PointerIcon.Hand)
+                                        )
+                                    }
+
+                                    ReadifyTooltipIconButton(
+                                        tooltip = "關閉選單 (Esc)",
+                                        onClick = { showMenuOverlay = false },
+                                        size = 36.dp
+                                    ) {
+                                        Icon(Icons.Default.Close, contentDescription = "關閉選單")
+                                    }
+                                }
+
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp)
+                                ) {
+                                    if (onlineInput != null && onSwitchOnlineChapter != null && onlineInput.work.chapters.isNotEmpty()) {
+                                        OutlinedButton(
+                                            onClick = { showOnlineChapterDialog = true },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            border = BorderStroke(1.dp, if (eInk) Color.Black else cs.outlineVariant),
+                                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Filled.FormatListBulleted, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("章節 (${onlineInput.work.chapters.size})", fontSize = 12.sp)
+                                        }
+                                    }
+
+                                    FilterChip(
+                                        selected = isWebtoonStripMode,
+                                        onClick = {
+                                            isWebtoonStripMode = !isWebtoonStripMode
+                                            zoomScale = 1f
+                                            panOffset = Offset.Zero
+                                        },
+                                        label = { Text(if (isWebtoonStripMode) "條漫捲動中" else "條漫捲動", fontSize = 12.sp) },
+                                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                                    )
+
+                                    OutlinedButton(
+                                        onClick = {
+                                            zoomScale = (zoomScale - 0.25f).coerceIn(1f, 4f)
+                                            if (zoomScale <= 1.02f) panOffset = Offset.Zero
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        border = BorderStroke(1.dp, if (eInk) Color.Black else cs.outlineVariant),
+                                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                                    ) { Text("縮放 -", fontSize = 12.sp) }
+
+                                    OutlinedButton(
+                                        onClick = {
+                                            zoomScale = 1f
+                                            panOffset = Offset.Zero
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        border = BorderStroke(1.dp, if (eInk) Color.Black else cs.outlineVariant),
+                                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                                    ) { Text("${(zoomScale * 100).roundToInt()}%", fontSize = 12.sp) }
+
+                                    OutlinedButton(
+                                        onClick = { zoomScale = (zoomScale + 0.25f).coerceIn(1f, 4f) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        border = BorderStroke(1.dp, if (eInk) Color.Black else cs.outlineVariant),
+                                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                                    ) { Text("縮放 +", fontSize = 12.sp) }
+
+                                    if (isPdf && onSwitchPdfToReflow != null) {
+                                        OutlinedButton(
+                                            onClick = onSwitchPdfToReflow,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            border = BorderStroke(1.dp, if (eInk) Color.Black else cs.outlineVariant),
+                                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                                        ) { Text("PDF 文字重排", fontSize = 12.sp) }
+                                    }
+                                }
+                            }
+                            HorizontalDivider(
+                                thickness = if (eInk) 1.25.dp else 1.dp,
+                                color = if (eInk) Color.Black else cs.outlineVariant
                             )
                         }
+                    }
 
-                        // Chapter & Spread Shift Action Row (Wraps cleanly!)
-                        if (onSwitchOnlineChapter != null || isDualPage) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                if (onSwitchOnlineChapter != null) {
-                                    OutlinedButton(
-                                        enabled = prevOnlineChapter != null,
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        onClick = { prevOnlineChapter?.let(onSwitchOnlineChapter) }
-                                    ) { Text("上一話", fontSize = 12.sp) }
+                    // Body: Wide Split (Floating Bottom Scrubber Dock + Right Inspector) vs Compact Bottom Sheet
+                    if (isWideInspectorLayout) {
+                        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                Surface(
+                                    shape = RoundedCornerShape(if (eInk) 8.dp else 18.dp),
+                                    color = if (eInk) Color.White else cs.surface.copy(alpha = 0.96f),
+                                    tonalElevation = if (eInk) 0.dp else 6.dp,
+                                    shadowElevation = if (eInk) 0.dp else 10.dp,
+                                    border = BorderStroke(
+                                        width = if (eInk) 1.5.dp else 1.dp,
+                                        color = if (eInk) Color.Black else cs.outlineVariant
+                                    ),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(16.dp)
+                                        .widthIn(max = 660.dp)
+                                        .fillMaxWidth()
+                                        .clickable(enabled = false) {}
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                                        ComicProgressScrubberContent(
+                                            currentPageIdx = currentPageIdx,
+                                            totalPages = totalPages.coerceAtLeast(1),
+                                            isDualPage = isDualPage,
+                                            isRtlSlider = isRtlSlider,
+                                            prevOnlineChapter = prevOnlineChapter,
+                                            nextOnlineChapter = nextOnlineChapter,
+                                            onSwitchOnlineChapter = onSwitchOnlineChapter,
+                                            onScrubPage = { currentPageIdx = it },
+                                            onShiftSingle = ::shiftSingle
+                                        )
+                                    }
                                 }
-                                if (isDualPage) {
-                                    OutlinedButton(
-                                        enabled = currentPageIdx > 0,
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        onClick = { shiftSingle(-1) }
-                                    ) { Text("跨頁-1頁", fontSize = 12.sp) }
-                                    OutlinedButton(
-                                        enabled = currentPageIdx + 1 < totalPages,
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        onClick = { shiftSingle(+1) }
-                                    ) { Text("跨頁+1頁", fontSize = 12.sp) }
-                                }
-                                if (onSwitchOnlineChapter != null) {
-                                    OutlinedButton(
-                                        enabled = nextOnlineChapter != null,
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        onClick = { nextOnlineChapter?.let(onSwitchOnlineChapter) }
-                                    ) { Text("下一話", fontSize = 12.sp) }
+                            }
+
+                            if (showRightInspector) {
+                                Surface(
+                                    color = if (eInk) Color.White else cs.surface.copy(alpha = 0.98f),
+                                    tonalElevation = if (eInk) 0.dp else 4.dp,
+                                    shadowElevation = if (eInk) 0.dp else 10.dp,
+                                    modifier = Modifier
+                                        .width(340.dp)
+                                        .fillMaxHeight()
+                                        .clickable(enabled = false) {}
+                                ) {
+                                    Row(modifier = Modifier.fillMaxSize()) {
+                                        VerticalDivider(
+                                            thickness = if (eInk) 1.25.dp else 1.dp,
+                                            color = if (eInk) Color.Black else cs.outlineVariant
+                                        )
+                                        ComicInspectorContent(
+                                            settings = settings,
+                                            isPdf = isPdf,
+                                            isWebtoonStripMode = isWebtoonStripMode,
+                                            zoomScale = zoomScale,
+                                            onToggleWebtoon = {
+                                                isWebtoonStripMode = !isWebtoonStripMode
+                                                zoomScale = 1f
+                                                panOffset = Offset.Zero
+                                            },
+                                            onZoomChange = { nextZ ->
+                                                zoomScale = nextZ
+                                                if (nextZ <= 1.02f) panOffset = Offset.Zero
+                                            },
+                                            onUpdateSettings = onUpdateSettings,
+                                            onResetDefaults = {
+                                                zoomScale = 1f
+                                                panOffset = Offset.Zero
+                                                isWebtoonStripMode = false
+                                                onUpdateSettings(
+                                                    settings.copy(
+                                                        dualPageMode = DualPageMode.AUTO,
+                                                        comicRtl = true,
+                                                        showSpineShadow = true,
+                                                        pdfAutoCrop = false,
+                                                        pdfNightInvert = false
+                                                    )
+                                                )
+                                                snackMessage = "已重設漫畫與頁面預設值"
+                                            },
+                                            modifier = Modifier.weight(1f).fillMaxHeight()
+                                        )
+                                    }
                                 }
                             }
                         }
-
-                        HorizontalDivider()
-
-                        // Scrollable Settings Body
-                        Column(
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
+                        Surface(
+                            color = if (eInk) Color.White else cs.surface,
+                            tonalElevation = if (eInk) 0.dp else 6.dp,
+                            shadowElevation = if (eInk) 0.dp else 10.dp,
+                            shape = RoundedCornerShape(topStart = if (eInk) 6.dp else 16.dp, topEnd = if (eInk) 6.dp else 16.dp),
+                            border = BorderStroke(
+                                width = if (eInk) 1.5.dp else 1.dp,
+                                color = if (eInk) Color.Black else cs.outlineVariant
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .weight(1f, fill = false)
-                                .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                .heightIn(max = (winHeight * 0.62f).coerceAtLeast(210.dp))
+                                .clickable(enabled = false) {}
                         ) {
-                            SettingChipSection("分頁與翻頁方向") {
-                                DualPageMode.entries.forEach { dm ->
-                                    FilterChip(
-                                        selected = settings.dualPageMode == dm,
-                                        onClick = { onUpdateSettings(settings.copy(dualPageMode = dm)) },
-                                        label = { Text(dm.label, fontSize = 12.sp) }
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 12.dp)) {
+                                    ComicProgressScrubberContent(
+                                        currentPageIdx = currentPageIdx,
+                                        totalPages = totalPages.coerceAtLeast(1),
+                                        isDualPage = isDualPage,
+                                        isRtlSlider = isRtlSlider,
+                                        prevOnlineChapter = prevOnlineChapter,
+                                        nextOnlineChapter = nextOnlineChapter,
+                                        onSwitchOnlineChapter = onSwitchOnlineChapter,
+                                        onScrubPage = { currentPageIdx = it },
+                                        onShiftSingle = ::shiftSingle
                                     )
                                 }
-                                if (!isPdf) {
-                                    FilterChip(
-                                        selected = settings.comicRtl,
-                                        onClick = { onUpdateSettings(settings.copy(comicRtl = true)) },
-                                        label = { Text("右翻左（日漫）", fontSize = 12.sp) }
-                                    )
-                                    FilterChip(
-                                        selected = !settings.comicRtl,
-                                        onClick = { onUpdateSettings(settings.copy(comicRtl = false)) },
-                                        label = { Text("左翻右", fontSize = 12.sp) }
-                                    )
-                                }
-                            }
-
-                            SettingChipSection("翻頁動畫與書脊") {
-                                PageTurnAnimation.entries.forEach { anim ->
-                                    FilterChip(
-                                        selected = settings.pageTurnAnimation == anim,
-                                        onClick = { onUpdateSettings(settings.copy(pageTurnAnimation = anim)) },
-                                        label = { Text(anim.label, fontSize = 12.sp) }
-                                    )
-                                }
-                                FilterChip(
-                                    selected = settings.showSpineShadow,
-                                    onClick = { onUpdateSettings(settings.copy(showSpineShadow = !settings.showSpineShadow)) },
-                                    label = { Text("書脊陰影", fontSize = 12.sp) }
+                                HorizontalDivider(color = if (eInk) Color.Black else cs.outlineVariant)
+                                ComicInspectorContent(
+                                    settings = settings,
+                                    isPdf = isPdf,
+                                    isWebtoonStripMode = isWebtoonStripMode,
+                                    zoomScale = zoomScale,
+                                    onToggleWebtoon = {
+                                        isWebtoonStripMode = !isWebtoonStripMode
+                                        zoomScale = 1f
+                                        panOffset = Offset.Zero
+                                    },
+                                    onZoomChange = { nextZ ->
+                                        zoomScale = nextZ
+                                        if (nextZ <= 1.02f) panOffset = Offset.Zero
+                                    },
+                                    onUpdateSettings = onUpdateSettings,
+                                    onResetDefaults = {
+                                        zoomScale = 1f
+                                        panOffset = Offset.Zero
+                                        isWebtoonStripMode = false
+                                        onUpdateSettings(
+                                            settings.copy(
+                                                dualPageMode = DualPageMode.AUTO,
+                                                comicRtl = true,
+                                                showSpineShadow = true,
+                                                pdfAutoCrop = false,
+                                                pdfNightInvert = false
+                                            )
+                                        )
+                                        snackMessage = "已重設漫畫與頁面預設值"
+                                    },
+                                    modifier = Modifier.weight(1f, fill = false).fillMaxWidth()
                                 )
-                            }
-
-                            SettingChipSection(if (isPdf) "閱讀主題與 PDF 選項" else "閱讀主題") {
-                                ReaderTheme.entries.forEach { th ->
-                                    FilterChip(
-                                        selected = if (th == ReaderTheme.EINK) settings.eInkMode else (!settings.eInkMode && settings.theme == th),
-                                        onClick = {
-                                            if (th == ReaderTheme.EINK) {
-                                                onUpdateSettings(settings.copy(eInkMode = !settings.eInkMode))
-                                            } else {
-                                                onUpdateSettings(settings.copy(eInkMode = false, theme = th))
-                                            }
-                                        },
-                                        label = { Text(th.label, fontSize = 12.sp) }
-                                    )
-                                }
-                                if (isPdf) {
-                                    FilterChip(
-                                        selected = settings.pdfAutoCrop,
-                                        onClick = { onUpdateSettings(settings.copy(pdfAutoCrop = !settings.pdfAutoCrop)) },
-                                        label = { Text("自動裁切白邊", fontSize = 12.sp) }
-                                    )
-                                    FilterChip(
-                                        selected = settings.pdfNightInvert,
-                                        onClick = { onUpdateSettings(settings.copy(pdfNightInvert = !settings.pdfNightInvert)) },
-                                        label = { Text("PDF 夜間反相", fontSize = 12.sp) }
-                                    )
-                                }
                             }
                         }
                     }
                 }
             }
+
+            snackMessage?.let { msg ->
+                LaunchedEffect(msg) {
+                    delay(2000)
+                    if (snackMessage == msg) snackMessage = null
+                }
+                Surface(
+                    color = if (eInk) Color.White else cs.inverseSurface,
+                    border = if (eInk) BorderStroke(1.5.dp, Color.Black) else null,
+                    shape = RoundedCornerShape(if (eInk) 6.dp else 20.dp),
+                    shadowElevation = if (eInk) 0.dp else 6.dp,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = if (showMenuOverlay) 96.dp else 24.dp)
+                ) {
+                    Text(
+                        msg,
+                        color = if (eInk) Color.Black else cs.inverseOnSurface,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
         }
 
-        snackMessage?.let { msg ->
-            LaunchedEffect(msg) {
-                kotlinx.coroutines.delay(2000)
-                if (snackMessage == msg) snackMessage = null
+        // Quick Chapter Picker Dialog when reading an OnlineChapter
+        if (showOnlineChapterDialog && onlineInput != null && onSwitchOnlineChapter != null) {
+            var chQuery by remember { mutableStateOf("") }
+            val allChapters = onlineInput.work.chapters
+            val filteredChs = remember(allChapters, chQuery) {
+                val q = chQuery.trim().lowercase()
+                if (q.isEmpty()) allChapters else allChapters.filter { it.name.lowercase().contains(q) }
             }
-            Surface(
-                color = Color.Black.copy(alpha = 0.78f),
-                shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp)
+            val activeIdx = remember(allChapters, onlineInput.chapter.url) {
+                allChapters.indexOfFirst { it.url == onlineInput.chapter.url }.coerceAtLeast(0)
+            }
+            val chListState = rememberLazyListState(
+                initialFirstVisibleItemIndex = (activeIdx - 2).coerceAtLeast(0)
+            )
+            LaunchedEffect(Unit) {
+                if (allChapters.isNotEmpty()) {
+                    runCatching { chListState.scrollToItem((activeIdx - 2).coerceAtLeast(0)) }
+                }
+            }
+
+            ResponsiveModalDialog(
+                title = "快速切換話數（共 ${allChapters.size} 話）",
+                onDismissRequest = { showOnlineChapterDialog = false },
+                scrollableBody = false,
+                buttons = {
+                    TextButton(onClick = { showOnlineChapterDialog = false }) { Text("關閉") }
+                }
             ) {
-                Text(msg, color = Color.White, modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp), fontSize = 12.sp)
+                if (allChapters.size > 6) {
+                    OutlinedTextField(
+                        value = chQuery,
+                        onValueChange = { chQuery = it },
+                        placeholder = { Text("搜尋話數名稱…", fontSize = 13.sp) },
+                        singleLine = true,
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                        trailingIcon = if (chQuery.isNotEmpty()) {
+                            {
+                                IconButton(onClick = { chQuery = "" }, modifier = Modifier.size(26.dp)) {
+                                    Icon(Icons.Default.Clear, contentDescription = "清除", modifier = Modifier.size(15.dp))
+                                }
+                            }
+                        } else null,
+                        modifier = Modifier.fillMaxWidth(),
+                        textStyle = LocalTextStyle.current.copy(fontSize = 13.sp)
+                    )
+                }
+                Box(modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                    LazyColumn(
+                        state = chListState,
+                        modifier = Modifier.fillMaxWidth().padding(end = 10.dp)
+                    ) {
+                        items(filteredChs, key = { it.url }) { ch ->
+                            val isCurrent = ch.url == onlineInput.chapter.url
+                            val prog = onlineInput.work.chapterProgress[ch.url]
+                            val isRead = prog?.read == true
+                            ListItem(
+                                headlineContent = {
+                                    Text(
+                                        ch.name,
+                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                        color = when {
+                                            isCurrent -> cs.primary
+                                            isRead -> cs.onSurfaceVariant
+                                            else -> cs.onSurface
+                                        },
+                                        fontSize = 13.sp
+                                    )
+                                },
+                                trailingContent = {
+                                    when {
+                                        isCurrent -> {
+                                            Surface(
+                                                color = if (eInk) Color(0xFFEDEDED) else cs.primaryContainer,
+                                                border = if (eInk) BorderStroke(1.dp, Color.Black) else null,
+                                                shape = RoundedCornerShape(4.dp)
+                                            ) {
+                                                Text(
+                                                    "目前閱讀",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = cs.onPrimaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                        isRead -> {
+                                            Text("✓ 已讀", fontSize = 11.sp, color = cs.onSurfaceVariant)
+                                        }
+                                        prog != null && prog.lastPageRead > 0 -> {
+                                            Text("第 ${prog.lastPageRead + 1} 頁", fontSize = 11.sp, color = cs.primary)
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable {
+                                        showOnlineChapterDialog = false
+                                        showMenuOverlay = false
+                                        if (!isCurrent) onSwitchOnlineChapter(ch)
+                                    }
+                            )
+                        }
+                    }
+                    ReadifyVerticalScrollbar(
+                        lazyListState = chListState,
+                        modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight()
+                    )
+                }
             }
         }
+    }
+}
+
+// ---------------- Comic HUD & Inspector Subcomponents ----------------
+
+@Composable
+private fun ComicCornerPagePill(
+    label: String,
+    modifier: Modifier = Modifier
+) {
+    val eInk = LocalEInkMode.current
+    Surface(
+        color = if (eInk) Color.White else Color.Black.copy(alpha = 0.62f),
+        border = if (eInk) BorderStroke(1.25.dp, Color.Black) else null,
+        shape = RoundedCornerShape(if (eInk) 4.dp else 8.dp),
+        modifier = modifier
+    ) {
+        Text(
+            text = label,
+            color = if (eInk) Color.Black else Color.White,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ComicProgressScrubberContent(
+    currentPageIdx: Int,
+    totalPages: Int,
+    isDualPage: Boolean,
+    isRtlSlider: Boolean,
+    prevOnlineChapter: OnlineChapterRecord?,
+    nextOnlineChapter: OnlineChapterRecord?,
+    onSwitchOnlineChapter: ((OnlineChapterRecord) -> Unit)?,
+    onScrubPage: (Int) -> Unit,
+    onShiftSingle: (Int) -> Unit
+) {
+    val eInk = LocalEInkMode.current
+    val cs = MaterialTheme.colorScheme
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            if (isRtlSlider) {
+                Text("← 日漫進度", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+            }
+            CompositionLocalProvider(
+                LocalLayoutDirection provides if (isRtlSlider) LayoutDirection.Rtl else LayoutDirection.Ltr
+            ) {
+                Slider(
+                    value = currentPageIdx.toFloat(),
+                    onValueChange = { v ->
+                        onScrubPage(v.roundToInt().coerceIn(0, (totalPages - 1).coerceAtLeast(0)))
+                    },
+                    valueRange = 0f..(totalPages - 1).coerceAtLeast(1).toFloat(),
+                    modifier = Modifier.weight(1f).height(28.dp)
+                )
+            }
+            Surface(
+                color = if (eInk) Color(0xFFEDEDED) else cs.surfaceContainerHigh,
+                border = if (eInk) BorderStroke(1.dp, Color.Black) else null,
+                shape = RoundedCornerShape(6.dp)
+            ) {
+                Text(
+                    "${currentPageIdx + 1} / $totalPages",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+        }
+
+        if (onSwitchOnlineChapter != null || isDualPage) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (onSwitchOnlineChapter != null) {
+                    OutlinedButton(
+                        enabled = prevOnlineChapter != null,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 3.dp),
+                        border = BorderStroke(1.dp, if (eInk) Color.Black else cs.outlineVariant),
+                        onClick = { prevOnlineChapter?.let(onSwitchOnlineChapter) },
+                        modifier = Modifier.height(30.dp)
+                    ) { Text("上一話", fontSize = 12.sp) }
+                }
+                if (isDualPage) {
+                    OutlinedButton(
+                        enabled = currentPageIdx > 0,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 3.dp),
+                        border = BorderStroke(1.dp, if (eInk) Color.Black else cs.outlineVariant),
+                        onClick = { onShiftSingle(-1) },
+                        modifier = Modifier.height(30.dp)
+                    ) { Text("跨頁 -1頁", fontSize = 12.sp) }
+                    OutlinedButton(
+                        enabled = currentPageIdx + 1 < totalPages,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 3.dp),
+                        border = BorderStroke(1.dp, if (eInk) Color.Black else cs.outlineVariant),
+                        onClick = { onShiftSingle(+1) },
+                        modifier = Modifier.height(30.dp)
+                    ) { Text("跨頁 +1頁", fontSize = 12.sp) }
+                }
+                if (onSwitchOnlineChapter != null) {
+                    OutlinedButton(
+                        enabled = nextOnlineChapter != null,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 3.dp),
+                        border = BorderStroke(1.dp, if (eInk) Color.Black else cs.outlineVariant),
+                        onClick = { nextOnlineChapter?.let(onSwitchOnlineChapter) },
+                        modifier = Modifier.height(30.dp)
+                    ) { Text("下一話", fontSize = 12.sp) }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ComicInspectorContent(
+    settings: ReaderSettings,
+    isPdf: Boolean,
+    isWebtoonStripMode: Boolean,
+    zoomScale: Float,
+    onToggleWebtoon: () -> Unit,
+    onZoomChange: (Float) -> Unit,
+    onUpdateSettings: (ReaderSettings) -> Unit,
+    onResetDefaults: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val eInk = LocalEInkMode.current
+    val cs = MaterialTheme.colorScheme
+    val scrollState = rememberScrollState()
+
+    Box(modifier = modifier) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(scrollState)
+                .padding(start = 14.dp, end = 18.dp, top = 12.dp, bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            ReaderThemeSwatchSelector(
+                settings = settings,
+                onUpdateSettings = onUpdateSettings
+            )
+
+            SettingStepperSliderRow(
+                label = "畫面縮放比例",
+                valueText = "${(zoomScale * 100).roundToInt()}%",
+                value = zoomScale,
+                valueRange = 1f..4f,
+                stepDelta = 0.25f,
+                onValueChange = onZoomChange,
+                trailingHeader = {
+                    if (zoomScale > 1.02f) {
+                        TextButton(
+                            onClick = { onZoomChange(1f) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier.height(24.dp).pointerHoverIcon(PointerIcon.Hand)
+                        ) { Text("100%", fontSize = 11.sp) }
+                    }
+                }
+            )
+
+            SettingChipSection("分頁與翻頁方向") {
+                DualPageMode.entries.forEach { dm ->
+                    FilterChip(
+                        selected = !isWebtoonStripMode && settings.dualPageMode == dm,
+                        onClick = {
+                            if (isWebtoonStripMode) onToggleWebtoon()
+                            onUpdateSettings(settings.copy(dualPageMode = dm))
+                        },
+                        label = { Text(dm.label, fontSize = 12.sp) },
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                    )
+                }
+                FilterChip(
+                    selected = isWebtoonStripMode,
+                    onClick = onToggleWebtoon,
+                    label = { Text("條漫捲動", fontSize = 12.sp) },
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                )
+                if (!isPdf && !isWebtoonStripMode) {
+                    FilterChip(
+                        selected = settings.comicRtl,
+                        onClick = { onUpdateSettings(settings.copy(comicRtl = true)) },
+                        label = { Text("右翻左（日漫）", fontSize = 12.sp) },
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                    )
+                    FilterChip(
+                        selected = !settings.comicRtl,
+                        onClick = { onUpdateSettings(settings.copy(comicRtl = false)) },
+                        label = { Text("左翻右", fontSize = 12.sp) },
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                    )
+                }
+            }
+
+            SettingChipSection("翻頁動畫與書脊") {
+                PageTurnAnimation.entries.forEach { anim ->
+                    FilterChip(
+                        selected = settings.pageTurnAnimation == anim,
+                        onClick = { onUpdateSettings(settings.copy(pageTurnAnimation = anim)) },
+                        label = { Text(anim.label, fontSize = 12.sp) },
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                    )
+                }
+                FilterChip(
+                    selected = settings.showSpineShadow,
+                    onClick = { onUpdateSettings(settings.copy(showSpineShadow = !settings.showSpineShadow)) },
+                    label = { Text("書脊陰影", fontSize = 12.sp) },
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                )
+            }
+
+            if (isPdf) {
+                SettingChipSection("PDF 檢視增強") {
+                    FilterChip(
+                        selected = settings.pdfAutoCrop,
+                        onClick = { onUpdateSettings(settings.copy(pdfAutoCrop = !settings.pdfAutoCrop)) },
+                        label = { Text("自動裁切白邊", fontSize = 12.sp) },
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                    )
+                    FilterChip(
+                        selected = settings.pdfNightInvert,
+                        onClick = { onUpdateSettings(settings.copy(pdfNightInvert = !settings.pdfNightInvert)) },
+                        label = { Text("PDF 夜間反相", fontSize = 12.sp) },
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                    )
+                }
+            }
+
+            OutlinedButton(
+                onClick = onResetDefaults,
+                border = BorderStroke(1.dp, if (eInk) Color.Black else cs.outlineVariant),
+                modifier = Modifier.fillMaxWidth().pointerHoverIcon(PointerIcon.Hand)
+            ) {
+                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("重設預設值", fontSize = 12.sp)
+            }
+        }
+
+        ReadifyVerticalScrollbar(
+            scrollState = scrollState,
+            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 4.dp, horizontal = 2.dp)
+        )
     }
 }
 
@@ -822,7 +1353,10 @@ private fun ComicSinglePageLoader(
         }
     }
 
-    Box(modifier = modifier, contentAlignment = alignment) {
+    Box(
+        modifier = modifier.defaultMinSize(minHeight = 200.dp),
+        contentAlignment = alignment
+    ) {
         val current = bitmap
         when {
             current != null -> {
@@ -836,22 +1370,24 @@ private fun ComicSinglePageLoader(
             }
             failed -> {
                 Column(
-                    modifier = Modifier.align(Alignment.Center),
+                    modifier = Modifier.align(Alignment.Center).padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text("第 ${pageIndex + 1} 頁載入失敗", color = textColor, fontSize = 13.sp)
-                    OutlinedButton(onClick = { retryTick++ }) { Text("重試") }
+                    OutlinedButton(
+                        onClick = { retryTick++ },
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                    ) { Text("重試") }
                 }
             }
             else -> {
                 Column(
-                    modifier = Modifier.align(Alignment.Center),
+                    modifier = Modifier.align(Alignment.Center).padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
-                    Text("第 ${pageIndex + 1} 頁", color = textColor.copy(alpha = 0.7f), fontSize = 12.sp)
+                    ReadifyLoadingIndicator(label = "第 ${pageIndex + 1} 頁")
                 }
             }
         }

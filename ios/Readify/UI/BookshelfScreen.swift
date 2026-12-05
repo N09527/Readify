@@ -24,6 +24,16 @@ private struct MoveBooksSheetItem: Identifiable {
     let initialFolderPath: String
 }
 
+private extension ShelfCoverSize {
+    var targetCoverPixelSize: Int {
+        switch self {
+        case .COMPACT, .STANDARD: return 380
+        case .MEDIUM: return 460
+        case .LARGE, .EXTRA_LARGE: return 620
+        }
+    }
+}
+
 struct BookshelfScreen: View {
     let books: [BookItem]
     let savedFolders: Set<String>
@@ -62,14 +72,18 @@ struct BookshelfScreen: View {
     let onOpenExtensions: () -> Void
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var isGridView = true
     @State private var selectedStatus: ReadStatusFilter = .ALL
     @State private var selectedTags: Set<String> = []
+    @State private var isTagDrawerOpen = false
     @State private var isSearchActive = false
     @State private var searchQuery = ""
 
     @State private var editingBook: BookItem?
+    @State private var contextDeleteBookTarget: BookItem?
+    @State private var showSingleDeleteConfirm = false
     @State private var isSelectionMode = false
     @State private var selectedBookIds: Set<String> = []
     @State private var showBatchTagSheet = false
@@ -86,6 +100,10 @@ struct BookshelfScreen: View {
 
     @State private var zoomToastText: String?
     @State private var zoomToastTask: Task<Void, Never>?
+
+    private var palette: ReadifyPalette {
+        ReadifyTheme.palette(eInkMode: eInkMode, colorScheme: colorScheme)
+    }
 
     private var normalizedCurrentFolder: String {
         FolderPaths.normalize(currentFolderPath)
@@ -240,341 +258,45 @@ struct BookshelfScreen: View {
             movingBooksItem != nil
     }
 
-    private var bgColor: Color {
-        eInkMode ? .white : Color(uiColor: .systemBackground)
-    }
-
-    private var fgColor: Color {
-        eInkMode ? .black : .primary
-    }
-
     var body: some View {
+        let p = palette
         ZStack(alignment: .bottomTrailing) {
-            bgColor.ignoresSafeArea()
+            p.background.ignoresSafeArea()
 
             VStack(spacing: 6) {
                 bookshelfHeaderBar
 
                 if isSearchActive && !isSelectionMode {
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass")
-                            .foregroundStyle(.secondary)
-                        TextField(
-                            normalizedCurrentFolder.isEmpty
-                                ? "搜尋書名、作者或資料夾…"
-                                : "在「\(FolderPaths.nameOf(normalizedCurrentFolder))」及子資料夾搜尋…",
-                            text: $searchQuery
-                        )
-                        .textFieldStyle(.plain)
-                        Button {
-                            if !searchQuery.isEmpty {
-                                searchQuery = ""
-                            } else {
-                                isSearchActive = false
-                            }
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color(uiColor: .secondarySystemFill))
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .padding(.horizontal, 14)
-                    .padding(.top, 4)
+                    searchInputBar
                 }
 
                 if let msg = importStatusMessage {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(msg)
-                                .font(.footnote)
-                                .foregroundStyle(fgColor)
-                            Spacer()
-                            if !isImporting {
-                                Button(action: onDismissStatus) {
-                                    Image(systemName: "xmark")
-                                        .font(.caption.weight(.bold))
-                                        .foregroundStyle(fgColor)
-                                }
-                            }
-                        }
-                        if isImporting {
-                            ProgressView()
-                                .progressViewStyle(.linear)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(eInkMode ? Color(white: 0.93) : Color.accentColor.opacity(0.12))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .padding(.horizontal, 14)
+                    importStatusBanner(msg)
                 }
 
-                // Breadcrumb Bar when inside a folder
                 if !normalizedCurrentFolder.isEmpty {
                     folderBreadcrumbBar
                 }
 
-                // Row 1: Reading Status Filter + Quick New Folder
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(ReadStatusFilter.allCases) { status in
-                            SelectableChip(
-                                label: status.label,
-                                selected: selectedStatus == status,
-                                eInkMode: eInkMode
-                            ) {
-                                selectedStatus = status
-                            }
-                        }
+                consolidatedFilterStrip
 
-                        if !isSelectionMode && normalizedCurrentFolder.isEmpty {
-                            Button {
-                                createFolderTarget = FolderPathSheetItem(path: "")
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "folder.badge.plus")
-                                    Text("新資料夾")
-                                }
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(fgColor)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .background(eInkMode ? Color.white : Color(uiColor: .tertiarySystemFill))
-                                .clipShape(Capsule())
-                                .overlay {
-                                    if eInkMode {
-                                        Capsule().strokeBorder(Color.black, lineWidth: 1)
-                                    }
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 2)
+                if !allAvailableTags.isEmpty && (isTagDrawerOpen || !selectedTags.isEmpty) {
+                    tagFilterDrawerBar
                 }
 
-                // Row 2: Multi-Tag Filter
-                if !allAvailableTags.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "tag")
-                                .font(.caption)
-                                .foregroundStyle(fgColor.opacity(0.6))
-                            if !selectedTags.isEmpty {
-                                Button {
-                                    selectedTags.removeAll()
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "xmark")
-                                        Text("清除標籤 (\(selectedTags.count))")
-                                    }
-                                    .font(.caption)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(Color(uiColor: .tertiarySystemFill))
-                                    .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            ForEach(allAvailableTags, id: \.self) { tag in
-                                let active = selectedTags.contains(tag)
-                                SelectableChip(
-                                    label: "#\(tag)",
-                                    selected: active,
-                                    eInkMode: eInkMode
-                                ) {
-                                    if active { selectedTags.remove(tag) }
-                                    else { selectedTags.insert(tag) }
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 2)
-                    }
-                }
-
-                // Main Content (Folders + Books)
                 if visibleFolders.isEmpty && visibleBooks.isEmpty {
                     Spacer()
                     emptyShelfView
                     Spacer()
                 } else if isGridView {
-                    ZStack(alignment: .top) {
-                        ScrollView {
-                            LazyVGrid(
-                                columns: [GridItem(.adaptive(minimum: coverSize.minWidth), spacing: coverSize.gridSpacing)],
-                                spacing: coverSize.gridSpacing + 2
-                            ) {
-                                ForEach(visibleFolders) { folder in
-                                    FolderGridCardView(
-                                        folder: folder,
-                                        repository: repository,
-                                        coverSize: coverSize,
-                                        eInkMode: eInkMode,
-                                        showMenuButton: !isSelectionMode,
-                                        onTap: {
-                                            guard !isSelectionMode else { return }
-                                            if !trimmedQuery.isEmpty {
-                                                searchQuery = ""
-                                                isSearchActive = false
-                                            }
-                                            onCurrentFolderChange(folder.path)
-                                        },
-                                        onLongPress: {
-                                            guard !isSelectionMode else { return }
-                                            managingFolderItem = FolderPathSheetItem(path: folder.path)
-                                        },
-                                        onMoreTap: {
-                                            managingFolderItem = FolderPathSheetItem(path: folder.path)
-                                        }
-                                    )
-                                }
-
-                                ForEach(visibleBooks) { book in
-                                    let selected = selectedBookIds.contains(book.id)
-                                    let folderHint: String? = (!trimmedQuery.isEmpty && book.folderPath != normalizedCurrentFolder && !book.folderPath.isEmpty)
-                                        ? "📁 \(book.folderPath) · \(book.author.isEmpty ? "未知作者" : book.author)"
-                                        : nil
-                                    BookGridCardView(
-                                        book: book,
-                                        subtitleOverride: folderHint,
-                                        coverURL: repository.resolveCoverFileURL(book),
-                                        coverSize: coverSize,
-                                        eInkMode: eInkMode,
-                                        isSelectionMode: isSelectionMode,
-                                        isSelected: selected,
-                                        onTap: {
-                                            if isSelectionMode { toggleSelection(book.id) }
-                                            else { onOpenBook(book) }
-                                        },
-                                        onLongPress: {
-                                            if !isSelectionMode {
-                                                isSelectionMode = true
-                                                selectedBookIds = [book.id]
-                                            } else {
-                                                toggleSelection(book.id)
-                                            }
-                                        },
-                                        onMoreTap: { editingBook = book }
-                                    )
-                                }
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.top, 6)
-                            .padding(.bottom, 96)
-                        }
-                        .background(
-                            BookshelfPinchDetector(
-                                isEnabled: isGridView && !isAnyModalActive,
-                                onStepLarger: {
-                                    let next = coverSize.stepLarger()
-                                    if next != coverSize {
-                                        applyCoverSize(next, withHaptic: true)
-                                    }
-                                },
-                                onStepSmaller: {
-                                    let prev = coverSize.stepSmaller()
-                                    if prev != coverSize {
-                                        applyCoverSize(prev, withHaptic: true)
-                                    }
-                                }
-                            )
-                        )
-
-                        if let toast = zoomToastText {
-                            ToastBannerView(message: toast)
-                                .padding(.top, 10)
-                                .transition(.opacity)
-                        }
-                    }
+                    gridShelfContent
                 } else {
-                    ScrollView {
-                        LazyVStack(spacing: 10) {
-                            ForEach(visibleFolders) { folder in
-                                FolderListRowView(
-                                    folder: folder,
-                                    repository: repository,
-                                    eInkMode: eInkMode,
-                                    showMenuButton: !isSelectionMode,
-                                    onTap: {
-                                        guard !isSelectionMode else { return }
-                                        if !trimmedQuery.isEmpty {
-                                            searchQuery = ""
-                                            isSearchActive = false
-                                        }
-                                        onCurrentFolderChange(folder.path)
-                                    },
-                                    onLongPress: {
-                                        guard !isSelectionMode else { return }
-                                        managingFolderItem = FolderPathSheetItem(path: folder.path)
-                                    },
-                                    onMoreTap: {
-                                        managingFolderItem = FolderPathSheetItem(path: folder.path)
-                                    }
-                                )
-                            }
-
-                            ForEach(visibleBooks) { book in
-                                let selected = selectedBookIds.contains(book.id)
-                                BookListRowView(
-                                    book: book,
-                                    showFolderBadge: !trimmedQuery.isEmpty && book.folderPath != normalizedCurrentFolder,
-                                    coverURL: repository.resolveCoverFileURL(book),
-                                    eInkMode: eInkMode,
-                                    isSelectionMode: isSelectionMode,
-                                    isSelected: selected,
-                                    onTap: {
-                                        if isSelectionMode { toggleSelection(book.id) }
-                                        else { onOpenBook(book) }
-                                    },
-                                    onLongPress: {
-                                        if !isSelectionMode {
-                                            isSelectionMode = true
-                                            selectedBookIds = [book.id]
-                                        } else {
-                                            toggleSelection(book.id)
-                                        }
-                                    },
-                                    onMoreTap: { editingBook = book }
-                                )
-                            }
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.top, 6)
-                        .padding(.bottom, 96)
-                    }
+                    listShelfContent
                 }
             }
 
-            // Floating Import / Folder Button
             if !isSelectionMode {
-                Button {
-                    if !isImporting { showImportSheet = true }
-                } label: {
-                    HStack(spacing: 8) {
-                        if isImporting {
-                            ProgressView()
-                                .tint(.white)
-                        } else {
-                            Image(systemName: "plus")
-                                .font(.headline)
-                        }
-                        Text(isImporting ? "匯入中…" : "匯入 / 新增")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 13)
-                    .background(eInkMode ? Color.black : Color.accentColor)
-                    .clipShape(Capsule())
-                    .shadow(color: eInkMode ? .clear : .black.opacity(0.22), radius: 6, y: 3)
-                }
-                .padding(.trailing, 18)
-                .padding(.bottom, 18)
+                floatingImportButton
             }
         }
         .safeAreaInset(edge: .bottom) {
@@ -584,6 +306,7 @@ struct BookshelfScreen: View {
         }
         .onChange(of: allAvailableTags) { valid in
             selectedTags = selectedTags.intersection(Set(valid))
+            if valid.isEmpty { isTagDrawerOpen = false }
         }
         .onChange(of: allFolderPaths) { known in
             let knownSet = Set(known)
@@ -607,6 +330,7 @@ struct BookshelfScreen: View {
             BatchTagEditorSheet(
                 selectedCount: selectedBookIds.count,
                 allAvailableTags: allAvailableTags,
+                eInkMode: eInkMode,
                 onAddTags: { tags in
                     onBatchAddTags(selectedBookIds, tags)
                     exitSelectionMode()
@@ -620,6 +344,7 @@ struct BookshelfScreen: View {
         .sheet(item: $createFolderTarget) { item in
             CreateFolderSheet(
                 parentFolderPath: item.path,
+                eInkMode: eInkMode,
                 onCreate: { fullPath in
                     onCreateFolder(fullPath)
                 }
@@ -633,6 +358,7 @@ struct BookshelfScreen: View {
                 folderPath: folderPath,
                 booksInsideCount: booksInside,
                 subfolderCount: subCount,
+                eInkMode: eInkMode,
                 onAddSubfolder: {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
                         createFolderTarget = FolderPathSheetItem(path: folderPath)
@@ -649,13 +375,7 @@ struct BookshelfScreen: View {
                     }
                 },
                 onDissolve: {
-                    let stepUp = FolderPaths.isInsideOrEqual(normalizedCurrentFolder, folderPath)
-                        ? FolderPaths.parentOf(folderPath)
-                        : nil
-                    onDeleteFolder(folderPath, false)
-                    if let stepUp {
-                        onCurrentFolderChange(stepUp)
-                    }
+                    dissolveFolder(folderPath)
                 },
                 onHardDelete: {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
@@ -668,6 +388,7 @@ struct BookshelfScreen: View {
         .sheet(item: $renamingFolderItem) { item in
             RenameFolderSheet(
                 folderPath: item.path,
+                eInkMode: eInkMode,
                 onSave: { newName in
                     let expectedNew = FolderPaths.joinSegment(FolderPaths.parentOf(item.path), newName)
                     onRenameFolder(item.path, newName)
@@ -685,6 +406,7 @@ struct BookshelfScreen: View {
                 allFolderPaths: allFolderPaths,
                 initialSelectedPath: FolderPaths.parentOf(item.path),
                 excludedSubtreePrefix: item.path,
+                eInkMode: eInkMode,
                 onCreateFolder: onCreateFolder,
                 onConfirmDestination: { newParent in
                     let expectedNew = FolderPaths.joinSegment(newParent, FolderPaths.nameOf(item.path))
@@ -703,6 +425,7 @@ struct BookshelfScreen: View {
                 allFolderPaths: allFolderPaths,
                 initialSelectedPath: item.initialFolderPath,
                 excludedSubtreePrefix: nil,
+                eInkMode: eInkMode,
                 onCreateFolder: onCreateFolder,
                 onConfirmDestination: { dest in
                     onMoveBooksToFolder(item.bookIds, dest)
@@ -717,6 +440,7 @@ struct BookshelfScreen: View {
                 book: book,
                 allAvailableTags: allAvailableTags,
                 allFolderPaths: allFolderPaths,
+                eInkMode: eInkMode,
                 onCreateFolder: onCreateFolder,
                 onMoveToFolder: { dest in
                     onMoveBooksToFolder([book.id], dest)
@@ -765,118 +489,43 @@ struct BookshelfScreen: View {
         } message: {
             Text("刪除後會移除 App 內匯入的書檔與對應書籤（不會影響「檔案」App 其他資料夾裡的原始檔）。")
         }
-    }
-
-    private var folderBreadcrumbBar: some View {
-        let breadcrumbs = FolderPaths.ancestorsAndSelf(normalizedCurrentFolder)
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                Button {
-                    onCurrentFolderChange(FolderPaths.parentOf(normalizedCurrentFolder))
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.up")
-                        Text("上一層")
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(fgColor)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(eInkMode ? Color.white : Color(uiColor: .tertiarySystemFill))
-                    .clipShape(Capsule())
-                    .overlay {
-                        if eInkMode {
-                            Capsule().strokeBorder(Color.black, lineWidth: 1)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-
-                SelectableChip(label: "🏠 書架", selected: false, eInkMode: eInkMode) {
-                    onCurrentFolderChange("")
-                }
-
-                ForEach(breadcrumbs, id: \.self) { ancPath in
-                    let isCurrent = ancPath == normalizedCurrentFolder
-                    HStack(spacing: 4) {
-                        Image(systemName: "chevron.right")
-                            .font(.caption2)
-                            .foregroundStyle(fgColor.opacity(0.45))
-                        SelectableChip(
-                            label: "📁 \(FolderPaths.nameOf(ancPath))",
-                            selected: isCurrent,
-                            eInkMode: eInkMode
-                        ) {
-                            if !isCurrent {
-                                onCurrentFolderChange(ancPath)
-                            }
-                        }
-                    }
-                }
-
-                if !isSelectionMode {
-                    Button {
-                        createFolderTarget = FolderPathSheetItem(path: normalizedCurrentFolder)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "folder.badge.plus")
-                            Text("新增子資料夾")
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(fgColor)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(eInkMode ? Color.white : Color(uiColor: .tertiarySystemFill))
-                        .clipShape(Capsule())
-                        .overlay {
-                            if eInkMode {
-                                Capsule().strokeBorder(Color.black, lineWidth: 1)
-                            }
-                        }
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        managingFolderItem = FolderPathSheetItem(path: normalizedCurrentFolder)
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(fgColor)
-                            .padding(.horizontal, 4)
-                    }
-                    .buttonStyle(.plain)
-                }
+        .alert(
+            "確定刪除「\(contextDeleteBookTarget?.title ?? "")」？",
+            isPresented: $showSingleDeleteConfirm
+        ) {
+            Button("取消", role: .cancel) {
+                contextDeleteBookTarget = nil
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 2)
+            Button("刪除書籍", role: .destructive) {
+                if let target = contextDeleteBookTarget {
+                    onDeleteBook(target)
+                }
+                contextDeleteBookTarget = nil
+            }
+        } message: {
+            Text("將會從書架移除此書與書籤紀錄。")
         }
     }
 
+    // MARK: - Top Header & Sub-bars
+
     @ViewBuilder
     private var bookshelfHeaderBar: some View {
+        let p = palette
         if isSelectionMode {
             HStack(spacing: 10) {
-                Button(action: exitSelectionMode) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(fgColor)
-                        .frame(width: 36, height: 36)
-                        .background(
-                            eInkMode
-                                ? Color.white
-                                : Color(uiColor: .tertiarySystemFill)
-                        )
-                        .clipShape(Circle())
-                        .overlay {
-                            if eInkMode {
-                                Circle().strokeBorder(Color.black, lineWidth: 1)
-                            }
-                        }
-                }
+                HeaderIconButton(
+                    systemImage: "xmark",
+                    accessibilityTitle: "結束批次選取",
+                    eInkMode: eInkMode,
+                    palette: p,
+                    size: 40,
+                    action: exitSelectionMode
+                )
 
                 Text("已選取 \(selectedBookIds.count) 本")
                     .font(.headline.weight(.bold))
-                    .foregroundStyle(fgColor)
+                    .foregroundStyle(p.textPrimary)
                     .lineLimit(1)
 
                 Spacer(minLength: 8)
@@ -891,24 +540,20 @@ struct BookshelfScreen: View {
                 } label: {
                     Text(allVisibleSelected ? "取消全選" : "全選本層")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(fgColor)
+                        .foregroundStyle(allVisibleSelected ? p.onControlTint : p.textPrimary)
                         .padding(.horizontal, 14)
-                        .padding(.vertical, 7)
-                        .background(
-                            eInkMode
-                                ? Color.white
-                                : Color(uiColor: .tertiarySystemFill)
-                        )
+                        .frame(minHeight: 38)
+                        .background(allVisibleSelected ? p.controlTint : p.surfaceContainer)
                         .clipShape(Capsule())
-                        .overlay {
-                            if eInkMode {
-                                Capsule().strokeBorder(Color.black, lineWidth: 1)
-                            }
-                        }
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(allVisibleSelected ? p.controlTint : p.border, lineWidth: p.borderWidth)
+                        )
                 }
+                .buttonStyle(.plain)
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 6)
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
             .padding(.bottom, 4)
         } else {
             let countText: String = {
@@ -920,18 +565,14 @@ struct BookshelfScreen: View {
                     : "\(books.count) 本"
             }()
             let arrow = sortAscending ? "↑" : "↓"
-            let btnW: CGFloat = horizontalSizeClass == .regular ? 36 : 28
-            let btnH: CGFloat = 35
-            let iconPt: CGFloat = horizontalSizeClass == .regular ? 16 : 14
+            let btnSize: CGFloat = horizontalSizeClass == .regular ? 42 : 40
 
-            HStack(alignment: .center, spacing: 6) {
+            HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Readify 書架")
-                        .font(.title3.weight(.bold))
-                        .foregroundStyle(fgColor)
+                    Text("Readify")
+                        .font(.system(size: horizontalSizeClass == .regular ? 24 : 22, weight: .bold, design: .serif))
+                        .foregroundStyle(p.textPrimary)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .fixedSize(horizontal: true, vertical: false)
 
                     let themeSuffix: String = {
                         if eInkMode { return " · 電子紙" }
@@ -940,217 +581,742 @@ struct BookshelfScreen: View {
                     }()
                     Text("\(countText) · \(sortField.label)\(arrow)\(themeSuffix)")
                         .font(.caption)
-                        .foregroundStyle(fgColor.opacity(0.65))
+                        .foregroundStyle(p.textSecondary)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.75)
+                        .minimumScaleFactor(0.8)
                 }
                 .layoutPriority(1)
 
-                Spacer(minLength: 4)
+                Spacer(minLength: 6)
 
-                HStack(spacing: horizontalSizeClass == .regular ? 3 : 0) {
-                    Button {
+                HStack(spacing: horizontalSizeClass == .regular ? 8 : 6) {
+                    HeaderIconButton(
+                        systemImage: "magnifyingglass",
+                        accessibilityTitle: "搜尋書籍",
+                        isActive: isSearchActive,
+                        eInkMode: eInkMode,
+                        palette: p,
+                        size: btnSize
+                    ) {
                         if isSearchActive {
                             isSearchActive = false
                             searchQuery = ""
                         } else {
                             isSearchActive = true
                         }
-                    } label: {
-                        Image(systemName: isSearchActive ? "magnifyingglass.circle.fill" : "magnifyingglass")
-                            .font(.system(size: iconPt, weight: .medium))
-                            .foregroundStyle(fgColor)
-                            .frame(width: btnW, height: btnH)
                     }
 
-                    Menu {
-                        ForEach(ShelfSortField.allCases) { field in
-                            Button {
-                                let defaultAsc = (field != .ADDED_TIME)
-                                let nextAsc = (sortField == field) ? sortAscending : defaultAsc
-                                onSortChange(field, nextAsc)
-                            } label: {
-                                if sortField == field {
-                                    Label("依\(field.label)", systemImage: "checkmark")
-                                } else {
-                                    Text("依\(field.label)")
-                                }
-                            }
-                        }
-                        Divider()
-                        Button {
-                            onSortChange(sortField, true)
-                        } label: {
-                            if sortAscending {
-                                Label("升序（↑）", systemImage: "checkmark")
-                            } else {
-                                Text("升序（↑）")
-                            }
-                        }
-                        Button {
-                            onSortChange(sortField, false)
-                        } label: {
-                            if !sortAscending {
-                                Label("降序（↓）", systemImage: "checkmark")
-                            } else {
-                                Text("降序（↓）")
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "arrow.up.arrow.down")
-                            .font(.system(size: iconPt, weight: .medium))
-                            .foregroundStyle(fgColor)
-                            .frame(width: btnW, height: btnH)
-                    }
+                    HeaderIconButton(
+                        systemImage: "puzzlepiece.extension",
+                        accessibilityTitle: "擴充來源",
+                        eInkMode: eInkMode,
+                        palette: p,
+                        size: btnSize,
+                        action: onOpenExtensions
+                    )
 
-                    if !books.isEmpty {
-                        Button {
-                            isSelectionMode = true
-                            selectedBookIds = []
-                        } label: {
-                            Image(systemName: "checkmark.circle")
-                                .font(.system(size: iconPt, weight: .medium))
-                                .foregroundStyle(fgColor)
-                                .frame(width: btnW, height: btnH)
+                    HeaderIconButton(
+                        systemImage: "icloud.and.arrow.up",
+                        accessibilityTitle: "雲端同步與備份",
+                        eInkMode: eInkMode,
+                        palette: p,
+                        size: btnSize,
+                        action: onOpenCloudSync
+                    )
+
+                    if horizontalSizeClass == .regular {
+                        HeaderIconButton(
+                            systemImage: isGridView ? "list.bullet" : "square.grid.2x2",
+                            accessibilityTitle: isGridView ? "切換為清單檢視" : "切換為網格書封檢視",
+                            eInkMode: eInkMode,
+                            palette: p,
+                            size: btnSize
+                        ) {
+                            isGridView.toggle()
+                        }
+
+                        if !books.isEmpty {
+                            HeaderIconButton(
+                                systemImage: "checkmark.circle",
+                                accessibilityTitle: "批次選取管理",
+                                eInkMode: eInkMode,
+                                palette: p,
+                                size: btnSize
+                            ) {
+                                isSelectionMode = true
+                                selectedBookIds = []
+                            }
                         }
                     }
 
-                    Button(action: onOpenExtensions) {
-                        Image(systemName: "puzzlepiece.extension")
-                            .font(.system(size: iconPt, weight: .medium))
-                            .foregroundStyle(fgColor)
-                            .frame(width: btnW, height: btnH)
-                    }
-                    .accessibilityLabel("擴充來源")
-
-                    Button(action: onOpenCloudSync) {
-                        Image(systemName: "arrow.triangle.2.circlepath.icloud")
-                            .font(.system(size: iconPt, weight: .medium))
-                            .foregroundStyle(fgColor)
-                            .frame(width: btnW, height: btnH)
-                    }
-
-                    Menu {
-                        ForEach(AppThemeMode.allCases) { mode in
-                            let selected = !eInkMode && appThemeMode == mode
-                            Button {
-                                onAppThemeChange(mode, false)
-                            } label: {
-                                if selected {
-                                    Label(mode.label, systemImage: "checkmark")
-                                } else {
-                                    Text(mode.label)
-                                }
-                            }
-                        }
-                        Divider()
-                        Button {
-                            onAppThemeChange(appThemeMode, !eInkMode)
-                        } label: {
-                            if eInkMode {
-                                Label("電子紙模式（E-Ink 高對比）", systemImage: "checkmark")
-                            } else {
-                                Label("電子紙模式（E-Ink 高對比）", systemImage: "circle.lefthalf.filled")
-                            }
-                        }
-                    } label: {
-                        let themeIcon: String = {
-                            if eInkMode { return "circle.lefthalf.filled.inverse" }
-                            switch appThemeMode {
-                            case .DARK: return "moon.fill"
-                            case .LIGHT: return "sun.max.fill"
-                            case .SYSTEM: return "circle.lefthalf.filled"
-                            }
-                        }()
-                        Image(systemName: themeIcon)
-                            .font(.system(size: iconPt, weight: .medium))
-                            .foregroundStyle(fgColor)
-                            .frame(width: btnW, height: btnH)
-                    }
-                    .accessibilityLabel("主題與電子紙設定")
-
-                    Menu {
-                        Button {
-                            isGridView = true
-                        } label: {
-                            if isGridView {
-                                Label("網格書封檢視", systemImage: "checkmark")
-                            } else {
-                                Label("網格書封檢視", systemImage: "square.grid.2x2")
-                            }
-                        }
-
-                        Button {
-                            isGridView = false
-                        } label: {
-                            if !isGridView {
-                                Label("清單檢視", systemImage: "checkmark")
-                            } else {
-                                Label("清單檢視", systemImage: "list.bullet")
-                            }
-                        }
-
-                        Divider()
-
-                        Section("書封大小（亦支援雙指縮放）") {
-                            ForEach(ShelfCoverSize.allCases) { sizeOpt in
-                                let labelText = sizeOpt == .STANDARD ? "\(sizeOpt.label)（預設）" : sizeOpt.label
-                                Button {
-                                    isGridView = true
-                                    applyCoverSize(sizeOpt, withHaptic: true)
-                                } label: {
-                                    if isGridView && coverSize == sizeOpt {
-                                        Label(labelText, systemImage: "checkmark")
-                                    } else {
-                                        Text(labelText)
-                                    }
-                                }
-                            }
-                        }
-                    } label: {
-                        Image(systemName: isGridView ? "square.grid.2x2" : "list.bullet")
-                            .font(.system(size: iconPt, weight: .medium))
-                            .foregroundStyle(fgColor)
-                            .frame(width: btnW, height: btnH)
-                    }
-                }
-                .padding(.horizontal, 4)
-                .padding(.vertical, 2)
-                .background(
-                    eInkMode
-                        ? Color.white
-                        : Color(uiColor: .secondarySystemFill)
-                )
-                .clipShape(Capsule())
-                .overlay {
-                    Capsule()
-                        .strokeBorder(
-                            eInkMode ? Color.black : Color.primary.opacity(0.12),
-                            lineWidth: eInkMode ? 1 : 0.5
-                        )
+                    viewAndAppearanceMenu(buttonSize: btnSize, palette: p)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 6)
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
             .padding(.bottom, 4)
         }
     }
 
+    private func viewAndAppearanceMenu(buttonSize: CGFloat, palette p: ReadifyPalette) -> some View {
+        Menu {
+            Section("檢視模式") {
+                Button {
+                    isGridView = true
+                } label: {
+                    Label("網格書封檢視", systemImage: isGridView ? "checkmark" : "square.grid.2x2")
+                }
+
+                Button {
+                    isGridView = false
+                } label: {
+                    Label("清單卡片檢視", systemImage: !isGridView ? "checkmark" : "list.bullet")
+                }
+
+                if !books.isEmpty {
+                    Button {
+                        isSelectionMode = true
+                        selectedBookIds = []
+                    } label: {
+                        Label("批次選取管理…", systemImage: "checkmark.circle")
+                    }
+                }
+            }
+
+            Section("書封尺寸（亦支援雙指縮放）") {
+                ForEach(ShelfCoverSize.allCases) { sizeOpt in
+                    let labelText = sizeOpt == .STANDARD ? "\(sizeOpt.label)（預設）" : sizeOpt.label
+                    Button {
+                        isGridView = true
+                        applyCoverSize(sizeOpt, withHaptic: true)
+                    } label: {
+                        if isGridView && coverSize == sizeOpt {
+                            Label(labelText, systemImage: "checkmark")
+                        } else {
+                            Text(labelText)
+                        }
+                    }
+                }
+            }
+
+            Section("排序方式") {
+                ForEach(ShelfSortField.allCases) { field in
+                    Button {
+                        let defaultAsc = (field != .ADDED_TIME)
+                        let nextAsc = (sortField == field) ? sortAscending : defaultAsc
+                        onSortChange(field, nextAsc)
+                    } label: {
+                        if sortField == field {
+                            Label("依\(field.label)", systemImage: "checkmark")
+                        } else {
+                            Text("依\(field.label)")
+                        }
+                    }
+                }
+
+                Button {
+                    onSortChange(sortField, true)
+                } label: {
+                    if sortAscending {
+                        Label("升序排列（↑）", systemImage: "checkmark")
+                    } else {
+                        Text("升序排列（↑）")
+                    }
+                }
+
+                Button {
+                    onSortChange(sortField, false)
+                } label: {
+                    if !sortAscending {
+                        Label("降序排列（↓）", systemImage: "checkmark")
+                    } else {
+                        Text("降序排列（↓）")
+                    }
+                }
+            }
+
+            Section("外觀主題與電子紙") {
+                ForEach(AppThemeMode.allCases) { mode in
+                    let selected = !eInkMode && appThemeMode == mode
+                    Button {
+                        onAppThemeChange(mode, false)
+                    } label: {
+                        if selected {
+                            Label(mode.label, systemImage: "checkmark")
+                        } else {
+                            Text(mode.label)
+                        }
+                    }
+                }
+
+                Button {
+                    onAppThemeChange(appThemeMode, !eInkMode)
+                } label: {
+                    Label(
+                        "電子紙模式（E-Ink 高對比）",
+                        systemImage: eInkMode ? "checkmark" : "circle.lefthalf.filled"
+                    )
+                }
+            }
+        } label: {
+            Image(systemName: "slider.horizontal.3")
+                .font(.system(size: 16.5, weight: .medium))
+                .foregroundStyle(p.textPrimary)
+                .frame(width: buttonSize, height: buttonSize)
+                .background(p.surfaceContainer)
+                .clipShape(Circle())
+                .overlay(
+                    Circle()
+                        .strokeBorder(p.border, lineWidth: p.isEInk ? 1.25 : 0.8)
+                )
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("檢視、排序與外觀設定")
+    }
+
+    private var searchInputBar: some View {
+        let p = palette
+        return HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(p.textSecondary)
+            TextField(
+                normalizedCurrentFolder.isEmpty
+                    ? "搜尋書名、作者或資料夾…"
+                    : "在「\(FolderPaths.nameOf(normalizedCurrentFolder))」及子資料夾搜尋…",
+                text: $searchQuery
+            )
+            .textFieldStyle(.plain)
+            .foregroundStyle(p.textPrimary)
+            .submitLabel(.search)
+
+            Button {
+                if !searchQuery.isEmpty {
+                    searchQuery = ""
+                } else {
+                    isSearchActive = false
+                }
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(p.textSecondary)
+                    .frame(width: 32, height: 32)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
+        .background(p.surface)
+        .clipShape(Capsule())
+        .overlay(Capsule().strokeBorder(p.border, lineWidth: p.borderWidth))
+        .padding(.horizontal, 16)
+    }
+
+    private func importStatusBanner(_ msg: String) -> some View {
+        let p = palette
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: isImporting ? "tray.and.arrow.down.fill" : "info.circle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(p.isEInk ? p.textPrimary : p.primary)
+                Text(msg)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(p.textPrimary)
+                Spacer()
+                if !isImporting {
+                    Button(action: onDismissStatus) {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(p.textSecondary)
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            if isImporting {
+                ProgressView()
+                    .progressViewStyle(.linear)
+                    .tint(p.controlTint)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(p.isEInk ? p.surfaceContainer : p.primaryContainer.opacity(0.65))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(p.border, lineWidth: p.borderWidth)
+        )
+        .padding(.horizontal, 16)
+    }
+
+    private var folderBreadcrumbBar: some View {
+        let p = palette
+        let breadcrumbs = FolderPaths.ancestorsAndSelf(normalizedCurrentFolder)
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                SelectableChip(
+                    label: "上一層",
+                    systemImage: "arrow.up",
+                    selected: false,
+                    eInkMode: eInkMode,
+                    palette: p
+                ) {
+                    onCurrentFolderChange(FolderPaths.parentOf(normalizedCurrentFolder))
+                }
+
+                SelectableChip(
+                    label: "書架",
+                    systemImage: "books.vertical",
+                    selected: false,
+                    eInkMode: eInkMode,
+                    palette: p
+                ) {
+                    onCurrentFolderChange("")
+                }
+
+                ForEach(breadcrumbs, id: \.self) { ancPath in
+                    let isCurrent = ancPath == normalizedCurrentFolder
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(p.textSecondary.opacity(0.65))
+                        SelectableChip(
+                            label: FolderPaths.nameOf(ancPath),
+                            systemImage: "folder.fill",
+                            selected: isCurrent,
+                            eInkMode: eInkMode,
+                            palette: p
+                        ) {
+                            if !isCurrent {
+                                onCurrentFolderChange(ancPath)
+                            }
+                        }
+                    }
+                }
+
+                if !isSelectionMode {
+                    SelectableChip(
+                        label: "子資料夾",
+                        systemImage: "folder.badge.plus",
+                        selected: false,
+                        eInkMode: eInkMode,
+                        palette: p
+                    ) {
+                        createFolderTarget = FolderPathSheetItem(path: normalizedCurrentFolder)
+                    }
+
+                    HeaderIconButton(
+                        systemImage: "ellipsis",
+                        accessibilityTitle: "管理目前資料夾",
+                        eInkMode: eInkMode,
+                        palette: p,
+                        size: 34
+                    ) {
+                        managingFolderItem = FolderPathSheetItem(path: normalizedCurrentFolder)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 2)
+        }
+    }
+
+    private var consolidatedFilterStrip: some View {
+        let p = palette
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 7) {
+                ForEach(ReadStatusFilter.allCases) { status in
+                    SelectableChip(
+                        label: status.label,
+                        selected: selectedStatus == status,
+                        eInkMode: eInkMode,
+                        palette: p
+                    ) {
+                        selectedStatus = status
+                    }
+                }
+
+                if !allAvailableTags.isEmpty {
+                    let tagPillLabel = selectedTags.isEmpty ? "#標籤" : "#標籤 (\(selectedTags.count))"
+                    SelectableChip(
+                        label: tagPillLabel,
+                        systemImage: "tag",
+                        selected: isTagDrawerOpen || !selectedTags.isEmpty,
+                        eInkMode: eInkMode,
+                        palette: p
+                    ) {
+                        isTagDrawerOpen.toggle()
+                    }
+                }
+
+                if !isSelectionMode && normalizedCurrentFolder.isEmpty {
+                    SelectableChip(
+                        label: "資料夾",
+                        systemImage: "folder.badge.plus",
+                        selected: false,
+                        eInkMode: eInkMode,
+                        palette: p
+                    ) {
+                        createFolderTarget = FolderPathSheetItem(path: "")
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 2)
+        }
+    }
+
+    private var tagFilterDrawerBar: some View {
+        let p = palette
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                if !selectedTags.isEmpty {
+                    SelectableChip(
+                        label: "清除 (\(selectedTags.count))",
+                        systemImage: "xmark",
+                        selected: false,
+                        eInkMode: eInkMode,
+                        palette: p
+                    ) {
+                        selectedTags.removeAll()
+                    }
+                }
+
+                ForEach(allAvailableTags, id: \.self) { tag in
+                    let active = selectedTags.contains(tag)
+                    SelectableChip(
+                        label: "#\(tag)",
+                        selected: active,
+                        eInkMode: eInkMode,
+                        palette: p
+                    ) {
+                        if active { selectedTags.remove(tag) }
+                        else { selectedTags.insert(tag) }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 2)
+        }
+    }
+
+    // MARK: - Grid & List Content
+
+    private var gridShelfContent: some View {
+        ZStack(alignment: .top) {
+            ScrollView {
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: coverSize.minWidth), spacing: coverSize.gridSpacing)],
+                    spacing: coverSize.gridSpacing + 4
+                ) {
+                    ForEach(visibleFolders) { folder in
+                        FolderGridCardView(
+                            folder: folder,
+                            repository: repository,
+                            coverSize: coverSize,
+                            eInkMode: eInkMode,
+                            palette: palette,
+                            showMenuButton: !isSelectionMode,
+                            onTap: { openFolderCard(folder) },
+                            onMoreTap: { managingFolderItem = FolderPathSheetItem(path: folder.path) }
+                        )
+                        .contextMenu {
+                            if !isSelectionMode {
+                                folderContextMenuItems(for: folder.path)
+                            }
+                        }
+                    }
+
+                    ForEach(visibleBooks) { book in
+                        let selected = selectedBookIds.contains(book.id)
+                        let folderHint: String? = (!trimmedQuery.isEmpty && book.folderPath != normalizedCurrentFolder && !book.folderPath.isEmpty)
+                            ? "📁 \(book.folderPath) · \(book.author.isEmpty ? "未知作者" : book.author)"
+                            : nil
+                        BookGridCardView(
+                            book: book,
+                            subtitleOverride: folderHint,
+                            coverURL: repository.resolveCoverFileURL(book),
+                            coverSize: coverSize,
+                            eInkMode: eInkMode,
+                            palette: palette,
+                            isSelectionMode: isSelectionMode,
+                            isSelected: selected,
+                            onTap: {
+                                if isSelectionMode { toggleSelection(book.id) }
+                                else { onOpenBook(book) }
+                            },
+                            onMoreTap: { editingBook = book }
+                        )
+                        .contextMenu {
+                            bookContextMenuItems(for: book)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
+                .padding(.bottom, 96)
+            }
+            .background(
+                BookshelfPinchDetector(
+                    isEnabled: isGridView && !isAnyModalActive,
+                    onStepLarger: {
+                        let next = coverSize.stepLarger()
+                        if next != coverSize {
+                            applyCoverSize(next, withHaptic: true)
+                        }
+                    },
+                    onStepSmaller: {
+                        let prev = coverSize.stepSmaller()
+                        if prev != coverSize {
+                            applyCoverSize(prev, withHaptic: true)
+                        }
+                    }
+                )
+            )
+
+            if let toast = zoomToastText {
+                ToastBannerView(message: toast, eInkMode: eInkMode)
+                    .padding(.top, 10)
+            }
+        }
+    }
+
+    private var listShelfContent: some View {
+        let columns: [GridItem] = horizontalSizeClass == .regular
+            ? [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
+            : [GridItem(.flexible(), spacing: 10)]
+
+        return ScrollView {
+            LazyVGrid(columns: columns, spacing: 11) {
+                ForEach(visibleFolders) { folder in
+                    FolderListRowView(
+                        folder: folder,
+                        repository: repository,
+                        eInkMode: eInkMode,
+                        palette: palette,
+                        showMenuButton: !isSelectionMode,
+                        onTap: { openFolderCard(folder) },
+                        onMoreTap: { managingFolderItem = FolderPathSheetItem(path: folder.path) }
+                    )
+                    .contextMenu {
+                        if !isSelectionMode {
+                            folderContextMenuItems(for: folder.path)
+                        }
+                    }
+                }
+
+                ForEach(visibleBooks) { book in
+                    let selected = selectedBookIds.contains(book.id)
+                    BookListRowView(
+                        book: book,
+                        showFolderBadge: !trimmedQuery.isEmpty && book.folderPath != normalizedCurrentFolder,
+                        coverURL: repository.resolveCoverFileURL(book),
+                        eInkMode: eInkMode,
+                        palette: palette,
+                        isSelectionMode: isSelectionMode,
+                        isSelected: selected,
+                        onTap: {
+                            if isSelectionMode { toggleSelection(book.id) }
+                            else { onOpenBook(book) }
+                        },
+                        onMoreTap: { editingBook = book }
+                    )
+                    .contextMenu {
+                        bookContextMenuItems(for: book)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+            .padding(.bottom, 96)
+        }
+    }
+
+    private var floatingImportButton: some View {
+        let p = palette
+        return Button {
+            if !isImporting { showImportSheet = true }
+        } label: {
+            HStack(spacing: 8) {
+                if isImporting {
+                    if eInkMode {
+                        Image(systemName: "hourglass")
+                            .font(.subheadline.weight(.bold))
+                    } else {
+                        ProgressView()
+                            .tint(p.onControlTint)
+                    }
+                } else {
+                    Image(systemName: "plus")
+                        .font(.headline.weight(.bold))
+                }
+                Text(isImporting ? "匯入中…" : "匯入 / 新增")
+                    .font(.subheadline.weight(.semibold))
+            }
+            .foregroundStyle(p.onControlTint)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 13)
+            .background(p.controlTint)
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(p.isEInk ? Color.black : Color.white.opacity(0.14), lineWidth: p.isEInk ? 1.25 : 0.6)
+            )
+            .shadow(color: p.isEInk ? .clear : .black.opacity(0.22), radius: 8, y: 4)
+        }
+        .buttonStyle(.plain)
+        .padding(.trailing, 18)
+        .padding(.bottom, 18)
+    }
+
+    // MARK: - Context Menus & Actions
+
+    private func openFolderCard(_ folder: ShelfFolderEntry) {
+        guard !isSelectionMode else { return }
+        if !trimmedQuery.isEmpty {
+            searchQuery = ""
+            isSearchActive = false
+        }
+        onCurrentFolderChange(folder.path)
+    }
+
+    private func dissolveFolder(_ folderPath: String) {
+        let stepUp = FolderPaths.isInsideOrEqual(normalizedCurrentFolder, folderPath)
+            ? FolderPaths.parentOf(folderPath)
+            : nil
+        onDeleteFolder(folderPath, false)
+        if let stepUp {
+            onCurrentFolderChange(stepUp)
+        }
+    }
+
+    @ViewBuilder
+    private func bookContextMenuItems(for book: BookItem) -> some View {
+        Button {
+            onOpenBook(book)
+        } label: {
+            Label("開啟閱讀", systemImage: "book")
+        }
+
+        Button {
+            onSetBookReadStatus(book, !book.isMarkedOrFinishedRead)
+        } label: {
+            if book.isMarkedOrFinishedRead {
+                Label("標記為未讀", systemImage: "arrow.counterclockwise")
+            } else {
+                Label("標記為已讀", systemImage: "checkmark.circle")
+            }
+        }
+
+        Button {
+            movingBooksItem = MoveBooksSheetItem(
+                bookIds: [book.id],
+                initialFolderPath: book.folderPath
+            )
+        } label: {
+            Label("移至資料夾…", systemImage: "folder")
+        }
+
+        Button {
+            editingBook = book
+        } label: {
+            Label("編輯標籤與資訊…", systemImage: "tag")
+        }
+
+        if [.EPUB, .MOBI, .AZW3].contains(book.format) {
+            let nextIsComic = (book.contentType != .COMIC)
+            Button {
+                onUpdateBookContentType(book, nextIsComic ? .COMIC : .TEXT)
+            } label: {
+                Label(
+                    nextIsComic ? "切換為漫畫圖片模式" : "切換為文字排版模式",
+                    systemImage: nextIsComic ? "photo.on.rectangle" : "doc.plaintext"
+                )
+            }
+        }
+
+        Button {
+            isSelectionMode = true
+            selectedBookIds.insert(book.id)
+        } label: {
+            Label("批次選取", systemImage: "checkmark.circle")
+        }
+
+        Divider()
+
+        Button(role: .destructive) {
+            contextDeleteBookTarget = book
+            showSingleDeleteConfirm = true
+        } label: {
+            Label("刪除此書", systemImage: "trash")
+        }
+    }
+
+    @ViewBuilder
+    private func folderContextMenuItems(for folderPath: String) -> some View {
+        Button {
+            onCurrentFolderChange(folderPath)
+        } label: {
+            Label("開啟資料夾", systemImage: "folder")
+        }
+
+        Button {
+            createFolderTarget = FolderPathSheetItem(path: folderPath)
+        } label: {
+            Label("新增子資料夾…", systemImage: "folder.badge.plus")
+        }
+
+        Button {
+            renamingFolderItem = FolderPathSheetItem(path: folderPath)
+        } label: {
+            Label("重新命名…", systemImage: "pencil")
+        }
+
+        Button {
+            movingFolderItem = FolderPathSheetItem(path: folderPath)
+        } label: {
+            Label("移動資料夾位置…", systemImage: "arrow.up.and.down.and.arrow.left.and.right")
+        }
+
+        Divider()
+
+        Button {
+            dissolveFolder(folderPath)
+        } label: {
+            Label("解散資料夾（保留書籍）", systemImage: "arrow.up.doc")
+        }
+
+        Button(role: .destructive) {
+            hardDeleteFolderPath = folderPath
+            showHardDeleteFolderConfirm = true
+        } label: {
+            Label("刪除資料夾與內部書籍", systemImage: "trash")
+        }
+    }
+
     private func applyCoverSize(_ newSize: ShelfCoverSize, withHaptic: Bool) {
-        if withHaptic {
+        if withHaptic && !eInkMode {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
-        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+        if eInkMode {
             onCoverSizeChange(newSize)
             zoomToastText = "書封尺寸：\(newSize.label)"
+        } else {
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
+                onCoverSizeChange(newSize)
+                zoomToastText = "書封尺寸：\(newSize.label)"
+            }
         }
         zoomToastTask?.cancel()
         zoomToastTask = Task {
-            try? await Task.sleep(nanoseconds: 1_300_000_000)
+            try? await Task.sleep(nanoseconds: 1_250_000_000)
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                withAnimation(.easeOut(duration: 0.2)) {
+                if eInkMode {
                     zoomToastText = nil
+                } else {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        zoomToastText = nil
+                    }
                 }
             }
         }
@@ -1169,31 +1335,43 @@ struct BookshelfScreen: View {
         selectedBookIds.removeAll()
     }
 
+    @ViewBuilder
     private var emptyShelfView: some View {
-        VStack(spacing: 10) {
-            Image(systemName: normalizedCurrentFolder.isEmpty ? "books.vertical" : "folder")
-                .font(.system(size: 48))
-                .foregroundStyle(fgColor.opacity(0.35))
-            if books.isEmpty && allFolderPaths.isEmpty {
-                Text("書架目前是空的")
-                    .font(.headline)
-                    .foregroundStyle(fgColor)
-                Text("支援 TXT / EPUB(文字+漫畫) / PDF / CBZ / CBR / ZIP / MOBI / AZW3")
-                    .font(.caption)
-                    .foregroundStyle(fgColor.opacity(0.65))
-                    .multilineTextAlignment(.center)
-                Text("可點右下角選擇單檔、多檔、整個資料夾匯入，或建立資料夾整理書籍")
-                    .font(.caption2)
-                    .foregroundStyle(fgColor.opacity(0.5))
-                    .multilineTextAlignment(.center)
-            } else if !hasActiveBookFilter && trimmedQuery.isEmpty && !normalizedCurrentFolder.isEmpty {
-                Text("資料夾「\(FolderPaths.nameOf(normalizedCurrentFolder))」目前是空的")
-                    .font(.headline)
-                    .foregroundStyle(fgColor)
-                Text("可直接在此匯入書籍、建立子資料夾，或從外層書架將書籍移入")
-                    .font(.caption)
-                    .foregroundStyle(fgColor.opacity(0.65))
-                    .multilineTextAlignment(.center)
+        let p = palette
+        if books.isEmpty && allFolderPaths.isEmpty {
+            ReadifyEmptyStateView(
+                systemImage: "books.vertical",
+                title: "書架目前尚無藏書",
+                subtitle: "支援 TXT · EPUB（文字與漫畫）· PDF · CBZ · CBR · ZIP · MOBI · AZW3",
+                footnote: "點擊下方按鈕匯入檔案或整個資料夾，亦可前往擴充中心探索線上作品",
+                eInkMode: eInkMode,
+                palette: p
+            ) {
+                HStack(spacing: 10) {
+                    Button {
+                        onOpenExtensions()
+                    } label: {
+                        Label("擴充來源", systemImage: "puzzlepiece.extension")
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button {
+                        showImportSheet = true
+                    } label: {
+                        Label("匯入書籍", systemImage: "plus")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(p.controlTint)
+                }
+            }
+        } else if !hasActiveBookFilter && trimmedQuery.isEmpty && !normalizedCurrentFolder.isEmpty {
+            ReadifyEmptyStateView(
+                systemImage: "folder",
+                title: "資料夾「\(FolderPaths.nameOf(normalizedCurrentFolder))」是空的",
+                subtitle: "可直接在此匯入書籍、建立子資料夾，或從外層書架將書籍移入",
+                eInkMode: eInkMode,
+                palette: p
+            ) {
                 HStack(spacing: 10) {
                     Button {
                         createFolderTarget = FolderPathSheetItem(path: normalizedCurrentFolder)
@@ -1208,12 +1386,17 @@ struct BookshelfScreen: View {
                         Label("匯入至此資料夾", systemImage: "plus")
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(p.controlTint)
                 }
-                .padding(.top, 4)
-            } else {
-                Text(hasActiveBookFilter || !trimmedQuery.isEmpty ? "符合目前篩選條件的項目為 0 個" : "此層目前沒有未歸檔書籍")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(fgColor)
+            }
+        } else {
+            ReadifyEmptyStateView(
+                systemImage: "magnifyingglass",
+                title: hasActiveBookFilter || !trimmedQuery.isEmpty ? "找不到符合篩選條件的書籍" : "此層目前沒有未歸檔書籍",
+                subtitle: hasActiveBookFilter || !trimmedQuery.isEmpty ? "試著調整關鍵字、閱讀狀態或標籤篩選條件" : nil,
+                eInkMode: eInkMode,
+                palette: p
+            ) {
                 if hasActiveBookFilter || !trimmedQuery.isEmpty {
                     Button("重設篩選條件") {
                         selectedStatus = .ALL
@@ -1224,12 +1407,12 @@ struct BookshelfScreen: View {
                 }
             }
         }
-        .padding(24)
     }
 
     private var batchBottomBar: some View {
+        let p = palette
         let hasSelection = !selectedBookIds.isEmpty
-        let tint: Color = eInkMode ? .black : .primary
+        let tint: Color = p.textPrimary
         return HStack {
             Spacer()
             BottomMenuActionButton(
@@ -1276,7 +1459,7 @@ struct BookshelfScreen: View {
             BottomMenuActionButton(
                 systemImage: "trash",
                 label: "刪除選取",
-                tint: hasSelection ? (eInkMode ? .black : .red) : .gray.opacity(0.35)
+                tint: hasSelection ? p.danger : tint.opacity(0.35)
             ) {
                 guard hasSelection else { return }
                 showBatchDeleteConfirm = true
@@ -1284,163 +1467,90 @@ struct BookshelfScreen: View {
             Spacer()
         }
         .padding(.vertical, 8)
-        .background(eInkMode ? Color.white : Color(uiColor: .secondarySystemBackground))
+        .background(p.surface.ignoresSafeArea(edges: .bottom))
         .overlay(alignment: .top) {
-            Divider()
+            Rectangle()
+                .fill(p.border)
+                .frame(height: p.borderWidth)
         }
     }
 
     private var importMethodSheet: some View {
-        NavigationStack {
+        let p = palette
+        return NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 12) {
                     Text(
                         normalizedCurrentFolder.isEmpty
                             ? "支援 TXT、EPUB（文字與漫畫）、PDF、CBZ、CBR（RAR4/RAR5）、ZIP、MOBI、AZW3，以及 Tachiyomi / Mihon 相容擴充來源"
                             : "目前位於「📁 \(normalizedCurrentFolder)」，匯入或建立的子資料夾將自動歸入此處"
                     )
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(p.textSecondary)
 
-                    Button {
+                    importOptionRow(
+                        icon: "folder.fill.badge.plus",
+                        title: normalizedCurrentFolder.isEmpty ? "建立新資料夾" : "在此建立新子資料夾",
+                        subtitle: "支援多層巢狀子資料夾整理書籍與漫畫系列",
+                        palette: p
+                    ) {
                         showImportSheet = false
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                             createFolderTarget = FolderPathSheetItem(path: normalizedCurrentFolder)
                         }
-                    } label: {
-                        HStack(spacing: 14) {
-                            Image(systemName: "folder.fill.badge.plus")
-                                .font(.title2)
-                                .foregroundStyle(Color.accentColor)
-                                .frame(width: 34)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(normalizedCurrentFolder.isEmpty ? "建立新資料夾" : "在此建立新子資料夾")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                Text("支援多層巢狀子資料夾整理書籍與漫畫系列")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                        }
-                        .padding(14)
-                        .background(Color(uiColor: .secondarySystemFill))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
-                    .buttonStyle(.plain)
 
-                    Button {
+                    importOptionRow(
+                        icon: "puzzlepiece.extension.fill",
+                        title: "從擴充來源新增線上作品",
+                        subtitle: "管理來源套件庫、安裝擴充套件、瀏覽與收藏線上漫畫並支援離線下載",
+                        palette: p
+                    ) {
                         showImportSheet = false
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                             onOpenExtensions()
                         }
-                    } label: {
-                        HStack(spacing: 14) {
-                            Image(systemName: "puzzlepiece.extension.fill")
-                                .font(.title2)
-                                .foregroundStyle(Color.accentColor)
-                                .frame(width: 34)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("從擴充來源新增線上作品")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                Text("管理來源套件庫、安裝擴充套件、瀏覽與收藏線上漫畫作品並支援離線下載")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                        }
-                        .padding(14)
-                        .background(Color(uiColor: .secondarySystemFill))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
-                    .buttonStyle(.plain)
 
-                    Button {
+                    importOptionRow(
+                        icon: "doc.badge.plus",
+                        title: "選擇檔案匯入（支援單選 / 多選）",
+                        subtitle: normalizedCurrentFolder.isEmpty
+                            ? "從「檔案」App、iCloud Drive 或外接隨身碟一次選取多本電子書"
+                            : "匯入後將自動放入「\(FolderPaths.nameOf(normalizedCurrentFolder))」",
+                        palette: p
+                    ) {
                         showImportSheet = false
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                             onImportFilesClick()
                         }
-                    } label: {
-                        HStack(spacing: 14) {
-                            Image(systemName: "doc.badge.plus")
-                                .font(.title2)
-                                .foregroundStyle(Color.accentColor)
-                                .frame(width: 34)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("選擇檔案匯入（支援單選 / 多選）")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                Text(
-                                    normalizedCurrentFolder.isEmpty
-                                        ? "從「檔案」App、iCloud Drive 或外接隨身碟一次選取多本電子書"
-                                        : "匯入後將自動放入「\(FolderPaths.nameOf(normalizedCurrentFolder))」"
-                                )
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                        }
-                        .padding(14)
-                        .background(Color(uiColor: .secondarySystemFill))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
-                    .buttonStyle(.plain)
 
-                    Button {
+                    importOptionRow(
+                        icon: "folder.badge.plus",
+                        title: "選擇整個資料夾匯入",
+                        subtitle: "自動依該資料夾與內部子資料夾名稱建立對應書櫃資料夾，並自動略過重複書籍",
+                        palette: p
+                    ) {
                         showImportSheet = false
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                             onImportFolderClick()
                         }
-                    } label: {
-                        HStack(spacing: 14) {
-                            Image(systemName: "folder.badge.plus")
-                                .font(.title2)
-                                .foregroundStyle(Color.accentColor)
-                                .frame(width: 34)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("選擇整個資料夾匯入")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                Text("自動依該資料夾與內部子資料夾名稱建立對應書櫃資料夾，並自動略過重複書籍")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                        }
-                        .padding(14)
-                        .background(Color(uiColor: .secondarySystemFill))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
-                    .buttonStyle(.plain)
 
-                    Button {
+                    importOptionRow(
+                        icon: "arrow.triangle.2.circlepath.doc.on.clipboard",
+                        title: "掃描「檔案 → Readify」資料夾",
+                        subtitle: "透過 Mac Finder 檔案共享或「檔案」App 放入 Readify 根目錄的書籍可一鍵匯入",
+                        palette: p
+                    ) {
                         showImportSheet = false
                         onScanFilesAppClick()
-                    } label: {
-                        HStack(spacing: 14) {
-                            Image(systemName: "arrow.triangle.2.circlepath.doc.on.clipboard")
-                                .font(.title2)
-                                .foregroundStyle(Color.accentColor)
-                                .frame(width: 34)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("掃描「檔案 → Readify」資料夾")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                Text("透過 Mac Finder 檔案共享或「檔案」App 放入 Readify 根目錄的書籍可一鍵匯入")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                        }
-                        .padding(14)
-                        .background(Color(uiColor: .secondarySystemFill))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
-                    .buttonStyle(.plain)
                 }
                 .padding(20)
             }
+            .background(p.background.ignoresSafeArea())
             .navigationTitle("匯入電子書 / 管理資料夾")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1450,38 +1560,73 @@ struct BookshelfScreen: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func importOptionRow(
+        icon: String,
+        title: String,
+        subtitle: String,
+        palette p: ReadifyPalette,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                Image(systemName: icon)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(p.isEInk ? p.textPrimary : p.primary)
+                    .frame(width: 40, height: 40)
+                    .background(p.surfaceContainer)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(p.textPrimary)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(p.textSecondary)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(p.textSecondary)
+            }
+            .padding(14)
+            .background(p.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(p.border, lineWidth: p.borderWidth)
+            )
+        }
+        .buttonStyle(.plain)
     }
 }
 
-// MARK: - Grid Card & List Row
+// MARK: - Editorial Grid Cards & List Rows
 
 private struct FolderGridCardView: View {
     let folder: ShelfFolderEntry
     let repository: AppRepository
     let coverSize: ShelfCoverSize
     let eInkMode: Bool
+    let palette: ReadifyPalette
     let showMenuButton: Bool
     let onTap: () -> Void
-    let onLongPress: () -> Void
     let onMoreTap: () -> Void
 
     private var titleFont: Font {
         switch coverSize {
-        case .COMPACT:
-            return .caption.weight(.semibold)
-        case .STANDARD, .MEDIUM:
-            return .footnote.weight(.semibold)
-        case .LARGE, .EXTRA_LARGE:
-            return .subheadline.weight(.bold)
+        case .COMPACT: return .caption.weight(.semibold)
+        case .STANDARD, .MEDIUM: return .footnote.weight(.semibold)
+        case .LARGE, .EXTRA_LARGE: return .subheadline.weight(.bold)
         }
     }
 
     private var subtitleFont: Font {
         switch coverSize {
-        case .LARGE, .EXTRA_LARGE:
-            return .caption
-        default:
-            return .caption2
+        case .LARGE, .EXTRA_LARGE: return .caption
+        default: return .caption2
         }
     }
 
@@ -1492,12 +1637,13 @@ private struct FolderGridCardView: View {
                 .aspectRatio(0.70, contentMode: .fit)
                 .overlay {
                     ZStack {
-                        (eInkMode ? Color.white : Color(uiColor: UIColor(hex: 0x1E293B)))
+                        palette.surfaceContainer
 
                         FolderCoverCollageView(
                             previewBooks: folder.previewBooks,
                             repository: repository,
                             eInkMode: eInkMode,
+                            palette: palette,
                             compact: false
                         )
                         .padding(8)
@@ -1511,16 +1657,16 @@ private struct FolderGridCardView: View {
                                     Text(folder.directSubfolderCount > 0 ? "資料夾·\(folder.directSubfolderCount)" : "資料夾")
                                         .font(.system(size: coverSize == .EXTRA_LARGE ? 11 : 10, weight: .semibold))
                                 }
-                                .foregroundStyle(.white)
+                                .foregroundStyle(eInkMode ? Color.white : Color.white)
                                 .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(eInkMode ? Color.black : Color(uiColor: UIColor(hex: 0xD97706)).opacity(0.92))
-                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                                .padding(.vertical, 2.5)
+                                .background(eInkMode ? Color.black : palette.accentAmber)
+                                .clipShape(RoundedRectangle(cornerRadius: 5))
                                 Spacer()
                             }
                             Spacer()
                         }
-                        .padding(4)
+                        .padding(5)
 
                         // Bottom-right count / all-read badge
                         VStack {
@@ -1529,24 +1675,24 @@ private struct FolderGridCardView: View {
                                 Spacer()
                                 Text(folder.allFinishedRead ? "已讀 · \(folder.totalBooksCount) 本" : "\(folder.totalBooksCount) 本")
                                     .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle((eInkMode && !folder.allFinishedRead) ? .black : .white)
+                                    .foregroundStyle((eInkMode && !folder.allFinishedRead) ? Color.black : Color.white)
                                     .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
+                                    .padding(.vertical, 2.5)
                                     .background(
                                         folder.allFinishedRead
-                                            ? (eInkMode ? Color.black : Color(uiColor: UIColor(hex: 0x15803D)).opacity(0.92))
-                                            : (eInkMode ? Color.white : Color.black.opacity(0.76))
+                                            ? (eInkMode ? Color.black : palette.controlTint)
+                                            : (eInkMode ? Color.white : Color.black.opacity(0.72))
                                     )
                                     .clipShape(RoundedRectangle(cornerRadius: 5))
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 5)
-                                            .stroke((eInkMode && !folder.allFinishedRead) ? Color.black : .clear, lineWidth: 1)
+                                            .strokeBorder((eInkMode && !folder.allFinishedRead) ? Color.black : Color.clear, lineWidth: 1)
                                     )
-                                    .padding(4)
+                                    .padding(5)
                             }
                         }
 
-                        // Top-right folder menu button
+                        // Top-right folder menu button (scrimmed, 38pt touch area)
                         if showMenuButton {
                             VStack {
                                 HStack {
@@ -1554,13 +1700,20 @@ private struct FolderGridCardView: View {
                                     Button(action: onMoreTap) {
                                         Image(systemName: "ellipsis")
                                             .font(.system(size: 13, weight: .bold))
-                                            .foregroundStyle(.white)
-                                            .frame(width: 26, height: 26)
-                                            .background(Color.black.opacity(0.55))
+                                            .foregroundStyle(eInkMode ? Color.black : Color.white)
+                                            .frame(width: 28, height: 28)
+                                            .background(eInkMode ? Color.white : Color.black.opacity(0.62))
                                             .clipShape(Circle())
+                                            .overlay(
+                                                Circle().strokeBorder(
+                                                    eInkMode ? Color.black : Color.white.opacity(0.28),
+                                                    lineWidth: eInkMode ? 1.2 : 0.7
+                                                )
+                                            )
+                                            .frame(width: 38, height: 38)
+                                            .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
-                                    .padding(5)
                                 }
                                 Spacer()
                             }
@@ -1570,12 +1723,13 @@ private struct FolderGridCardView: View {
                 .clipShape(RoundedRectangle(cornerRadius: radius))
                 .overlay(
                     RoundedRectangle(cornerRadius: radius)
-                        .stroke(eInkMode ? Color.black : Color.secondary.opacity(0.32), lineWidth: eInkMode ? 1.5 : 0.8)
+                        .strokeBorder(palette.border, lineWidth: eInkMode ? 1.35 : 0.9)
                 )
+                .shadow(color: eInkMode ? .clear : .black.opacity(0.08), radius: 5, y: 2)
 
             Text(folder.name)
                 .font(titleFont)
-                .foregroundStyle(eInkMode ? .black : .primary)
+                .foregroundStyle(palette.textPrimary)
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
 
@@ -1585,12 +1739,11 @@ private struct FolderGridCardView: View {
                     : "\(folder.totalBooksCount) 本書"
             )
             .font(subtitleFont)
-            .foregroundStyle(eInkMode ? .black.opacity(0.7) : .secondary)
+            .foregroundStyle(palette.textSecondary)
             .lineLimit(1)
         }
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
-        .onLongPressGesture(perform: onLongPress)
     }
 }
 
@@ -1598,38 +1751,39 @@ private struct FolderListRowView: View {
     let folder: ShelfFolderEntry
     let repository: AppRepository
     let eInkMode: Bool
+    let palette: ReadifyPalette
     let showMenuButton: Bool
     let onTap: () -> Void
-    let onLongPress: () -> Void
     let onMoreTap: () -> Void
 
     var body: some View {
         HStack(spacing: 12) {
             ZStack {
-                (eInkMode ? Color.white : Color(uiColor: UIColor(hex: 0x1E293B)))
+                palette.surfaceContainer
                 FolderCoverCollageView(
                     previewBooks: folder.previewBooks,
                     repository: repository,
                     eInkMode: eInkMode,
+                    palette: palette,
                     compact: true
                 )
                 .padding(3)
             }
-            .frame(width: 48, height: 66)
+            .frame(width: 50, height: 68)
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(
                 RoundedRectangle(cornerRadius: 6)
-                    .stroke(eInkMode ? Color.black : Color.clear, lineWidth: 1)
+                    .strokeBorder(palette.border, lineWidth: palette.borderWidth)
             )
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 5) {
                     Image(systemName: "folder.fill")
                         .font(.subheadline)
-                        .foregroundStyle(eInkMode ? .black : Color(uiColor: UIColor(hex: 0xD97706)))
+                        .foregroundStyle(eInkMode ? Color.black : palette.accentAmber)
                     Text(folder.name)
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(eInkMode ? .black : .primary)
+                        .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
                 }
 
@@ -1638,42 +1792,45 @@ private struct FolderListRowView: View {
                     : "資料夾 · 共 \(folder.totalBooksCount) 本"
                 Text(subText)
                     .font(.caption)
-                    .foregroundStyle(eInkMode ? .black.opacity(0.7) : .secondary)
+                    .foregroundStyle(palette.textSecondary)
                     .lineLimit(1)
             }
 
-            Spacer()
+            Spacer(minLength: 4)
 
             if folder.allFinishedRead {
                 Text("已讀")
                     .font(.caption2.weight(.bold))
-                    .foregroundStyle(eInkMode ? .white : Color(uiColor: UIColor(hex: 0x166534)))
+                    .foregroundStyle(palette.onPrimaryContainer)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(eInkMode ? Color.black : Color(uiColor: UIColor(hex: 0xDCFCE7)))
+                    .background(palette.primaryContainer)
                     .clipShape(Capsule())
+                    .overlay(
+                        Capsule().strokeBorder(eInkMode ? Color.black : Color.clear, lineWidth: 1)
+                    )
             }
 
             if showMenuButton {
                 Button(action: onMoreTap) {
                     Image(systemName: "ellipsis")
-                        .font(.body)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 32, height: 32)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(palette.textSecondary)
+                        .frame(width: 40, height: 40)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(10)
-        .background(eInkMode ? Color.white : Color(uiColor: .secondarySystemGroupedBackground))
+        .padding(11)
+        .background(palette.surface)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(
             RoundedRectangle(cornerRadius: 12)
-                .stroke(eInkMode ? Color.black : Color.secondary.opacity(0.2), lineWidth: 1)
+                .strokeBorder(palette.border, lineWidth: palette.borderWidth)
         )
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
-        .onLongPressGesture(perform: onLongPress)
     }
 }
 
@@ -1681,6 +1838,7 @@ private struct FolderCoverCollageView: View {
     let previewBooks: [BookItem]
     let repository: AppRepository
     let eInkMode: Bool
+    let palette: ReadifyPalette
     let compact: Bool
 
     var body: some View {
@@ -1688,11 +1846,11 @@ private struct FolderCoverCollageView: View {
             ZStack {
                 Color.clear
                 Image(systemName: "folder.fill")
-                    .font(.system(size: compact ? 22 : 40))
-                    .foregroundStyle(eInkMode ? Color.black.opacity(0.45) : Color(uiColor: UIColor(hex: 0xFBBF24)))
+                    .font(.system(size: compact ? 22 : 38))
+                    .foregroundStyle(eInkMode ? Color.black.opacity(0.5) : palette.accentAmber)
             }
         } else {
-            let gap: CGFloat = compact ? 2 : 5
+            let gap: CGFloat = compact ? 2 : 4.5
             let cellRadius: CGFloat = compact ? 2 : 4
             VStack(spacing: gap) {
                 ForEach(0..<2, id: \.self) { row in
@@ -1702,18 +1860,26 @@ private struct FolderCoverCollageView: View {
                             GeometryReader { geo in
                                 if idx < previewBooks.count {
                                     let b = previewBooks[idx]
-                                    BookCoverView(
+                                    BookCoverArtworkView(
                                         title: b.title,
+                                        author: b.author,
                                         coverURL: repository.resolveCoverFileURL(b),
-                                        eInkMode: eInkMode
+                                        eInkMode: eInkMode,
+                                        maxPixelSize: compact ? 140 : 240,
+                                        showSpineCrease: false,
+                                        compact: true
                                     )
                                     .frame(width: geo.size.width, height: geo.size.height)
                                     .clipped()
                                 } else {
-                                    eInkMode ? Color(white: 0.94) : Color.white.opacity(0.08)
+                                    palette.background.opacity(eInkMode ? 1.0 : 0.65)
                                 }
                             }
                             .clipShape(RoundedRectangle(cornerRadius: cellRadius))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: cellRadius)
+                                    .strokeBorder(eInkMode ? Color.black.opacity(0.6) : palette.border.opacity(0.5), lineWidth: 0.6)
+                            )
                         }
                     }
                 }
@@ -1728,10 +1894,10 @@ private struct BookGridCardView: View {
     let coverURL: URL?
     let coverSize: ShelfCoverSize
     let eInkMode: Bool
+    let palette: ReadifyPalette
     let isSelectionMode: Bool
     let isSelected: Bool
     let onTap: () -> Void
-    let onLongPress: () -> Void
     let onMoreTap: () -> Void
 
     private var formatBadgeLabel: String {
@@ -1743,21 +1909,16 @@ private struct BookGridCardView: View {
 
     private var titleFont: Font {
         switch coverSize {
-        case .COMPACT:
-            return .caption.weight(.medium)
-        case .STANDARD, .MEDIUM:
-            return .footnote.weight(.medium)
-        case .LARGE, .EXTRA_LARGE:
-            return .subheadline.weight(.semibold)
+        case .COMPACT: return .caption.weight(.semibold)
+        case .STANDARD, .MEDIUM: return .footnote.weight(.semibold)
+        case .LARGE, .EXTRA_LARGE: return .subheadline.weight(.semibold)
         }
     }
 
     private var authorFont: Font {
         switch coverSize {
-        case .LARGE, .EXTRA_LARGE:
-            return .caption
-        default:
-            return .caption2
+        case .LARGE, .EXTRA_LARGE: return .caption
+        default: return .caption2
         }
     }
 
@@ -1768,60 +1929,98 @@ private struct BookGridCardView: View {
                 .aspectRatio(0.70, contentMode: .fit)
                 .overlay {
                     ZStack {
-                        BookCoverView(title: book.title, coverURL: coverURL, eInkMode: eInkMode)
+                        BookCoverArtworkView(
+                            title: book.title,
+                            author: book.author,
+                            formatLabel: formatBadgeLabel,
+                            coverURL: coverURL,
+                            eInkMode: eInkMode,
+                            maxPixelSize: coverSize.targetCoverPixelSize,
+                            showSpineCrease: true,
+                            compact: false
+                        )
 
                         if isSelected && !eInkMode {
-                            Color.accentColor.opacity(0.22)
+                            palette.controlTint.opacity(0.22)
                         }
 
                         // Top-left format badge
                         VStack {
                             HStack {
                                 Text(formatBadgeLabel)
-                                    .font(.system(size: coverSize == .EXTRA_LARGE ? 11 : 10, weight: .semibold))
-                                    .foregroundStyle(.white)
+                                    .font(.system(size: coverSize == .EXTRA_LARGE ? 11 : 9.5, weight: .semibold))
+                                    .foregroundStyle(eInkMode ? Color.black : Color.white)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
-                                    .background(Color.black.opacity(0.72))
+                                    .background(eInkMode ? Color.white : Color.black.opacity(0.68))
                                     .clipShape(RoundedRectangle(cornerRadius: 4))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 4)
+                                            .strokeBorder(eInkMode ? Color.black : Color.white.opacity(0.18), lineWidth: eInkMode ? 1 : 0.5)
+                                    )
                                 Spacer()
                             }
                             Spacer()
                         }
-                        .padding(4)
+                        .padding(5)
 
-                        // Bottom-right read status badge
-                        VStack {
+                        // Bottom status badge + linear reading progress strip
+                        VStack(spacing: 0) {
                             Spacer()
                             HStack {
                                 Spacer()
-                                ReadStatusBadgeView(book: book, eInkMode: eInkMode)
+                                ReadStatusBadgeView(book: book, eInkMode: eInkMode, palette: palette)
+                            }
+                            .padding(.bottom, book.isInProgress ? 3 : 0)
+
+                            if book.isInProgress {
+                                GeometryReader { barGeo in
+                                    let ratio = CGFloat(min(1.0, max(0.04, book.readingProgress)))
+                                    ZStack(alignment: .leading) {
+                                        (eInkMode ? Color.white : Color.black.opacity(0.45))
+                                        (eInkMode ? Color.black : Color(uiColor: UIColor(hex: 0x5EC4B8)))
+                                            .frame(width: barGeo.size.width * ratio)
+                                    }
+                                    .overlay(alignment: .top) {
+                                        if eInkMode {
+                                            Rectangle().fill(Color.black).frame(height: 0.8)
+                                        }
+                                    }
+                                }
+                                .frame(height: 3.5)
                             }
                         }
 
-                        // Top-right selection or menu button
+                        // Top-right selection or scrimmed menu button (38×38pt hit area)
                         VStack {
                             HStack {
                                 Spacer()
                                 if isSelectionMode {
                                     Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                        .font(.system(size: 20))
-                                        .foregroundStyle(isSelected ? (eInkMode ? .black : Color.accentColor) : .gray)
+                                        .font(.system(size: 21, weight: .semibold))
+                                        .foregroundStyle(isSelected ? palette.controlTint : Color.gray)
                                         .padding(2)
-                                        .background(Color.white.opacity(0.92))
+                                        .background(Color.white.opacity(0.95))
                                         .clipShape(Circle())
                                         .padding(5)
                                 } else {
                                     Button(action: onMoreTap) {
                                         Image(systemName: "ellipsis")
                                             .font(.system(size: 13, weight: .bold))
-                                            .foregroundStyle(.white)
-                                            .frame(width: 26, height: 26)
-                                            .background(Color.black.opacity(0.50))
+                                            .foregroundStyle(eInkMode ? Color.black : Color.white)
+                                            .frame(width: 28, height: 28)
+                                            .background(eInkMode ? Color.white : Color.black.opacity(0.62))
                                             .clipShape(Circle())
+                                            .overlay(
+                                                Circle().strokeBorder(
+                                                    eInkMode ? Color.black : Color.white.opacity(0.28),
+                                                    lineWidth: eInkMode ? 1.2 : 0.7
+                                                )
+                                            )
+                                            .frame(width: 38, height: 38)
+                                            .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
-                                    .padding(5)
                                 }
                             }
                             Spacer()
@@ -1831,28 +2030,28 @@ private struct BookGridCardView: View {
                 .clipShape(RoundedRectangle(cornerRadius: radius))
                 .overlay(
                     RoundedRectangle(cornerRadius: radius)
-                        .stroke(borderColor, lineWidth: isSelected ? 2.5 : (eInkMode ? 1 : 0.4))
+                        .strokeBorder(borderColor, lineWidth: isSelected ? 2.5 : (eInkMode ? 1.25 : 0.8))
                 )
+                .shadow(color: eInkMode ? .clear : .black.opacity(0.10), radius: 6, y: 3)
 
             Text(book.title)
                 .font(titleFont)
-                .foregroundStyle(eInkMode ? .black : .primary)
+                .foregroundStyle(palette.textPrimary)
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
 
             Text(subtitleOverride ?? (book.author.isEmpty ? "未知作者" : book.author))
                 .font(authorFont)
-                .foregroundStyle(eInkMode ? .black.opacity(0.7) : .secondary)
+                .foregroundStyle(palette.textSecondary)
                 .lineLimit(1)
         }
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
-        .onLongPressGesture(perform: onLongPress)
     }
 
     private var borderColor: Color {
-        if isSelected { return eInkMode ? .black : Color.accentColor }
-        return eInkMode ? .black : Color.secondary.opacity(0.25)
+        if isSelected { return palette.controlTint }
+        return palette.border
     }
 }
 
@@ -1973,10 +2172,10 @@ private struct BookListRowView: View {
     var showFolderBadge: Bool = false
     let coverURL: URL?
     let eInkMode: Bool
+    let palette: ReadifyPalette
     let isSelectionMode: Bool
     let isSelected: Bool
     let onTap: () -> Void
-    let onLongPress: () -> Void
     let onMoreTap: () -> Void
 
     var body: some View {
@@ -1984,80 +2183,118 @@ private struct BookListRowView: View {
             if isSelectionMode {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                     .font(.title3)
-                    .foregroundStyle(isSelected ? (eInkMode ? .black : Color.accentColor) : .gray)
+                    .foregroundStyle(isSelected ? palette.controlTint : palette.textSecondary)
             }
 
-            BookCoverView(title: book.title, coverURL: coverURL, eInkMode: eInkMode)
-                .frame(width: 48, height: 66)
-                .clipShape(RoundedRectangle(cornerRadius: 4))
+            BookCoverArtworkView(
+                title: book.title,
+                author: book.author,
+                formatLabel: book.format.label,
+                coverURL: coverURL,
+                eInkMode: eInkMode,
+                maxPixelSize: 220,
+                showSpineCrease: true,
+                compact: true
+            )
+            .frame(width: 50, height: 70)
+            .clipShape(RoundedRectangle(cornerRadius: 5))
+            .overlay(
+                RoundedRectangle(cornerRadius: 5)
+                    .strokeBorder(palette.border, lineWidth: eInkMode ? 1.0 : 0.6)
+            )
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 5) {
                 Text(book.title)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(eInkMode ? .black : .primary)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
 
                 let folderPrefix = (showFolderBadge && !book.folderPath.isEmpty) ? "📁 \(book.folderPath) · " : ""
                 let tagsSuffix = book.tags.isEmpty ? "" : " · " + book.tags.map { "#\($0)" }.joined(separator: " ")
                 Text("\(folderPrefix)\(book.author.isEmpty ? "未知作者" : book.author) · \(book.format.label)\(tagsSuffix)")
                     .font(.caption)
-                    .foregroundStyle(eInkMode ? .black.opacity(0.7) : .secondary)
+                    .foregroundStyle(palette.textSecondary)
                     .lineLimit(1)
+
+                if book.isInProgress {
+                    GeometryReader { geo in
+                        let ratio = CGFloat(min(1.0, max(0.03, book.readingProgress)))
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(palette.surfaceContainer)
+                            Capsule().fill(palette.controlTint)
+                                .frame(width: geo.size.width * ratio)
+                        }
+                        .overlay {
+                            if eInkMode {
+                                Capsule().strokeBorder(Color.black, lineWidth: 0.7)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: 140)
+                    .frame(height: 4)
+                }
             }
 
-            Spacer()
+            Spacer(minLength: 4)
 
             if book.isMarkedOrFinishedRead {
                 Text("已讀")
                     .font(.caption2.weight(.bold))
-                    .foregroundStyle(eInkMode ? .white : Color(uiColor: UIColor(hex: 0x166534)))
+                    .foregroundStyle(palette.onPrimaryContainer)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(eInkMode ? Color.black : Color(uiColor: UIColor(hex: 0xDCFCE7)))
+                    .background(palette.primaryContainer)
                     .clipShape(Capsule())
+                    .overlay(
+                        Capsule().strokeBorder(eInkMode ? Color.black : Color.clear, lineWidth: 1)
+                    )
             } else if book.isInProgress {
                 Text("\(book.displayProgressPercent)%")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.primary)
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(palette.textPrimary)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Color(uiColor: .secondarySystemFill))
+                    .background(palette.surfaceContainer)
                     .clipShape(Capsule())
+                    .overlay(
+                        Capsule().strokeBorder(palette.border, lineWidth: eInkMode ? 1 : 0.6)
+                    )
             }
 
             if !isSelectionMode {
                 Button(action: onMoreTap) {
                     Image(systemName: "ellipsis")
-                        .font(.body)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 32, height: 32)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(palette.textSecondary)
+                        .frame(width: 40, height: 40)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(10)
+        .padding(11)
         .background(
             isSelected
-                ? (eInkMode ? Color(white: 0.93) : Color.accentColor.opacity(0.12))
-                : (eInkMode ? Color.white : Color(uiColor: .secondarySystemGroupedBackground))
+                ? (eInkMode ? palette.surfaceContainer : palette.primaryContainer.opacity(0.55))
+                : palette.surface
         )
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(
             RoundedRectangle(cornerRadius: 12)
-                .stroke(
-                    isSelected ? (eInkMode ? Color.black : Color.accentColor) : (eInkMode ? Color.black : Color.secondary.opacity(0.2)),
-                    lineWidth: isSelected ? 2 : 1
+                .strokeBorder(
+                    isSelected ? palette.controlTint : palette.border,
+                    lineWidth: isSelected ? 2 : palette.borderWidth
                 )
         )
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
-        .onLongPressGesture(perform: onLongPress)
     }
 }
 
 private struct ReadStatusBadgeView: View {
     let book: BookItem
     let eInkMode: Bool
+    let palette: ReadifyPalette
 
     var body: some View {
         if book.isMarkedOrFinishedRead {
@@ -2067,75 +2304,54 @@ private struct ReadStatusBadgeView: View {
                 Text("已讀")
                     .font(.system(size: 10, weight: .bold))
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(Color.white)
             .padding(.horizontal, 6)
-            .padding(.vertical, 3)
-            .background(eInkMode ? Color.black : Color(uiColor: UIColor(hex: 0x15803D)).opacity(0.92))
+            .padding(.vertical, 2.5)
+            .background(eInkMode ? Color.black : palette.controlTint.opacity(0.95))
             .clipShape(RoundedRectangle(cornerRadius: 5))
-            .padding(4)
+            .padding(5)
         } else if book.isInProgress {
             Text("\(book.displayProgressPercent)%")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(eInkMode ? .black : .white)
+                .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
+                .foregroundStyle(eInkMode ? Color.black : Color.white)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
-                .background(eInkMode ? Color.white : Color.black.opacity(0.76))
+                .background(eInkMode ? Color.white : Color.black.opacity(0.74))
                 .clipShape(RoundedRectangle(cornerRadius: 5))
                 .overlay(
                     RoundedRectangle(cornerRadius: 5)
-                        .stroke(eInkMode ? Color.black : .clear, lineWidth: 1)
+                        .strokeBorder(eInkMode ? Color.black : Color.white.opacity(0.16), lineWidth: eInkMode ? 1 : 0.5)
                 )
-                .padding(4)
+                .padding(5)
         }
     }
 }
 
-private struct BookCoverView: View {
-    let title: String
-    let coverURL: URL?
-    let eInkMode: Bool
-
-    var body: some View {
-        if let url = coverURL, let uiImg = UIImage(contentsOfFile: url.path) {
-            Image(uiImage: uiImg)
-                .resizable()
-                .scaledToFill()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipped()
-        } else {
-            ZStack {
-                (eInkMode ? Color.white : Color(uiColor: UIColor(hex: 0x334155)))
-                Text(title)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(eInkMode ? .black : Color(uiColor: UIColor(hex: 0xF8FAFC)))
-                    .multilineTextAlignment(.center)
-                    .lineLimit(4)
-                    .padding(8)
-            }
-        }
-    }
-}
-
-// MARK: - Dialog Sheets
+// MARK: - Dialog Sheets (E-Ink & ReadifyTheme Harmonized)
 
 private struct CreateFolderSheet: View {
     let parentFolderPath: String
+    let eInkMode: Bool
     let onCreate: (String) -> Void
 
     @State private var folderNameInput = ""
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
     private var sanitizedSegment: String {
         FolderPaths.sanitizeSegmentName(folderNameInput)
     }
 
     var body: some View {
+        let p = ReadifyTheme.palette(eInkMode: eInkMode, colorScheme: colorScheme)
         NavigationStack {
             Form {
                 Section(parentFolderPath.isEmpty ? "建立於：書架根目錄" : "建立於：📁 \(parentFolderPath)") {
                     TextField("例如：漫畫收藏、第一部", text: $folderNameInput)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(p.background.ignoresSafeArea())
             .navigationTitle(parentFolderPath.isEmpty ? "建立新資料夾" : "新增子資料夾")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2150,32 +2366,39 @@ private struct CreateFolderSheet: View {
                         }
                         dismiss()
                     }
+                    .fontWeight(.semibold)
                     .disabled(sanitizedSegment.isEmpty)
                 }
             }
         }
         .presentationDetents([.medium])
+        .presentationDragIndicator(.visible)
     }
 }
 
 private struct RenameFolderSheet: View {
     let folderPath: String
+    let eInkMode: Bool
     let onSave: (String) -> Void
 
     @State private var newNameInput = ""
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
     private var sanitizedSegment: String {
         FolderPaths.sanitizeSegmentName(newNameInput)
     }
 
     var body: some View {
+        let p = ReadifyTheme.palette(eInkMode: eInkMode, colorScheme: colorScheme)
         NavigationStack {
             Form {
                 Section("新資料夾名稱") {
                     TextField("輸入名稱", text: $newNameInput)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(p.background.ignoresSafeArea())
             .navigationTitle("重新命名資料夾")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2187,6 +2410,7 @@ private struct RenameFolderSheet: View {
                         onSave(sanitizedSegment)
                         dismiss()
                     }
+                    .fontWeight(.semibold)
                     .disabled(sanitizedSegment.isEmpty)
                 }
             }
@@ -2195,6 +2419,7 @@ private struct RenameFolderSheet: View {
             }
         }
         .presentationDetents([.medium])
+        .presentationDragIndicator(.visible)
     }
 }
 
@@ -2202,6 +2427,7 @@ private struct FolderManageSheet: View {
     let folderPath: String
     let booksInsideCount: Int
     let subfolderCount: Int
+    let eInkMode: Bool
     let onAddSubfolder: () -> Void
     let onRename: () -> Void
     let onMoveFolder: () -> Void
@@ -2209,24 +2435,27 @@ private struct FolderManageSheet: View {
     let onHardDelete: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let p = ReadifyTheme.palette(eInkMode: eInkMode, colorScheme: colorScheme)
         NavigationStack {
             Form {
                 Section {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("📁 \(FolderPaths.nameOf(folderPath))")
                             .font(.headline)
+                            .foregroundStyle(p.textPrimary)
                         Text("完整路徑：\(folderPath)")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(p.textSecondary)
                         Text(
                             subfolderCount > 0
                                 ? "包含 \(booksInsideCount) 本書籍 · \(subfolderCount) 個子資料夾"
                                 : "包含 \(booksInsideCount) 本書籍"
                         )
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(p.textSecondary)
                     }
                 }
 
@@ -2269,6 +2498,8 @@ private struct FolderManageSheet: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(p.background.ignoresSafeArea())
             .navigationTitle("管理資料夾")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2278,6 +2509,7 @@ private struct FolderManageSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }
 
@@ -2286,6 +2518,7 @@ private struct FolderDestinationPickerSheet: View {
     let allFolderPaths: [String]
     let initialSelectedPath: String
     let excludedSubtreePrefix: String?
+    let eInkMode: Bool
     let onCreateFolder: (String) -> Void
     let onConfirmDestination: (String) -> Void
 
@@ -2293,6 +2526,7 @@ private struct FolderDestinationPickerSheet: View {
     @State private var createdLocally: [String] = []
     @State private var newChildName: String = ""
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
     private var allowedFolders: [String] {
         let merged = Array(Set(allFolderPaths + createdLocally)).sorted(by: NaturalSort.lessThan)
@@ -2307,22 +2541,23 @@ private struct FolderDestinationPickerSheet: View {
     }
 
     var body: some View {
+        let p = ReadifyTheme.palette(eInkMode: eInkMode, colorScheme: colorScheme)
         NavigationStack {
             Form {
-                Section(selectedDest.isEmpty ? "目前選取：🏠 書架根目錄" : "目前選取：📁 \(selectedDest)") {
+                Section(selectedDest.isEmpty ? "目前選取：書架根目錄" : "目前選取：📁 \(selectedDest)") {
                     Button {
                         selectedDest = ""
                     } label: {
                         HStack {
-                            Image(systemName: "house.fill")
-                                .foregroundStyle(selectedDest.isEmpty ? Color.accentColor : .secondary)
+                            Image(systemName: "books.vertical.fill")
+                                .foregroundStyle(selectedDest.isEmpty ? p.primary : p.textSecondary)
                             Text("書架根目錄（外層書架）")
-                                .foregroundStyle(.primary)
+                                .foregroundStyle(p.textPrimary)
                                 .fontWeight(selectedDest.isEmpty ? .semibold : .regular)
                             Spacer()
                             if selectedDest.isEmpty {
                                 Image(systemName: "checkmark")
-                                    .foregroundStyle(Color.accentColor)
+                                    .foregroundStyle(p.primary)
                             }
                         }
                     }
@@ -2338,24 +2573,24 @@ private struct FolderDestinationPickerSheet: View {
                                     Color.clear.frame(width: CGFloat(depth - 1) * 14, height: 1)
                                     Image(systemName: "arrow.turn.down.right")
                                         .font(.caption2)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(p.textSecondary)
                                 }
                                 Image(systemName: "folder.fill")
-                                    .foregroundStyle(isPicked ? Color.accentColor : Color(uiColor: UIColor(hex: 0xD97706)))
+                                    .foregroundStyle(isPicked ? p.primary : p.accentAmber)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(FolderPaths.nameOf(path))
-                                        .foregroundStyle(.primary)
+                                        .foregroundStyle(p.textPrimary)
                                         .fontWeight(isPicked ? .semibold : .regular)
                                     if depth > 1 {
                                         Text(path)
                                             .font(.caption2)
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(p.textSecondary)
                                     }
                                 }
                                 Spacer()
                                 if isPicked {
                                     Image(systemName: "checkmark")
-                                        .foregroundStyle(Color.accentColor)
+                                        .foregroundStyle(p.primary)
                                 }
                             }
                         }
@@ -2378,6 +2613,8 @@ private struct FolderDestinationPickerSheet: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(p.background.ignoresSafeArea())
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2397,6 +2634,7 @@ private struct FolderDestinationPickerSheet: View {
                         onConfirmDestination(finalDest)
                         dismiss()
                     }
+                    .fontWeight(.semibold)
                 }
             }
             .onAppear {
@@ -2405,18 +2643,21 @@ private struct FolderDestinationPickerSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }
 
 private struct BatchTagEditorSheet: View {
     let selectedCount: Int
     let allAvailableTags: [String]
+    let eInkMode: Bool
     let onAddTags: ([String]) -> Void
     let onRemoveTags: ([String]) -> Void
 
     @State private var newTagInput = ""
     @State private var pickedTags: Set<String> = []
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
     private var combinedTags: [String] {
         let typed = newTagInput
@@ -2427,6 +2668,7 @@ private struct BatchTagEditorSheet: View {
     }
 
     var body: some View {
+        let p = ReadifyTheme.palette(eInkMode: eInkMode, colorScheme: colorScheme)
         NavigationStack {
             Form {
                 Section("輸入新標籤（多個可用逗號分隔）") {
@@ -2439,7 +2681,7 @@ private struct BatchTagEditorSheet: View {
                             HStack(spacing: 8) {
                                 ForEach(allAvailableTags, id: \.self) { tag in
                                     let active = pickedTags.contains(tag)
-                                    SelectableChip(label: "#\(tag)", selected: active) {
+                                    SelectableChip(label: "#\(tag)", selected: active, eInkMode: eInkMode, palette: p) {
                                         if active { pickedTags.remove(tag) }
                                         else { pickedTags.insert(tag) }
                                     }
@@ -2471,6 +2713,8 @@ private struct BatchTagEditorSheet: View {
                     .disabled(combinedTags.isEmpty)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(p.background.ignoresSafeArea())
             .navigationTitle("批次標籤（\(selectedCount) 本）")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2479,7 +2723,8 @@ private struct BatchTagEditorSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }
 
@@ -2487,6 +2732,7 @@ private struct SingleBookManageSheet: View {
     let book: BookItem
     let allAvailableTags: [String]
     let allFolderPaths: [String]
+    let eInkMode: Bool
     let onCreateFolder: (String) -> Void
     let onMoveToFolder: (String) -> Void
     let onSetReadStatus: (Bool) -> Void
@@ -2501,6 +2747,7 @@ private struct SingleBookManageSheet: View {
     @State private var isReadState: Bool = false
     @State private var isComicMode: Bool = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
     private func appendTypedTags() {
         let added = tagInput
@@ -2514,15 +2761,17 @@ private struct SingleBookManageSheet: View {
     }
 
     var body: some View {
+        let p = ReadifyTheme.palette(eInkMode: eInkMode, colorScheme: colorScheme)
         NavigationStack {
             Form {
                 Section {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(book.title)
                             .font(.headline)
+                            .foregroundStyle(p.textPrimary)
                         Text("作者：\(book.author.isEmpty ? "未知作者" : book.author) · \(book.format.label)")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(p.textSecondary)
                     }
                     HStack(spacing: 10) {
                         Button {
@@ -2533,7 +2782,7 @@ private struct SingleBookManageSheet: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(isReadState ? .green : .gray)
+                        .tint(isReadState ? p.controlTint : Color.gray)
 
                         Button {
                             isReadState = false
@@ -2550,7 +2799,7 @@ private struct SingleBookManageSheet: View {
                     HStack {
                         Label(
                             currentFolder.isEmpty ? "書架根目錄（未歸檔）" : currentFolder,
-                            systemImage: currentFolder.isEmpty ? "house" : "folder.fill"
+                            systemImage: currentFolder.isEmpty ? "books.vertical" : "folder.fill"
                         )
                         .font(.subheadline)
                         Spacer()
@@ -2565,7 +2814,7 @@ private struct SingleBookManageSheet: View {
                     if currentTags.isEmpty {
                         Text("目前無標籤")
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(p.textSecondary)
                     } else {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
@@ -2577,11 +2826,15 @@ private struct SingleBookManageSheet: View {
                                             Text("#\(tag)")
                                             Image(systemName: "xmark.circle.fill")
                                         }
-                                        .font(.caption.weight(.medium))
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(p.onPrimaryContainer)
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 5)
-                                        .background(Color.accentColor.opacity(0.15))
+                                        .background(p.primaryContainer)
                                         .clipShape(Capsule())
+                                        .overlay(
+                                            Capsule().strokeBorder(eInkMode ? Color.black : Color.clear, lineWidth: 1)
+                                        )
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -2602,13 +2855,11 @@ private struct SingleBookManageSheet: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
                                 ForEach(suggested, id: \.self) { tag in
-                                    Button("+#\(tag)") {
+                                    SelectableChip(label: "+#\(tag)", selected: false, eInkMode: eInkMode, palette: p) {
                                         if !currentTags.contains(tag) {
                                             currentTags.append(tag)
                                         }
                                     }
-                                    .font(.caption)
-                                    .buttonStyle(.bordered)
                                 }
                             }
                         }
@@ -2618,6 +2869,7 @@ private struct SingleBookManageSheet: View {
                 if [.EPUB, .MOBI, .AZW3].contains(book.format) {
                     Section("閱讀模式") {
                         Toggle("以漫畫圖片模式閱讀", isOn: $isComicMode)
+                            .tint(p.controlTint)
                             .onChange(of: isComicMode) { val in
                                 onUpdateContentType(val ? .COMIC : .TEXT)
                             }
@@ -2633,6 +2885,9 @@ private struct SingleBookManageSheet: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(p.background.ignoresSafeArea())
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("書籍管理")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2645,6 +2900,7 @@ private struct SingleBookManageSheet: View {
                         onUpdateTags(currentTags)
                         dismiss()
                     }
+                    .fontWeight(.semibold)
                 }
             }
             .sheet(isPresented: $showFolderPicker) {
@@ -2653,6 +2909,7 @@ private struct SingleBookManageSheet: View {
                     allFolderPaths: allFolderPaths,
                     initialSelectedPath: currentFolder,
                     excludedSubtreePrefix: nil,
+                    eInkMode: eInkMode,
                     onCreateFolder: onCreateFolder,
                     onConfirmDestination: { dest in
                         currentFolder = dest
@@ -2668,5 +2925,6 @@ private struct SingleBookManageSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }

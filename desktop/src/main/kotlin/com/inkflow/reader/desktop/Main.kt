@@ -1,10 +1,18 @@
 package com.inkflow.reader.desktop
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DriveFolderUpload
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -12,6 +20,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
@@ -19,11 +29,7 @@ import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.inkflow.reader.data.AppRepository
-import com.inkflow.reader.desktop.ui.BookshelfScreen
-import com.inkflow.reader.desktop.ui.CloudSyncScreen
-import com.inkflow.reader.desktop.ui.ComicFeedInput
-import com.inkflow.reader.desktop.ui.ReaderScreen
-import com.inkflow.reader.desktop.ui.UnifiedComicReaderScreen
+import com.inkflow.reader.desktop.ui.*
 import com.inkflow.reader.desktop.ui.extensions.ExtensionsHubScreen
 import com.inkflow.reader.desktop.ui.extensions.OnlineWorkScreen
 import com.inkflow.reader.desktop.ui.extensions.SourceBrowseScreen
@@ -40,47 +46,28 @@ import java.awt.datatransfer.DataFlavor
 import java.awt.dnd.DnDConstants
 import java.awt.dnd.DropTarget
 import java.awt.dnd.DropTargetAdapter
+import java.awt.dnd.DropTargetDragEvent
 import java.awt.dnd.DropTargetDropEvent
+import java.awt.dnd.DropTargetEvent
 import java.io.File
+import javax.swing.SwingUtilities
 import javax.swing.UIManager
 
-private val ReadifyLightScheme = lightColorScheme(
-    primary = Color(0xFF1A5B92),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFD6E6F7),
-    onPrimaryContainer = Color(0xFF0A2742),
-    secondary = Color(0xFF3E637A),
-    secondaryContainer = Color(0xFFDCE8F2),
-    onSecondaryContainer = Color(0xFF142A38),
-    background = Color(0xFFF7F9FC),
-    surface = Color.White
-)
+private sealed interface DesktopTopRoute {
+    data class OnlineReader(
+        val work: OnlineWorkRecord,
+        val chapter: OnlineChapterRecord,
+        val initialPage: Int
+    ) : DesktopTopRoute
 
-private val ReadifyDarkScheme = darkColorScheme(
-    primary = Color(0xFF7CC0FF),
-    onPrimary = Color(0xFF003258),
-    primaryContainer = Color(0xFF14456E),
-    onPrimaryContainer = Color(0xFFD6E8FF),
-    secondary = Color(0xFFA2C9E4),
-    secondaryContainer = Color(0xFF263E50),
-    onSecondaryContainer = Color(0xFFD4E6F5),
-    background = Color(0xFF111418),
-    surface = Color(0xFF181C21)
-)
-
-private val ReadifyEInkScheme = lightColorScheme(
-    primary = Color.Black,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFEAEAEA),
-    onPrimaryContainer = Color.Black,
-    secondary = Color(0xFF222222),
-    secondaryContainer = Color(0xFFF0F0F0),
-    onSecondaryContainer = Color.Black,
-    background = Color.White,
-    surface = Color.White,
-    onSurface = Color.Black,
-    onBackground = Color.Black
-)
+    data class LocalVisualReader(val book: BookItem) : DesktopTopRoute
+    data class LocalTextReader(val book: BookItem) : DesktopTopRoute
+    data class OnlineWorkDetail(val work: OnlineWorkRecord) : DesktopTopRoute
+    data class BrowseSource(val source: DesktopCatalogueSource) : DesktopTopRoute
+    data object ExtensionsHub : DesktopTopRoute
+    data object CloudSync : DesktopTopRoute
+    data object Bookshelf : DesktopTopRoute
+}
 
 fun main(args: Array<String>) {
     runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
@@ -124,6 +111,7 @@ fun main(args: Array<String>) {
 
         var isImporting by remember { mutableStateOf(false) }
         var statusBanner by remember { mutableStateOf<String?>(null) }
+        var isDragHovering by remember { mutableStateOf(false) }
 
         fun reloadShelfState() {
             books = repository.loadBooks()
@@ -306,13 +294,15 @@ fun main(args: Array<String>) {
             }
         }
 
+        val latestDropHandler by rememberUpdatedState(::handleDroppedOrPickedFiles)
+
         Window(
             onCloseRequest = {
                 extensionManager.rpcClient.shutdown()
                 exitApplication()
             },
             state = windowState,
-            title = "Readify v1.4.0.1 — 跨平台電子書與漫畫閱讀器",
+            title = "Readify v1.5.0 — 跨平台電子書與漫畫閱讀器",
             icon = appIconPainter,
             onKeyEvent = { evt ->
                 if (evt.type == KeyEventType.KeyDown && evt.key == Key.DirectionLeft && evt.isAltPressed) {
@@ -324,14 +314,39 @@ fun main(args: Array<String>) {
                 } else false
             }
         ) {
-            // Configure minimum window size (1/3 of previous 860 width -> 280) & native OS Drag-and-Drop target once
+            // Configure minimum window size (280x320) & interactive native OS Drag-and-Drop target
             LaunchedEffect(window) {
                 window.minimumSize = Dimension(280, 320)
                 window.dropTarget = DropTarget(
                     window,
                     DnDConstants.ACTION_COPY,
                     object : DropTargetAdapter() {
+                        override fun dragEnter(dtde: DropTargetDragEvent) {
+                            if (dtde.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) {
+                                dtde.acceptDrag(DnDConstants.ACTION_COPY)
+                                SwingUtilities.invokeLater { isDragHovering = true }
+                            } else {
+                                dtde.rejectDrag()
+                            }
+                        }
+
+                        override fun dragOver(dtde: DropTargetDragEvent) {
+                            if (dtde.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) {
+                                dtde.acceptDrag(DnDConstants.ACTION_COPY)
+                                if (!isDragHovering) {
+                                    SwingUtilities.invokeLater { isDragHovering = true }
+                                }
+                            } else {
+                                dtde.rejectDrag()
+                            }
+                        }
+
+                        override fun dragExit(dte: DropTargetEvent) {
+                            SwingUtilities.invokeLater { isDragHovering = false }
+                        }
+
                         override fun drop(dtde: DropTargetDropEvent) {
+                            SwingUtilities.invokeLater { isDragHovering = false }
                             runCatching {
                                 dtde.acceptDrop(DnDConstants.ACTION_COPY)
                                 val transferable = dtde.transferable
@@ -341,7 +356,9 @@ fun main(args: Array<String>) {
                                         ?.filterIsInstance<File>()
                                         .orEmpty()
                                     if (dropped.isNotEmpty()) {
-                                        handleDroppedOrPickedFiles(dropped, "拖放匯入")
+                                        SwingUtilities.invokeLater {
+                                            latestDropHandler(dropped, "拖放匯入")
+                                        }
                                     }
                                     dtde.dropComplete(true)
                                 } else {
@@ -357,210 +374,292 @@ fun main(args: Array<String>) {
             }
 
             val systemDark = isSystemInDarkTheme()
-            val colorScheme = when {
-                settings.eInkMode -> ReadifyEInkScheme
-                settings.isEffectiveDarkTheme(systemDark) -> ReadifyDarkScheme
-                else -> ReadifyLightScheme
+            val curOnlineReader = activeOnlineReader
+            val curBook = activeBook
+            val curOnlineWork = activeOnlineWork
+            val curBrowseSource = activeBrowseSource
+
+            val currentRoute: DesktopTopRoute = when {
+                curOnlineReader != null -> DesktopTopRoute.OnlineReader(
+                    curOnlineReader.first,
+                    curOnlineReader.second,
+                    curOnlineReader.third
+                )
+                curBook != null -> {
+                    val isVisualComicOrPdf = when (curBook.format) {
+                        BookFormat.CBZ, BookFormat.CBR, BookFormat.ZIP -> true
+                        BookFormat.PDF -> !settings.pdfReflowMode
+                        BookFormat.EPUB, BookFormat.MOBI, BookFormat.AZW3 -> curBook.contentType == BookContentType.COMIC
+                        else -> false
+                    }
+                    if (isVisualComicOrPdf) {
+                        DesktopTopRoute.LocalVisualReader(curBook)
+                    } else {
+                        DesktopTopRoute.LocalTextReader(curBook)
+                    }
+                }
+                curOnlineWork != null -> DesktopTopRoute.OnlineWorkDetail(curOnlineWork)
+                curBrowseSource != null -> DesktopTopRoute.BrowseSource(curBrowseSource)
+                showExtensionsHub -> DesktopTopRoute.ExtensionsHub
+                showCloudSync -> DesktopTopRoute.CloudSync
+                else -> DesktopTopRoute.Bookshelf
             }
 
-            MaterialTheme(colorScheme = colorScheme) {
-                Surface(modifier = Modifier) {
-                    val curOnlineReader = activeOnlineReader
-                    val curBook = activeBook
-                    val curOnlineWork = activeOnlineWork
-                    val curBrowseSource = activeBrowseSource
-
-                    when {
-                        curOnlineReader != null -> {
-                            val (work, ch, initPg) = curOnlineReader
-                            val freshWork = onlineWorksMap[work.workKey] ?: work
-                            UnifiedComicReaderScreen(
-                                input = ComicFeedInput.OnlineChapter(freshWork, ch, initPg),
-                                settings = settings,
-                                onUpdateSettings = ::updateAndSaveSettings,
-                                onSaveOnlineProgress = { wk, chUrl, pg, count ->
-                                    onlineRepository.saveChapterProgress(wk, chUrl, pg, count, repository)
-                                },
-                                onSwitchOnlineChapter = { nextChapter ->
-                                    val savedPg = freshWork.chapterProgress[nextChapter.url]?.takeIf { !it.read }?.lastPageRead ?: 0
-                                    activeOnlineReader = Triple(freshWork, nextChapter, savedPg)
-                                },
-                                onBack = {
-                                    activeOnlineReader = null
-                                    reloadShelfState()
-                                    triggerPostExitAutoSync()
+            ReadifyAppTheme(settings = settings, systemDark = systemDark) {
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Crossfade(
+                            targetState = currentRoute,
+                            animationSpec = tween(durationMillis = if (settings.eInkMode) 0 else 150),
+                            label = "DesktopScreenCrossfade"
+                        ) { route ->
+                            when (route) {
+                                is DesktopTopRoute.OnlineReader -> {
+                                    val freshWork = onlineWorksMap[route.work.workKey] ?: route.work
+                                    UnifiedComicReaderScreen(
+                                        input = ComicFeedInput.OnlineChapter(freshWork, route.chapter, route.initialPage),
+                                        settings = settings,
+                                        onUpdateSettings = ::updateAndSaveSettings,
+                                        onSaveOnlineProgress = { wk, chUrl, pg, count ->
+                                            onlineRepository.saveChapterProgress(wk, chUrl, pg, count, repository)
+                                        },
+                                        onSwitchOnlineChapter = { nextChapter ->
+                                            val savedPg = freshWork.chapterProgress[nextChapter.url]?.takeIf { !it.read }?.lastPageRead ?: 0
+                                            activeOnlineReader = Triple(freshWork, nextChapter, savedPg)
+                                        },
+                                        onBack = {
+                                            activeOnlineReader = null
+                                            reloadShelfState()
+                                            triggerPostExitAutoSync()
+                                        }
+                                    )
                                 }
-                            )
-                        }
 
-                        curBook != null -> {
-                            val isVisualComicOrPdf = when (curBook.format) {
-                                BookFormat.CBZ, BookFormat.CBR, BookFormat.ZIP -> true
-                                BookFormat.PDF -> !settings.pdfReflowMode
-                                BookFormat.EPUB, BookFormat.MOBI, BookFormat.AZW3 -> curBook.contentType == BookContentType.COMIC
-                                else -> false
+                                is DesktopTopRoute.LocalVisualReader -> {
+                                    val targetBook = route.book
+                                    UnifiedComicReaderScreen(
+                                        input = ComicFeedInput.LocalBook(targetBook),
+                                        settings = settings,
+                                        onUpdateSettings = ::updateAndSaveSettings,
+                                        onSaveLocalProgress = { pg, frac ->
+                                            repository.updateVisualBookProgress(targetBook.id, pg, frac)
+                                        },
+                                        onSwitchPdfToReflow = if (targetBook.format == BookFormat.PDF) {
+                                            { updateAndSaveSettings(settings.copy(pdfReflowMode = true)) }
+                                        } else null,
+                                        onBack = {
+                                            activeBook = null
+                                            reloadShelfState()
+                                            triggerPostExitAutoSync()
+                                        }
+                                    )
+                                }
+
+                                is DesktopTopRoute.LocalTextReader -> {
+                                    val targetBook = route.book
+                                    ReaderScreen(
+                                        book = targetBook,
+                                        repository = repository,
+                                        settings = settings,
+                                        onUpdateSettings = ::updateAndSaveSettings,
+                                        onSwitchPdfToVisual = if (targetBook.format == BookFormat.PDF) {
+                                            { updateAndSaveSettings(settings.copy(pdfReflowMode = false)) }
+                                        } else null,
+                                        onBack = {
+                                            activeBook = null
+                                            reloadShelfState()
+                                            triggerPostExitAutoSync()
+                                        }
+                                    )
+                                }
+
+                                is DesktopTopRoute.OnlineWorkDetail -> {
+                                    OnlineWorkScreen(
+                                        initialWork = route.work,
+                                        repository = repository,
+                                        extensionManager = extensionManager,
+                                        onlineRepository = onlineRepository,
+                                        defaultShelfFolder = currentBookshelfFolder,
+                                        onReadChapter = { w, c, pg -> activeOnlineReader = Triple(w, c, pg) },
+                                        onShelfChanged = ::reloadShelfState,
+                                        onBack = {
+                                            activeOnlineWork = null
+                                            reloadShelfState()
+                                        }
+                                    )
+                                }
+
+                                is DesktopTopRoute.BrowseSource -> {
+                                    SourceBrowseScreen(
+                                        source = route.source,
+                                        extensionManager = extensionManager,
+                                        onlineRepository = onlineRepository,
+                                        onSelectWork = { w -> activeOnlineWork = w },
+                                        onBack = { activeBrowseSource = null }
+                                    )
+                                }
+
+                                DesktopTopRoute.ExtensionsHub -> {
+                                    ExtensionsHubScreen(
+                                        extensionManager = extensionManager,
+                                        onOpenSource = { src -> activeBrowseSource = src },
+                                        onBack = {
+                                            showExtensionsHub = false
+                                            reloadShelfState()
+                                        }
+                                    )
+                                }
+
+                                DesktopTopRoute.CloudSync -> {
+                                    CloudSyncScreen(
+                                        repository = repository,
+                                        syncManager = syncManager,
+                                        onBack = {
+                                            showCloudSync = false
+                                            reloadShelfState()
+                                            settings = repository.loadSettings()
+                                        },
+                                        onDataRestoredOrSynced = {
+                                            reloadShelfState()
+                                            settings = repository.loadSettings()
+                                        }
+                                    )
+                                }
+
+                                DesktopTopRoute.Bookshelf -> {
+                                    BookshelfScreen(
+                                        books = books,
+                                        onlineWorksMap = onlineWorksMap,
+                                        savedFolders = savedFolders,
+                                        currentFolder = currentBookshelfFolder,
+                                        onNavigateFolder = { currentBookshelfFolder = FolderPaths.normalize(it) },
+                                        settings = settings,
+                                        isImporting = isImporting,
+                                        statusBanner = statusBanner,
+                                        onDismissBanner = { statusBanner = null },
+                                        onImportFilesClick = {
+                                            scope.launch {
+                                                val picked = FileDialogs.pickBookFiles(window)
+                                                if (picked.isNotEmpty()) handleDroppedOrPickedFiles(picked, "檔案匯入")
+                                            }
+                                        },
+                                        onImportFolderClick = {
+                                            scope.launch {
+                                                val dir = FileDialogs.pickDirectory(window, "選擇要匯入的書籍或漫畫資料夾")
+                                                if (dir != null) handleDroppedOrPickedFiles(listOf(dir), "資料夾匯入")
+                                            }
+                                        },
+                                        onOpenBook = ::openShelfBook,
+                                        onOpenExtensionsHub = { showExtensionsHub = true },
+                                        onOpenCloudSync = { showCloudSync = true },
+                                        onUpdateSettings = ::updateAndSaveSettings,
+                                        onCreateFolder = { path ->
+                                            repository.createFolder(path)
+                                            reloadShelfState()
+                                        },
+                                        onRenameFolder = { oldPath, newName ->
+                                            val renamed = repository.renameFolder(oldPath, newName)
+                                            if (currentBookshelfFolder == oldPath) currentBookshelfFolder = renamed
+                                            reloadShelfState()
+                                        },
+                                        onMoveFolder = { oldPath, newParent ->
+                                            repository.moveFolder(oldPath, newParent)
+                                            reloadShelfState()
+                                        },
+                                        onDeleteFolder = { path, deleteBooks ->
+                                            repository.deleteFolder(path, deleteBooks)
+                                            if (FolderPaths.isInsideOrEqual(currentBookshelfFolder, path)) {
+                                                currentBookshelfFolder = FolderPaths.parentOf(path)
+                                            }
+                                            reloadShelfState()
+                                        },
+                                        onMoveBooksToFolder = { ids, dest ->
+                                            repository.moveBooksToFolder(ids, dest)
+                                            reloadShelfState()
+                                        },
+                                        onSetBooksReadStatus = { ids, isRead ->
+                                            repository.setBooksReadStatus(ids, isRead)
+                                            reloadShelfState()
+                                        },
+                                        onUpdateBookTags = { id, tags ->
+                                            repository.updateBookTags(id, tags)
+                                            reloadShelfState()
+                                        },
+                                        onAddBatchTags = { ids, tags ->
+                                            repository.addTagsToBooks(ids, tags)
+                                            reloadShelfState()
+                                        },
+                                        onToggleBookContentType = { b ->
+                                            val nextType = if (b.contentType == BookContentType.COMIC) BookContentType.TEXT else BookContentType.COMIC
+                                            repository.updateBookContentType(b.id, nextType)
+                                            reloadShelfState()
+                                        },
+                                        onDeleteBooks = { ids ->
+                                            repository.deleteBooks(ids)
+                                            reloadShelfState()
+                                        }
+                                    )
+                                }
                             }
-                            if (isVisualComicOrPdf) {
-                                UnifiedComicReaderScreen(
-                                    input = ComicFeedInput.LocalBook(curBook),
-                                    settings = settings,
-                                    onUpdateSettings = ::updateAndSaveSettings,
-                                    onSaveLocalProgress = { pg, frac ->
-                                        repository.updateVisualBookProgress(curBook.id, pg, frac)
-                                    },
-                                    onSwitchPdfToReflow = if (curBook.format == BookFormat.PDF) {
-                                        { updateAndSaveSettings(settings.copy(pdfReflowMode = true)) }
-                                    } else null,
-                                    onBack = {
-                                        activeBook = null
-                                        reloadShelfState()
-                                        triggerPostExitAutoSync()
+                        }
+
+                        // Interactive Drag-and-Drop Overlay
+                        if (isDragHovering) {
+                            val eInk = settings.eInkMode
+                            val targetFolderLabel = currentBookshelfFolder.ifEmpty { "書架根目錄" }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        if (eInk) Color.White.copy(alpha = 0.94f)
+                                        else MaterialTheme.colorScheme.scrim.copy(alpha = 0.42f)
+                                    )
+                                    .padding(20.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(if (eInk) 8.dp else 20.dp),
+                                    color = if (eInk) Color.White else MaterialTheme.colorScheme.surface,
+                                    tonalElevation = if (eInk) 0.dp else 8.dp,
+                                    shadowElevation = if (eInk) 0.dp else 16.dp,
+                                    border = BorderStroke(
+                                        width = if (eInk) 2.dp else 2.dp,
+                                        color = if (eInk) Color.Black else MaterialTheme.colorScheme.primary
+                                    ),
+                                    modifier = Modifier
+                                        .widthIn(max = 540.dp)
+                                        .fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 28.dp, vertical = 32.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.DriveFolderUpload,
+                                            contentDescription = null,
+                                            tint = if (eInk) Color.Black else MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(48.dp)
+                                        )
+                                        Text(
+                                            text = "放開滑鼠以匯入書籍、漫畫資料夾或 .apk 擴充套件 · 目標：$targetFolderLabel",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            textAlign = TextAlign.Center
+                                        )
+                                        Text(
+                                            text = "支援 EPUB · TXT · PDF · CBZ · CBR · ZIP · MOBI · AZW3 · 資料夾批次掃描",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            textAlign = TextAlign.Center
+                                        )
                                     }
-                                )
-                            } else {
-                                ReaderScreen(
-                                    book = curBook,
-                                    repository = repository,
-                                    settings = settings,
-                                    onUpdateSettings = ::updateAndSaveSettings,
-                                    onSwitchPdfToVisual = if (curBook.format == BookFormat.PDF) {
-                                        { updateAndSaveSettings(settings.copy(pdfReflowMode = false)) }
-                                    } else null,
-                                    onBack = {
-                                        activeBook = null
-                                        reloadShelfState()
-                                        triggerPostExitAutoSync()
-                                    }
-                                )
+                                }
                             }
-                        }
-
-                        curOnlineWork != null -> {
-                            OnlineWorkScreen(
-                                initialWork = curOnlineWork,
-                                repository = repository,
-                                extensionManager = extensionManager,
-                                onlineRepository = onlineRepository,
-                                defaultShelfFolder = currentBookshelfFolder,
-                                onReadChapter = { w, c, pg -> activeOnlineReader = Triple(w, c, pg) },
-                                onShelfChanged = ::reloadShelfState,
-                                onBack = {
-                                    activeOnlineWork = null
-                                    reloadShelfState()
-                                }
-                            )
-                        }
-
-                        curBrowseSource != null -> {
-                            SourceBrowseScreen(
-                                source = curBrowseSource,
-                                extensionManager = extensionManager,
-                                onlineRepository = onlineRepository,
-                                onSelectWork = { w -> activeOnlineWork = w },
-                                onBack = { activeBrowseSource = null }
-                            )
-                        }
-
-                        showExtensionsHub -> {
-                            ExtensionsHubScreen(
-                                extensionManager = extensionManager,
-                                onOpenSource = { src -> activeBrowseSource = src },
-                                onBack = {
-                                    showExtensionsHub = false
-                                    reloadShelfState()
-                                }
-                            )
-                        }
-
-                        showCloudSync -> {
-                            CloudSyncScreen(
-                                repository = repository,
-                                syncManager = syncManager,
-                                onBack = {
-                                    showCloudSync = false
-                                    reloadShelfState()
-                                    settings = repository.loadSettings()
-                                },
-                                onDataRestoredOrSynced = {
-                                    reloadShelfState()
-                                    settings = repository.loadSettings()
-                                }
-                            )
-                        }
-
-                        else -> {
-                            BookshelfScreen(
-                                books = books,
-                                onlineWorksMap = onlineWorksMap,
-                                savedFolders = savedFolders,
-                                currentFolder = currentBookshelfFolder,
-                                onNavigateFolder = { currentBookshelfFolder = FolderPaths.normalize(it) },
-                                settings = settings,
-                                isImporting = isImporting,
-                                statusBanner = statusBanner,
-                                onDismissBanner = { statusBanner = null },
-                                onImportFilesClick = {
-                                    scope.launch {
-                                        val picked = FileDialogs.pickBookFiles(window)
-                                        if (picked.isNotEmpty()) handleDroppedOrPickedFiles(picked, "檔案匯入")
-                                    }
-                                },
-                                onImportFolderClick = {
-                                    scope.launch {
-                                        val dir = FileDialogs.pickDirectory(window, "選擇要匯入的書籍或漫畫資料夾")
-                                        if (dir != null) handleDroppedOrPickedFiles(listOf(dir), "資料夾匯入")
-                                    }
-                                },
-                                onOpenBook = ::openShelfBook,
-                                onOpenExtensionsHub = { showExtensionsHub = true },
-                                onOpenCloudSync = { showCloudSync = true },
-                                onUpdateSettings = ::updateAndSaveSettings,
-                                onCreateFolder = { path ->
-                                    repository.createFolder(path)
-                                    reloadShelfState()
-                                },
-                                onRenameFolder = { oldPath, newName ->
-                                    val renamed = repository.renameFolder(oldPath, newName)
-                                    if (currentBookshelfFolder == oldPath) currentBookshelfFolder = renamed
-                                    reloadShelfState()
-                                },
-                                onMoveFolder = { oldPath, newParent ->
-                                    repository.moveFolder(oldPath, newParent)
-                                    reloadShelfState()
-                                },
-                                onDeleteFolder = { path, deleteBooks ->
-                                    repository.deleteFolder(path, deleteBooks)
-                                    if (FolderPaths.isInsideOrEqual(currentBookshelfFolder, path)) {
-                                        currentBookshelfFolder = FolderPaths.parentOf(path)
-                                    }
-                                    reloadShelfState()
-                                },
-                                onMoveBooksToFolder = { ids, dest ->
-                                    repository.moveBooksToFolder(ids, dest)
-                                    reloadShelfState()
-                                },
-                                onSetBooksReadStatus = { ids, isRead ->
-                                    repository.setBooksReadStatus(ids, isRead)
-                                    reloadShelfState()
-                                },
-                                onUpdateBookTags = { id, tags ->
-                                    repository.updateBookTags(id, tags)
-                                    reloadShelfState()
-                                },
-                                onAddBatchTags = { ids, tags ->
-                                    repository.addTagsToBooks(ids, tags)
-                                    reloadShelfState()
-                                },
-                                onToggleBookContentType = { b ->
-                                    val nextType = if (b.contentType == BookContentType.COMIC) BookContentType.TEXT else BookContentType.COMIC
-                                    repository.updateBookContentType(b.id, nextType)
-                                    reloadShelfState()
-                                },
-                                onDeleteBooks = { ids ->
-                                    repository.deleteBooks(ids)
-                                    reloadShelfState()
-                                }
-                            )
                         }
                     }
                 }

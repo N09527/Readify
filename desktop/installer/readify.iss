@@ -1,6 +1,6 @@
 ; Readify Windows x64 Installer Script (Inno Setup 6)
 #ifndef MyAppVersion
-  #define MyAppVersion "1.4.0.1"
+  #define MyAppVersion "1.5.0"
 #endif
 #ifndef SourceAppDir
   #define SourceAppDir "..\build\compose\binaries\main\app\Readify"
@@ -9,7 +9,7 @@
   #define OutputDirPath "..\..\dist"
 #endif
 #ifndef OutputExeBaseName
-  #define OutputExeBaseName "Readify-v1.4.0.1-windows-x64-setup"
+  #define OutputExeBaseName "Readify-v1.5.0-windows-x64-setup"
 #endif
 
 [Setup]

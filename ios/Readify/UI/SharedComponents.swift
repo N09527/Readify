@@ -1,6 +1,409 @@
+import ImageIO
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+
+// MARK: - Pine Ink & Archival Paper Semantic Theme Tokens
+
+struct ReadifyPalette: Equatable {
+    let isEInk: Bool
+    let isDark: Bool
+    let primary: Color
+    let onPrimary: Color
+    let controlTint: Color
+    let onControlTint: Color
+    let primaryContainer: Color
+    let onPrimaryContainer: Color
+    let background: Color
+    let surface: Color
+    let surfaceContainer: Color
+    let textPrimary: Color
+    let textSecondary: Color
+    let border: Color
+    let borderWidth: CGFloat
+    let accentAmber: Color
+    let success: Color
+    let danger: Color
+
+    static let light = ReadifyPalette(
+        isEInk: false,
+        isDark: false,
+        primary: Color(uiColor: UIColor(hex: 0x0D5C54)),
+        onPrimary: Color(uiColor: UIColor(hex: 0xFFFFFF)),
+        controlTint: Color(uiColor: UIColor(hex: 0x0D5C54)),
+        onControlTint: Color(uiColor: UIColor(hex: 0xFFFFFF)),
+        primaryContainer: Color(uiColor: UIColor(hex: 0xD4EBE8)),
+        onPrimaryContainer: Color(uiColor: UIColor(hex: 0x073B36)),
+        background: Color(uiColor: UIColor(hex: 0xFAF8F5)),
+        surface: Color(uiColor: UIColor(hex: 0xFFFFFF)),
+        surfaceContainer: Color(uiColor: UIColor(hex: 0xF1EEE8)),
+        textPrimary: Color(uiColor: UIColor(hex: 0x1B1F1E)),
+        textSecondary: Color(uiColor: UIColor(hex: 0x575E5C)),
+        border: Color(uiColor: UIColor(hex: 0xD6D2C9)),
+        borderWidth: 0.85,
+        accentAmber: Color(uiColor: UIColor(hex: 0x9A5B25)),
+        success: Color(uiColor: UIColor(hex: 0x146C43)),
+        danger: Color(uiColor: UIColor(hex: 0xB42318))
+    )
+
+    static let dark = ReadifyPalette(
+        isEInk: false,
+        isDark: true,
+        primary: Color(uiColor: UIColor(hex: 0x5EC4B8)),
+        onPrimary: Color(uiColor: UIColor(hex: 0x042E29)),
+        controlTint: Color(uiColor: UIColor(hex: 0x14847A)),
+        onControlTint: Color(uiColor: UIColor(hex: 0xFFFFFF)),
+        primaryContainer: Color(uiColor: UIColor(hex: 0x124B45)),
+        onPrimaryContainer: Color(uiColor: UIColor(hex: 0xC6F2EC)),
+        background: Color(uiColor: UIColor(hex: 0x111415)),
+        surface: Color(uiColor: UIColor(hex: 0x181C1E)),
+        surfaceContainer: Color(uiColor: UIColor(hex: 0x212729)),
+        textPrimary: Color(uiColor: UIColor(hex: 0xE3E6E5)),
+        textSecondary: Color(uiColor: UIColor(hex: 0x9AA3A1)),
+        border: Color(uiColor: UIColor(hex: 0x2E3638)),
+        borderWidth: 0.85,
+        accentAmber: Color(uiColor: UIColor(hex: 0xE5B583)),
+        success: Color(uiColor: UIColor(hex: 0x5DD39E)),
+        danger: Color(uiColor: UIColor(hex: 0xF97066))
+    )
+
+    static let sepia = ReadifyPalette(
+        isEInk: false,
+        isDark: false,
+        primary: Color(uiColor: UIColor(hex: 0x7D4E24)),
+        onPrimary: Color(uiColor: UIColor(hex: 0xFFFFFF)),
+        controlTint: Color(uiColor: UIColor(hex: 0x7D4E24)),
+        onControlTint: Color(uiColor: UIColor(hex: 0xFFFFFF)),
+        primaryContainer: Color(uiColor: UIColor(hex: 0xEADBC4)),
+        onPrimaryContainer: Color(uiColor: UIColor(hex: 0x3B2F23)),
+        background: Color(uiColor: UIColor(hex: 0xF5EFE0)),
+        surface: Color(uiColor: UIColor(hex: 0xEFE6D2)),
+        surfaceContainer: Color(uiColor: UIColor(hex: 0xE6DAC2)),
+        textPrimary: Color(uiColor: UIColor(hex: 0x3B2F23)),
+        textSecondary: Color(uiColor: UIColor(hex: 0x756452)),
+        border: Color(uiColor: UIColor(hex: 0xD3C3A8)),
+        borderWidth: 0.85,
+        accentAmber: Color(uiColor: UIColor(hex: 0x8C4F19)),
+        success: Color(uiColor: UIColor(hex: 0x2D6A4F)),
+        danger: Color(uiColor: UIColor(hex: 0xA61B1B))
+    )
+
+    static let eInk = ReadifyPalette(
+        isEInk: true,
+        isDark: false,
+        primary: Color.black,
+        onPrimary: Color.white,
+        controlTint: Color.black,
+        onControlTint: Color.white,
+        primaryContainer: Color(uiColor: UIColor(hex: 0xEDEDED)),
+        onPrimaryContainer: Color.black,
+        background: Color.white,
+        surface: Color.white,
+        surfaceContainer: Color(uiColor: UIColor(hex: 0xF7F7F7)),
+        textPrimary: Color.black,
+        textSecondary: Color(uiColor: UIColor(hex: 0x222222)),
+        border: Color.black,
+        borderWidth: 1.25,
+        accentAmber: Color.black,
+        success: Color.black,
+        danger: Color.black
+    )
+
+    static let visualStudio = ReadifyPalette(
+        isEInk: false,
+        isDark: true,
+        primary: Color(uiColor: UIColor(hex: 0x5EC4B8)),
+        onPrimary: Color(uiColor: UIColor(hex: 0x042E29)),
+        controlTint: Color(uiColor: UIColor(hex: 0x14847A)),
+        onControlTint: Color.white,
+        primaryContainer: Color(uiColor: UIColor(hex: 0x124B45)),
+        onPrimaryContainer: Color(uiColor: UIColor(hex: 0xC6F2EC)),
+        background: Color(uiColor: UIColor(hex: 0x0E1112)),
+        surface: Color(uiColor: UIColor(hex: 0x161A1C)),
+        surfaceContainer: Color(uiColor: UIColor(hex: 0x22282B)),
+        textPrimary: Color(uiColor: UIColor(hex: 0xF1F5F4)),
+        textSecondary: Color(uiColor: UIColor(hex: 0x9BA6A4)),
+        border: Color(uiColor: UIColor(hex: 0x2E3638)),
+        borderWidth: 0.85,
+        accentAmber: Color(uiColor: UIColor(hex: 0xE5B583)),
+        success: Color(uiColor: UIColor(hex: 0x5DD39E)),
+        danger: Color(uiColor: UIColor(hex: 0xF97066))
+    )
+}
+
+enum ReadifyTheme {
+    static func palette(eInkMode: Bool, colorScheme: ColorScheme) -> ReadifyPalette {
+        if eInkMode { return .eInk }
+        return colorScheme == .dark ? .dark : .light
+    }
+
+    static func readerPalette(for resolvedTheme: ReaderTheme) -> ReadifyPalette {
+        switch resolvedTheme {
+        case .EINK:
+            return .eInk
+        case .SEPIA:
+            return .sepia
+        case .NIGHT:
+            return .dark
+        case .SYSTEM, .DAY:
+            return .light
+        }
+    }
+
+    static func visualStudioPalette(eInkMode: Bool) -> ReadifyPalette {
+        eInkMode ? .eInk : .visualStudio
+    }
+}
+
+// MARK: - Async Downsampled Local Cover & Icon Cache
+
+final class LocalCoverImageCache: @unchecked Sendable {
+    static let shared = LocalCoverImageCache()
+
+    private let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 260
+        c.totalCostLimit = 84 * 1024 * 1024
+        return c
+    }()
+
+    private init() {}
+
+    private func makeKey(path: String, maxPixelSize: Int) -> NSString {
+        "\(path)#\(maxPixelSize)" as NSString
+    }
+
+    func cachedImage(forPath path: String, maxPixelSize: Int = 480) -> UIImage? {
+        cache.object(forKey: makeKey(path: path, maxPixelSize: maxPixelSize))
+    }
+
+    func loadImage(from url: URL, maxPixelSize: Int = 480) async -> UIImage? {
+        let path = url.path
+        let key = makeKey(path: path, maxPixelSize: maxPixelSize)
+        if let hit = cache.object(forKey: key) {
+            return hit
+        }
+
+        let decoded = await Task.detached(priority: .utility) { () -> UIImage? in
+            Self.decodeDownsampled(url: url, maxPixelSize: maxPixelSize)
+        }.value
+
+        if let decoded {
+            let cost = Int(decoded.size.width * decoded.scale * decoded.size.height * decoded.scale * 4)
+            cache.setObject(decoded, forKey: key, cost: max(1, cost))
+        }
+        return decoded
+    }
+
+    func loadImage(atPath path: String, maxPixelSize: Int = 128) async -> UIImage? {
+        guard !path.isEmpty else { return nil }
+        return await loadImage(from: URL(fileURLWithPath: path), maxPixelSize: maxPixelSize)
+    }
+
+    private static func decodeDownsampled(url: URL, maxPixelSize: Int) -> UIImage? {
+        let srcOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        if let src = CGImageSourceCreateWithURL(url as CFURL, srcOpts as CFDictionary) {
+            let thumbOpts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: max(64, maxPixelSize)
+            ]
+            if let cgImg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) {
+                return UIImage(cgImage: cgImg)
+            }
+        }
+        return UIImage(contentsOfFile: url.path)
+    }
+}
+
+// MARK: - Archival Book Cover Artwork & Spine Highlight
+
+struct BookSpineHighlightOverlay: View {
+    var eInkMode: Bool = false
+
+    var body: some View {
+        if !eInkMode {
+            GeometryReader { geo in
+                HStack(spacing: 0) {
+                    Color.white.opacity(0.28)
+                        .frame(width: 1.0)
+                    LinearGradient(
+                        colors: [
+                            Color.black.opacity(0.18),
+                            Color.black.opacity(0.03),
+                            Color.white.opacity(0.14),
+                            Color.clear
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: min(11, max(4, geo.size.width * 0.08)))
+                    Spacer(minLength: 0)
+                }
+            }
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+struct BookCoverArtworkView: View {
+    let title: String
+    var author: String = ""
+    var formatLabel: String? = nil
+    let coverURL: URL?
+    let eInkMode: Bool
+    var maxPixelSize: Int = 480
+    var showSpineCrease: Bool = true
+    var compact: Bool = false
+
+    @State private var loadedImage: UIImage?
+
+    private var immediateImage: UIImage? {
+        if let loadedImage { return loadedImage }
+        guard let url = coverURL else { return nil }
+        return LocalCoverImageCache.shared.cachedImage(forPath: url.path, maxPixelSize: maxPixelSize)
+    }
+
+    private var bookclothColors: (top: Color, bottom: Color, accent: Color) {
+        var hash: UInt64 = 5381
+        for byte in title.utf8 {
+            hash = ((hash << 5) &+ hash) &+ UInt64(byte)
+        }
+        let palettes: [(UInt32, UInt32, UInt32)] = [
+            (0x134E48, 0x0B332F, 0x9EDBD3), // Pine Ink
+            (0x233D5B, 0x15263B, 0xB8CEE8), // Indigo Archive
+            (0x5E3A2E, 0x3D241C, 0xE8C7B8), // Terracotta Cloth
+            (0x3B4938, 0x242F22, 0xC7D9C2), // Sage Moss
+            (0x4C3244, 0x2F1D2A, 0xDFC4D7), // Plum Silk
+            (0x5A462B, 0x3B2D1A, 0xE5D3B5)  // Aged Ochre
+        ]
+        let pick = palettes[Int(hash % UInt64(palettes.count))]
+        return (
+            Color(uiColor: UIColor(hex: pick.0)),
+            Color(uiColor: UIColor(hex: pick.1)),
+            Color(uiColor: UIColor(hex: pick.2))
+        )
+    }
+
+    var body: some View {
+        ZStack {
+            if let uiImg = immediateImage {
+                Image(uiImage: uiImg)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+                    .overlay {
+                        if showSpineCrease {
+                            BookSpineHighlightOverlay(eInkMode: eInkMode)
+                        }
+                    }
+            } else {
+                fallbackCover
+            }
+        }
+        .task(id: "\(coverURL?.path ?? "")#\(maxPixelSize)") {
+            guard let url = coverURL else {
+                loadedImage = nil
+                return
+            }
+            if let hit = LocalCoverImageCache.shared.cachedImage(forPath: url.path, maxPixelSize: maxPixelSize) {
+                loadedImage = hit
+                return
+            }
+            loadedImage = await LocalCoverImageCache.shared.loadImage(from: url, maxPixelSize: maxPixelSize)
+        }
+    }
+
+    @ViewBuilder
+    private var fallbackCover: some View {
+        if eInkMode {
+            ZStack {
+                Color.white
+                if !compact {
+                    RoundedRectangle(cornerRadius: 3)
+                        .strokeBorder(Color.black.opacity(0.65), lineWidth: 0.8)
+                        .padding(6)
+                }
+                VStack(spacing: compact ? 2 : 6) {
+                    if !compact, let fmt = formatLabel, !fmt.isEmpty {
+                        Text(fmt)
+                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(Color.black)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .overlay(Capsule().stroke(Color.black, lineWidth: 0.8))
+                    }
+                    Spacer(minLength: 2)
+                    Text(title)
+                        .font(.system(size: compact ? 10 : 12.5, weight: .semibold, design: .serif))
+                        .foregroundStyle(Color.black)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(compact ? 2 : 4)
+                        .padding(.horizontal, compact ? 4 : 10)
+                    Spacer(minLength: 2)
+                    if !compact && !author.isEmpty && author != "未知作者" {
+                        Text(author)
+                            .font(.system(size: 9.5, weight: .regular))
+                            .foregroundStyle(Color(uiColor: UIColor(hex: 0x222222)))
+                            .lineLimit(1)
+                            .padding(.horizontal, 10)
+                            .padding(.bottom, 4)
+                    }
+                }
+                .padding(.vertical, compact ? 4 : 8)
+            }
+        } else {
+            let tone = bookclothColors
+            ZStack {
+                LinearGradient(
+                    colors: [tone.top, tone.bottom],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+
+                if !compact {
+                    RoundedRectangle(cornerRadius: 4)
+                        .strokeBorder(tone.accent.opacity(0.32), lineWidth: 0.8)
+                        .padding(7)
+                }
+
+                VStack(spacing: compact ? 2 : 6) {
+                    if !compact {
+                        Rectangle()
+                            .fill(tone.accent.opacity(0.45))
+                            .frame(width: 22, height: 1.5)
+                            .padding(.top, 6)
+                    }
+                    Spacer(minLength: 2)
+                    Text(title)
+                        .font(.system(size: compact ? 10 : 12.5, weight: .semibold, design: .serif))
+                        .foregroundStyle(Color(uiColor: UIColor(hex: 0xFAF8F5)))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(compact ? 2 : 4)
+                        .padding(.horizontal, compact ? 4 : 11)
+                    Spacer(minLength: 2)
+                    if !compact && !author.isEmpty && author != "未知作者" {
+                        Text(author)
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(tone.accent.opacity(0.88))
+                            .lineLimit(1)
+                            .padding(.horizontal, 10)
+                            .padding(.bottom, 6)
+                    }
+                }
+                .padding(.vertical, compact ? 3 : 6)
+
+                if showSpineCrease {
+                    BookSpineHighlightOverlay(eInkMode: false)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Document Picker
 
 enum ActiveDocumentPicker: String, Identifiable {
     case bookFiles
@@ -73,16 +476,26 @@ struct DocumentPickerRepresentable: UIViewControllerRepresentable {
     }
 }
 
+// MARK: - Numeric Slider Control (with Stepper & iPhone Keyboard Dismiss)
+
 struct NumericSliderControl: View {
     let label: String
     let unit: String
     let value: Float
     let range: ClosedRange<Float>
     let decimals: Int
+    var step: Float? = nil
+    var eInkMode: Bool = false
+    var palette: ReadifyPalette? = nil
     let onValueChange: (Float) -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var textValue: String = ""
     @FocusState private var isFocused: Bool
+
+    private var activePalette: ReadifyPalette {
+        palette ?? ReadifyTheme.palette(eInkMode: eInkMode, colorScheme: colorScheme)
+    }
 
     private func formatVal(_ v: Float) -> String {
         if decimals == 0 {
@@ -102,23 +515,53 @@ struct NumericSliderControl: View {
         }
     }
 
+    private func stepBy(_ delta: Float) {
+        isFocused = false
+        let factor = powf(10.0, Float(decimals))
+        let raw = ((value + delta) * factor).rounded() / factor
+        let clamped = min(range.upperBound, max(range.lowerBound, raw))
+        onValueChange(clamped)
+        textValue = formatVal(clamped)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
+        let p = activePalette
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
                 Text(label)
                     .font(.subheadline.weight(.medium))
-                Spacer()
+                    .foregroundStyle(p.textPrimary)
+
+                Spacer(minLength: 6)
+
                 HStack(spacing: 6) {
+                    if let step {
+                        Button {
+                            stepBy(-step)
+                        } label: {
+                            Image(systemName: "minus")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(p.textPrimary)
+                                .frame(width: 30, height: 30)
+                                .background(p.surfaceContainer)
+                                .clipShape(Circle())
+                                .overlay(Circle().strokeBorder(p.border, lineWidth: p.borderWidth))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(value <= range.lowerBound)
+                    }
+
                     TextField("", text: $textValue)
                         .keyboardType(decimals > 0 ? .decimalPad : .numberPad)
                         .multilineTextAlignment(.center)
-                        .font(.subheadline.weight(.medium))
+                        .font(.subheadline.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(p.textPrimary)
                         .focused($isFocused)
-                        .frame(width: 72, height: 32)
-                        .background(Color(uiColor: .secondarySystemFill))
+                        .frame(width: 68, height: 32)
+                        .background(p.surfaceContainer)
                         .overlay(
                             RoundedRectangle(cornerRadius: 8)
-                                .stroke(isFocused ? Color.accentColor : Color.secondary.opacity(0.35), lineWidth: 1)
+                                .strokeBorder(isFocused ? p.controlTint : p.border, lineWidth: isFocused ? 1.5 : p.borderWidth)
                         )
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                         .onChange(of: textValue) { newVal in
@@ -134,9 +577,41 @@ struct NumericSliderControl: View {
                             if !focused { commitText() }
                         }
 
+                    if let step {
+                        Button {
+                            stepBy(step)
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(p.textPrimary)
+                                .frame(width: 30, height: 30)
+                                .background(p.surfaceContainer)
+                                .clipShape(Circle())
+                                .overlay(Circle().strokeBorder(p.border, lineWidth: p.borderWidth))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(value >= range.upperBound)
+                    }
+
                     Text(unit)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(p.textSecondary)
+
+                    if isFocused {
+                        Button {
+                            commitText()
+                            isFocused = false
+                        } label: {
+                            Text("完成")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(p.onControlTint)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(p.controlTint)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
 
@@ -152,6 +627,7 @@ struct NumericSliderControl: View {
                 ),
                 in: Double(range.lowerBound)...Double(range.upperBound)
             )
+            .tint(p.controlTint)
         }
         .onAppear {
             textValue = formatVal(value)
@@ -164,46 +640,189 @@ struct NumericSliderControl: View {
     }
 }
 
+// MARK: - Selectable Chip & Reusable Header / Empty / Action Components
+
 struct SelectableChip: View {
     let label: String
+    var systemImage: String? = nil
     let selected: Bool
     var eInkMode: Bool = false
+    var palette: ReadifyPalette? = nil
     let action: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var activePalette: ReadifyPalette {
+        palette ?? ReadifyTheme.palette(eInkMode: eInkMode, colorScheme: colorScheme)
+    }
+
     var body: some View {
+        let p = activePalette
         Button(action: action) {
-            Text(label)
-                .font(.caption.weight(selected ? .semibold : .regular))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .foregroundStyle(foregroundColor)
-                .background(backgroundColor)
-                .clipShape(Capsule())
-                .overlay(
-                    Capsule()
-                        .stroke(borderColor, lineWidth: 1)
-                )
+            HStack(spacing: 4) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
+                }
+                Text(label)
+                    .font(.caption.weight(selected ? .semibold : .medium))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .frame(minHeight: 33)
+            .foregroundStyle(selected ? p.onControlTint : p.textPrimary)
+            .background(selected ? p.controlTint : p.surfaceContainer)
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(selected ? p.controlTint : p.border, lineWidth: p.isEInk ? 1.25 : 0.85)
+            )
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
     }
+}
 
-    private var backgroundColor: Color {
-        if eInkMode {
-            return selected ? .black : .white
-        }
-        return selected ? Color.accentColor : Color(uiColor: .secondarySystemFill)
+struct HeaderIconButton: View {
+    let systemImage: String
+    let accessibilityTitle: String
+    var isActive: Bool = false
+    var showBadgeDot: Bool = false
+    var eInkMode: Bool = false
+    var palette: ReadifyPalette? = nil
+    var size: CGFloat = 40
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var activePalette: ReadifyPalette {
+        palette ?? ReadifyTheme.palette(eInkMode: eInkMode, colorScheme: colorScheme)
     }
 
-    private var foregroundColor: Color {
-        if eInkMode {
-            return selected ? .white : .black
+    var body: some View {
+        let p = activePalette
+        Button(action: action) {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 16.5, weight: isActive ? .semibold : .medium))
+                    .foregroundStyle(isActive ? p.onControlTint : p.textPrimary)
+                    .frame(width: size, height: size)
+                    .background(isActive ? p.controlTint : p.surfaceContainer)
+                    .clipShape(Circle())
+                    .overlay(
+                        Circle()
+                            .strokeBorder(isActive ? p.controlTint : p.border, lineWidth: p.isEInk ? 1.25 : 0.8)
+                    )
+
+                if showBadgeDot {
+                    Circle()
+                        .fill(p.isEInk ? Color.black : p.accentAmber)
+                        .frame(width: 8, height: 8)
+                        .overlay(Circle().stroke(p.background, lineWidth: 1.5))
+                        .offset(x: -1, y: 1)
+                }
+            }
+            .contentShape(Rectangle())
         }
-        return selected ? .white : .primary
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityTitle)
+    }
+}
+
+struct ReadifyEmptyStateView<Actions: View>: View {
+    let systemImage: String
+    let title: String
+    var subtitle: String? = nil
+    var footnote: String? = nil
+    var eInkMode: Bool = false
+    var palette: ReadifyPalette? = nil
+    @ViewBuilder var actions: () -> Actions
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    init(
+        systemImage: String,
+        title: String,
+        subtitle: String? = nil,
+        footnote: String? = nil,
+        eInkMode: Bool = false,
+        palette: ReadifyPalette? = nil,
+        @ViewBuilder actions: @escaping () -> Actions
+    ) {
+        self.systemImage = systemImage
+        self.title = title
+        self.subtitle = subtitle
+        self.footnote = footnote
+        self.eInkMode = eInkMode
+        self.palette = palette
+        self.actions = actions
     }
 
-    private var borderColor: Color {
-        if eInkMode { return .black }
-        return selected ? Color.accentColor : Color.secondary.opacity(0.25)
+    private var activePalette: ReadifyPalette {
+        palette ?? ReadifyTheme.palette(eInkMode: eInkMode, colorScheme: colorScheme)
+    }
+
+    var body: some View {
+        let p = activePalette
+        VStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(p.surfaceContainer)
+                    .frame(width: 72, height: 72)
+                    .overlay(Circle().strokeBorder(p.border, lineWidth: p.borderWidth))
+                Image(systemName: systemImage)
+                    .font(.system(size: 28, weight: .medium))
+                    .foregroundStyle(p.isEInk ? p.textPrimary : p.primary)
+            }
+
+            Text(title)
+                .font(.headline.weight(.bold))
+                .foregroundStyle(p.textPrimary)
+                .multilineTextAlignment(.center)
+
+            if let subtitle, !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(p.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 420)
+            }
+
+            if let footnote, !footnote.isEmpty {
+                Text(footnote)
+                    .font(.caption)
+                    .foregroundStyle(p.textSecondary.opacity(0.85))
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 400)
+            }
+
+            actions()
+                .padding(.top, 4)
+        }
+        .padding(28)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+extension ReadifyEmptyStateView where Actions == EmptyView {
+    init(
+        systemImage: String,
+        title: String,
+        subtitle: String? = nil,
+        footnote: String? = nil,
+        eInkMode: Bool = false,
+        palette: ReadifyPalette? = nil
+    ) {
+        self.init(
+            systemImage: systemImage,
+            title: title,
+            subtitle: subtitle,
+            footnote: footnote,
+            eInkMode: eInkMode,
+            palette: palette,
+            actions: { EmptyView() }
+        )
     }
 }
 
@@ -217,32 +836,44 @@ struct BottomMenuActionButton: View {
         Button(action: action) {
             VStack(spacing: 4) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 19, weight: .medium))
+                    .font(.system(size: 18.5, weight: .medium))
                 Text(label)
-                    .font(.caption2)
+                    .font(.caption2.weight(.medium))
+                    .lineLimit(1)
             }
             .foregroundStyle(tint)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .frame(minWidth: 56, minHeight: 44)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
 }
 
+// MARK: - Theme & E-Ink Safe Tap Zone Editor Sheet
+
 struct TapZoneEditorSheet: View {
     let tapZones: [TapAction]
     var leftPresetTitle: String = "套用橫書預設"
     var rightPresetTitle: String = "套用直書預設"
+    var eInkMode: Bool = false
     let onUpdateTapZones: ([TapAction]) -> Void
+
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var palette: ReadifyPalette {
+        ReadifyTheme.palette(eInkMode: eInkMode, colorScheme: colorScheme)
+    }
 
     var body: some View {
+        let p = palette
         NavigationStack {
-            VStack(spacing: 14) {
-                Text("點一下任意格子即可輪流切換：上一頁 / 下一頁 / 選單")
+            VStack(spacing: 16) {
+                Text("點一下任一區域即可切換動作：上一頁 · 下一頁 · 呼叫選單")
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(p.textSecondary)
                     .multilineTextAlignment(.center)
 
                 VStack(spacing: 8) {
@@ -251,6 +882,7 @@ struct TapZoneEditorSheet: View {
                             ForEach(0..<3, id: \.self) { col in
                                 let idx = row * 3 + col
                                 let action = idx < tapZones.count ? tapZones[idx] : .TOGGLE_MENU
+                                let style = cellStyle(for: action)
                                 Button {
                                     var updated = tapZones.count == 9 ? tapZones : ReaderSettings.defaultVerticalTapZones()
                                     let next: TapAction
@@ -262,17 +894,27 @@ struct TapZoneEditorSheet: View {
                                     updated[idx] = next
                                     onUpdateTapZones(updated)
                                 } label: {
-                                    Text(action.label)
-                                        .font(.subheadline.weight(.bold))
-                                        .foregroundStyle(Color(uiColor: UIColor(hex: 0x0F172A)))
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: 68)
-                                        .background(cellColor(for: action))
-                                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 10)
-                                                .stroke(Color(uiColor: UIColor(hex: 0x94A3B8)), lineWidth: 1)
-                                        )
+                                    VStack(spacing: 5) {
+                                        Image(systemName: symbolName(for: action))
+                                            .font(.system(size: 16, weight: .bold))
+                                        Text(action.label)
+                                            .font(.footnote.weight(.bold))
+                                    }
+                                    .foregroundStyle(style.fg)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 70)
+                                    .background(style.bg)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12)
+                                            .strokeBorder(
+                                                style.border,
+                                                style: StrokeStyle(
+                                                    lineWidth: p.isEInk ? 1.5 : 1.1,
+                                                    dash: (p.isEInk && action == .TOGGLE_MENU) ? [5, 3] : []
+                                                )
+                                            )
+                                    )
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -284,58 +926,116 @@ struct TapZoneEditorSheet: View {
                     Button {
                         onUpdateTapZones(ReaderSettings.defaultHorizontalTapZones())
                     } label: {
-                        Text(leftPresetTitle)
+                        Label(leftPresetTitle, systemImage: "arrow.left.and.right")
                             .font(.subheadline.weight(.medium))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
+                            .foregroundStyle(p.textPrimary)
+                            .frame(maxWidth: .infinity, minHeight: 42)
+                            .background(p.surfaceContainer)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10)
+                                    .strokeBorder(p.border, lineWidth: p.borderWidth)
+                            )
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.plain)
 
                     Button {
                         onUpdateTapZones(ReaderSettings.defaultVerticalTapZones())
                     } label: {
-                        Text(rightPresetTitle)
+                        Label(rightPresetTitle, systemImage: "text.alignright")
                             .font(.subheadline.weight(.medium))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
+                            .foregroundStyle(p.textPrimary)
+                            .frame(maxWidth: .infinity, minHeight: 42)
+                            .background(p.surfaceContainer)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10)
+                                    .strokeBorder(p.border, lineWidth: p.borderWidth)
+                            )
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.plain)
                 }
 
-                Spacer()
+                Spacer(minLength: 0)
             }
             .padding(20)
+            .background(p.background.ignoresSafeArea())
             .navigationTitle("自訂九宮格點擊區域")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
+                        .fontWeight(.semibold)
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 
-    private func cellColor(for action: TapAction) -> Color {
+    private func symbolName(for action: TapAction) -> String {
         switch action {
-        case .PREV_PAGE: return Color(uiColor: UIColor(hex: 0xE0F2FE))
-        case .NEXT_PAGE: return Color(uiColor: UIColor(hex: 0xDCFCE7))
-        case .TOGGLE_MENU: return Color(uiColor: UIColor(hex: 0xFEF3C7))
+        case .PREV_PAGE: return "arrow.left"
+        case .NEXT_PAGE: return "arrow.right"
+        case .TOGGLE_MENU: return "line.3.horizontal"
+        }
+    }
+
+    private func cellStyle(for action: TapAction) -> (bg: Color, fg: Color, border: Color) {
+        if eInkMode {
+            switch action {
+            case .PREV_PAGE:
+                return (.white, .black, .black)
+            case .NEXT_PAGE:
+                return (.black, .white, .black)
+            case .TOGGLE_MENU:
+                return (Color(uiColor: UIColor(hex: 0xEFEFEF)), .black, .black)
+            }
+        }
+        let isDark = colorScheme == .dark
+        switch action {
+        case .PREV_PAGE:
+            return isDark
+                ? (Color(uiColor: UIColor(hex: 0x1A2938)), Color(uiColor: UIColor(hex: 0xC4DCF5)), Color(uiColor: UIColor(hex: 0x3A5878)))
+                : (Color(uiColor: UIColor(hex: 0xE7EFF7)), Color(uiColor: UIColor(hex: 0x1A3654)), Color(uiColor: UIColor(hex: 0x99B4D1)))
+        case .NEXT_PAGE:
+            return isDark
+                ? (Color(uiColor: UIColor(hex: 0x123E39)), Color(uiColor: UIColor(hex: 0xB8F0E8)), Color(uiColor: UIColor(hex: 0x2D7D74)))
+                : (Color(uiColor: UIColor(hex: 0xD4EBE8)), Color(uiColor: UIColor(hex: 0x073B36)), Color(uiColor: UIColor(hex: 0x6EB3AA)))
+        case .TOGGLE_MENU:
+            return isDark
+                ? (Color(uiColor: UIColor(hex: 0x352818)), Color(uiColor: UIColor(hex: 0xF5D5AD)), Color(uiColor: UIColor(hex: 0x735430)))
+                : (Color(uiColor: UIColor(hex: 0xF5E8D5)), Color(uiColor: UIColor(hex: 0x613811)), Color(uiColor: UIColor(hex: 0xD4AE7D)))
         }
     }
 }
 
+// MARK: - Toast Banner
+
 struct ToastBannerView: View {
     let message: String
+    var eInkMode: Bool = false
 
     var body: some View {
         Text(message)
-            .font(.footnote.weight(.medium))
-            .foregroundStyle(.white)
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(eInkMode ? Color.black : Color(uiColor: UIColor(hex: 0xF4F6F5)))
+            .multilineTextAlignment(.center)
             .padding(.horizontal, 16)
             .padding(.vertical, 9)
-            .background(Color.black.opacity(0.82))
+            .background(
+                eInkMode
+                    ? Color.white
+                    : Color(uiColor: UIColor(hex: 0x181C1E)).opacity(0.94)
+            )
             .clipShape(Capsule())
-            .shadow(radius: 4)
+            .overlay(
+                Capsule()
+                    .strokeBorder(
+                        eInkMode ? Color.black : Color.white.opacity(0.16),
+                        lineWidth: eInkMode ? 1.5 : 0.6
+                    )
+            )
+            .shadow(color: eInkMode ? .clear : .black.opacity(0.22), radius: 8, y: 3)
     }
 }

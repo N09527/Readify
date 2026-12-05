@@ -294,18 +294,7 @@ struct ContentView: View {
                             repository.saveSettings(updated)
                         },
                         onAppThemeChange: { newMode, newEInk in
-                            var updated = settings
-                            updated.appThemeMode = newMode
-                            updated.eInkMode = newEInk
-                            if newEInk {
-                                updated.theme = .EINK
-                            } else if updated.theme != .SEPIA {
-                                switch newMode {
-                                case .SYSTEM: updated.theme = .SYSTEM
-                                case .LIGHT: updated.theme = .DAY
-                                case .DARK: updated.theme = .NIGHT
-                                }
-                            }
+                            let updated = settings.applyingAppTheme(newMode, eInk: newEInk)
                             settings = updated
                             repository.saveSettings(updated)
                         },
@@ -321,14 +310,20 @@ struct ContentView: View {
             }
 
             if isOpeningBook {
-                Color.black.opacity(settings.eInkMode ? 0.15 : 0.35)
+                Color.black.opacity(settings.eInkMode ? 0.14 : 0.36)
                     .ignoresSafeArea()
                 HStack(spacing: 12) {
-                    ProgressView()
-                        .tint(settings.eInkMode ? .black : .primary)
+                    if settings.eInkMode {
+                        Image(systemName: "icloud.and.arrow.down")
+                            .font(.body.weight(.bold))
+                            .foregroundStyle(Color.black)
+                    } else {
+                        ProgressView()
+                            .tint(Color.accentColor)
+                    }
                     Text("正在同步雲端最新閱讀進度…")
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(settings.eInkMode ? .black : .primary)
+                        .foregroundStyle(settings.eInkMode ? Color.black : .primary)
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 16)
@@ -338,7 +333,7 @@ struct ContentView: View {
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 14)
-                        .stroke(settings.eInkMode ? Color.black : Color.clear, lineWidth: 1.5)
+                        .stroke(settings.eInkMode ? Color.black : Color.secondary.opacity(0.25), lineWidth: settings.eInkMode ? 1.5 : 0.8)
                 )
                 .shadow(color: settings.eInkMode ? .clear : .black.opacity(0.18), radius: 12, y: 4)
             }

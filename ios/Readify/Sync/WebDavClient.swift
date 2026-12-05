@@ -52,7 +52,7 @@ final class WebDavClient: CloudStorageClient {
     private func makeRequest(url: URL, method: String) -> URLRequest {
         var req = URLRequest(url: url)
         req.httpMethod = method
-        req.setValue("Readify/1.1", forHTTPHeaderField: "User-Agent")
+        req.setValue("Readify/1.5.0", forHTTPHeaderField: "User-Agent")
         if let auth = authHeader() {
             req.setValue(auth, forHTTPHeaderField: "Authorization")
         }

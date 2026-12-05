@@ -1,10 +1,23 @@
 package com.inkflow.reader.ui.extensions
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -16,14 +29,48 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -34,6 +81,7 @@ import com.inkflow.reader.extensions.OnlineKeys
 import com.inkflow.reader.extensions.OnlineLibraryRepository
 import com.inkflow.reader.extensions.OnlineWorkRecord
 import com.inkflow.reader.model.ShelfCoverSize
+import com.inkflow.reader.ui.theme.ReadifyProgressIndicator
 import eu.kanade.tachiyomi.network.CloudflareProtectedException
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.ConfigurableSource
@@ -47,7 +95,7 @@ import kotlinx.coroutines.launch
 
 private enum class SourceBrowseMode(val label: String) {
     POPULAR("熱門"),
-    LATEST("最新"),
+    LATEST("最新更新"),
     SEARCH("搜尋"),
 }
 
@@ -64,6 +112,8 @@ fun SourceBrowseScreen(
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val scheme = MaterialTheme.colorScheme
+    val focusManager = LocalFocusManager.current
     val haptic = LocalHapticFeedback.current
     val currentCoverSizeState = rememberUpdatedState(coverSize)
     val currentOnCoverSizeChange = rememberUpdatedState(onCoverSizeChange)
@@ -84,6 +134,7 @@ fun SourceBrowseScreen(
     var filters by remember(liveSource) {
         mutableStateOf(runCatching { liveSource.getFilterList() }.getOrDefault(FilterList()))
     }
+    var hasActiveFilterApplied by remember(source.id) { mutableStateOf(false) }
 
     var results by remember(source.id) { mutableStateOf<List<SManga>>(emptyList()) }
     var currentPage by remember(source.id) { mutableIntStateOf(1) }
@@ -164,14 +215,14 @@ fun SourceBrowseScreen(
                     } else {
                         paginationError = msg
                     }
-                }
+                },
             )
             isLoading = false
         }
     }
 
     LaunchedEffect(source.id, mode) {
-        if (mode != SourceBrowseMode.SEARCH || searchQuery.isNotBlank()) {
+        if (mode != SourceBrowseMode.SEARCH || searchQuery.isNotBlank() || hasActiveFilterApplied) {
             loadPage(reset = true)
         }
     }
@@ -196,8 +247,8 @@ fun SourceBrowseScreen(
         }
     }
 
-    val bgColor = if (eInkMode) Color.White else MaterialTheme.colorScheme.background
-    val fgColor = if (eInkMode) Color.Black else MaterialTheme.colorScheme.onBackground
+    val bgColor = if (eInkMode) Color.White else scheme.background
+    val fgColor = if (eInkMode) Color.Black else scheme.onBackground
     val homeUrl = remember(liveSource) { (liveSource as? HttpSource)?.getHomeUrl()?.takeIf { it.startsWith("http") } }
 
     Scaffold(
@@ -221,7 +272,7 @@ fun SourceBrowseScreen(
                         Text(
                             "${source.lang.uppercase()} · 書封：${coverSize.label}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = fgColor.copy(alpha = 0.65f),
+                            color = if (eInkMode) Color(0xFF222222) else scheme.onSurfaceVariant,
                         )
                     }
                 },
@@ -232,13 +283,13 @@ fun SourceBrowseScreen(
                         }
                         DropdownMenu(
                             expanded = showCoverSizeMenu,
-                            onDismissRequest = { showCoverSizeMenu = false }
+                            onDismissRequest = { showCoverSizeMenu = false },
                         ) {
                             Text(
                                 text = "書封大小（亦支援雙指縮放）",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                color = scheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             )
                             ShelfCoverSize.entries.forEach { sizeOption ->
                                 val selected = coverSize == sizeOption
@@ -246,7 +297,7 @@ fun SourceBrowseScreen(
                                     text = {
                                         Text(
                                             text = if (sizeOption == ShelfCoverSize.STANDARD) "${sizeOption.label}（預設）" else sizeOption.label,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                                         )
                                     },
                                     leadingIcon = {
@@ -259,14 +310,9 @@ fun SourceBrowseScreen(
                                         zoomToastText = "書封尺寸：${sizeOption.label}"
                                         zoomToastTick++
                                         showCoverSizeMenu = false
-                                    }
+                                    },
                                 )
                             }
-                        }
-                    }
-                    if (filters.isNotEmpty()) {
-                        IconButton(onClick = { showFilterSheet = true }) {
-                            Icon(Icons.Default.FilterList, contentDescription = "篩選條件")
                         }
                     }
                     if (homeUrl != null) {
@@ -279,20 +325,22 @@ fun SourceBrowseScreen(
                             Icon(Icons.Default.Settings, contentDescription = "來源設定")
                         }
                     }
-                }
+                },
             )
-        }
+        },
     ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            // Mode pills + Filter shortcut
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 FilterChip(
                     selected = mode == SourceBrowseMode.POPULAR,
@@ -311,13 +359,29 @@ fun SourceBrowseScreen(
                     onClick = { mode = SourceBrowseMode.SEARCH },
                     label = { Text("搜尋") },
                 )
+
+                Spacer(Modifier.weight(1f))
+
+                if (filters.isNotEmpty()) {
+                    FilterChip(
+                        selected = hasActiveFilterApplied,
+                        onClick = { showFilterSheet = true },
+                        leadingIcon = {
+                            Icon(Icons.Default.FilterList, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = {
+                            Text(if (hasActiveFilterApplied) "篩選 ●" else "篩選")
+                        },
+                    )
+                }
             }
 
+            // Aligned Search Bar + Search Action + Filter Button when in Search mode
             if (mode == SourceBrowseMode.SEARCH) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -325,20 +389,63 @@ fun SourceBrowseScreen(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
                         placeholder = { Text("輸入作品關鍵字…") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Default.Clear, contentDescription = "清除")
+                                }
+                            }
+                        },
                         singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { loadPage(reset = true) }),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                focusManager.clearFocus()
+                                loadPage(reset = true)
+                            }
+                        ),
                         modifier = Modifier.weight(1f),
                     )
-                    Button(onClick = { loadPage(reset = true) }) {
+                    Button(
+                        onClick = {
+                            focusManager.clearFocus()
+                            loadPage(reset = true)
+                        },
+                        modifier = Modifier.height(52.dp),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
                         Text("搜尋")
+                    }
+                    if (filters.isNotEmpty()) {
+                        FilledTonalButton(
+                            onClick = { showFilterSheet = true },
+                            modifier = Modifier.height(52.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                        ) {
+                            Icon(Icons.Default.FilterList, contentDescription = "篩選條件", modifier = Modifier.size(18.dp))
+                            if (hasActiveFilterApplied) {
+                                Spacer(Modifier.width(4.dp))
+                                Text("●", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                     }
                 }
             }
 
             if (isLoading && results.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        ReadifyProgressIndicator(eInkLabel = "載入清單中")
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = "正在載入作品清單…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (eInkMode) Color.Black else scheme.onSurfaceVariant,
+                        )
+                    }
                 }
             } else if (errorMessage != null && results.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -441,6 +548,7 @@ fun SourceBrowseScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
                                     .clickable {
                                         val record = (existing ?: OnlineWorkRecord(
                                             sourceId = sourceIdStr,
@@ -472,24 +580,26 @@ fun SourceBrowseScreen(
                                     )
                                     if (inShelf) {
                                         Surface(
-                                            color = MaterialTheme.colorScheme.primary,
+                                            color = if (eInkMode) Color.White else scheme.primary,
+                                            border = if (eInkMode) BorderStroke(1.25.dp, Color.Black) else null,
                                             shape = RoundedCornerShape(bottomEnd = 8.dp, topStart = 8.dp),
                                             modifier = Modifier.align(Alignment.TopStart),
                                         ) {
                                             Text(
                                                 "已在書架",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onPrimary,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (eInkMode) Color.Black else scheme.onPrimary,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                             )
                                         }
                                     }
                                 }
-                                Spacer(Modifier.height(4.dp))
+                                Spacer(Modifier.height(5.dp))
                                 Text(
                                     text = manga.title,
                                     style = titleStyle,
-                                    fontWeight = FontWeight.Medium,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                     color = fgColor,
@@ -509,25 +619,25 @@ fun SourceBrowseScreen(
                                         isLoading -> {
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                                             ) {
-                                                CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                                                ReadifyProgressIndicator(size = 20.dp, strokeWidth = 2.dp, eInkLabel = "載入中")
                                                 Text(
-                                                    "正在自動載入下一頁…",
+                                                    "正在載入下一頁…",
                                                     style = MaterialTheme.typography.bodySmall,
-                                                    color = fgColor.copy(alpha = 0.7f)
+                                                    color = fgColor.copy(alpha = 0.7f),
                                                 )
                                             }
                                         }
                                         paginationError != null -> {
                                             Column(
                                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                verticalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
                                                 Text(
                                                     text = paginationError!!,
                                                     style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.error
+                                                    color = scheme.error,
                                                 )
                                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                     OutlinedButton(onClick = { loadPage(reset = false) }) {
@@ -555,19 +665,19 @@ fun SourceBrowseScreen(
 
                     zoomToastText?.let { toast ->
                         Surface(
-                            color = if (eInkMode) Color.Black else Color(0xD9111827),
+                            color = if (eInkMode) Color.Black else scheme.inverseSurface,
                             shape = CircleShape,
                             shadowElevation = if (eInkMode) 0.dp else 4.dp,
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
-                                .padding(top = 12.dp)
+                                .padding(top = 12.dp),
                         ) {
                             Text(
                                 text = toast,
-                                color = Color.White,
+                                color = if (eInkMode) Color.White else scheme.inverseOnSurface,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
                             )
                         }
                     }
@@ -581,9 +691,11 @@ fun SourceBrowseScreen(
             filters = filters,
             onReset = {
                 filters = runCatching { liveSource.getFilterList() }.getOrDefault(FilterList())
+                hasActiveFilterApplied = false
             },
             onApply = {
                 showFilterSheet = false
+                hasActiveFilterApplied = true
                 mode = SourceBrowseMode.SEARCH
                 loadPage(reset = true)
             },

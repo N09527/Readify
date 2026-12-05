@@ -407,36 +407,36 @@ enum ReaderTheme: String, Codable, CaseIterable, Identifiable {
 
     var bgUIColor: UIColor {
         switch self {
-        case .SYSTEM, .DAY: return UIColor(hex: 0xFFFFFF)
+        case .SYSTEM, .DAY: return UIColor(hex: 0xFAF8F5)
         case .SEPIA: return UIColor(hex: 0xF5EFE0)
-        case .NIGHT: return UIColor(hex: 0x14171A)
+        case .NIGHT: return UIColor(hex: 0x111415)
         case .EINK: return UIColor(hex: 0xFFFFFF)
         }
     }
 
     var textUIColor: UIColor {
         switch self {
-        case .SYSTEM, .DAY: return UIColor(hex: 0x1F2328)
+        case .SYSTEM, .DAY: return UIColor(hex: 0x1B1F1E)
         case .SEPIA: return UIColor(hex: 0x3B2F23)
-        case .NIGHT: return UIColor(hex: 0xC9D1D9)
+        case .NIGHT: return UIColor(hex: 0xE3E6E5)
         case .EINK: return UIColor(hex: 0x000000)
         }
     }
 
     var subTextUIColor: UIColor {
         switch self {
-        case .SYSTEM, .DAY: return UIColor(hex: 0x6E7781)
-        case .SEPIA: return UIColor(hex: 0x7C6B5A)
-        case .NIGHT: return UIColor(hex: 0x7D8590)
+        case .SYSTEM, .DAY: return UIColor(hex: 0x575E5C)
+        case .SEPIA: return UIColor(hex: 0x756452)
+        case .NIGHT: return UIColor(hex: 0x9AA3A1)
         case .EINK: return UIColor(hex: 0x222222)
         }
     }
 
     var pageBackUIColor: UIColor {
         switch self {
-        case .SYSTEM, .DAY: return UIColor(hex: 0xEFEFEF)
-        case .SEPIA: return UIColor(hex: 0xE6DBC2)
-        case .NIGHT: return UIColor(hex: 0x20262D)
+        case .SYSTEM, .DAY: return UIColor(hex: 0xEAE5DC)
+        case .SEPIA: return UIColor(hex: 0xE6DAC2)
+        case .NIGHT: return UIColor(hex: 0x212729)
         case .EINK: return UIColor(hex: 0xFFFFFF)
         }
     }
@@ -535,11 +535,50 @@ struct ReaderSettings: Equatable {
     func resolveReaderTheme(systemDark: Bool = false) -> ReaderTheme {
         if eInkMode { return .EINK }
         switch theme {
-        case .SYSTEM:
+        case .SYSTEM, .EINK:
             return isEffectiveDarkTheme(systemDark: systemDark) ? .NIGHT : .DAY
         default:
             return theme
         }
+    }
+
+    func togglingEInk(_ enabled: Bool) -> ReaderSettings {
+        var copy = self
+        copy.eInkMode = enabled
+        if enabled {
+            copy.theme = .EINK
+        } else if copy.theme == .EINK {
+            switch copy.appThemeMode {
+            case .SYSTEM: copy.theme = .SYSTEM
+            case .LIGHT: copy.theme = .DAY
+            case .DARK: copy.theme = .NIGHT
+            }
+        }
+        return copy
+    }
+
+    func applyingReaderTheme(_ newTheme: ReaderTheme) -> ReaderSettings {
+        var copy = self
+        copy.theme = newTheme
+        copy.eInkMode = (newTheme == .EINK)
+        return copy
+    }
+
+    func applyingAppTheme(_ newMode: AppThemeMode, eInk: Bool = false) -> ReaderSettings {
+        var copy = self
+        let modeChanged = (newMode != self.appThemeMode)
+        copy.appThemeMode = newMode
+        copy.eInkMode = eInk
+        if eInk {
+            copy.theme = .EINK
+        } else if modeChanged || copy.theme != .SEPIA {
+            switch newMode {
+            case .SYSTEM: copy.theme = .SYSTEM
+            case .LIGHT: copy.theme = .DAY
+            case .DARK: copy.theme = .NIGHT
+            }
+        }
+        return copy
     }
 
     var effectiveTheme: ReaderTheme {

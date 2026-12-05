@@ -3,16 +3,72 @@ package com.inkflow.reader.ui.extensions
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddLink
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -25,6 +81,8 @@ import com.inkflow.reader.extensions.AvailableExtension
 import com.inkflow.reader.extensions.ExtensionManager
 import com.inkflow.reader.extensions.ExtensionRepoItem
 import com.inkflow.reader.extensions.InstalledExtension
+import com.inkflow.reader.ui.theme.ReadifyLinearProgress
+import com.inkflow.reader.ui.theme.ReadifyProgressIndicator
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.ConfigurableSource
@@ -44,6 +102,7 @@ fun ExtensionsHubScreen(
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val scheme = MaterialTheme.colorScheme
     val clipboard = LocalClipboardManager.current
     val repos by extensionManager.reposFlow.collectAsState()
     val installed by extensionManager.installedFlow.collectAsState()
@@ -102,14 +161,14 @@ fun ExtensionsHubScreen(
                             statusMessage = "已安裝並載入「${ext.name}」"
                         }
                     },
-                    onFailure = { statusMessage = "匯入擴充 APK 失敗：${it.message}" }
+                    onFailure = { statusMessage = "匯入擴充 APK 失敗：${it.message}" },
                 )
             }
         }
     }
 
-    val bgColor = if (eInkMode) Color.White else MaterialTheme.colorScheme.background
-    val fgColor = if (eInkMode) Color.Black else MaterialTheme.colorScheme.onBackground
+    val bgColor = if (eInkMode) Color.White else scheme.background
+    val fgColor = if (eInkMode) Color.Black else scheme.onBackground
 
     val updateCount = remember(installed) { installed.count { it.hasUpdate } }
 
@@ -130,11 +189,11 @@ fun ExtensionsHubScreen(
                 },
                 title = {
                     Column {
-                        Text("擴充來源", fontWeight = FontWeight.Bold)
+                        Text("擴充探索中心", fontWeight = FontWeight.Bold)
                         Text(
                             text = "${installed.count { it.isTrusted }} 個已啟用擴充 · ${repos.size} 個儲存庫",
                             style = MaterialTheme.typography.labelSmall,
-                            color = fgColor.copy(alpha = 0.65f),
+                            color = if (eInkMode) Color(0xFF222222) else scheme.onSurfaceVariant,
                         )
                     }
                 },
@@ -149,7 +208,7 @@ fun ExtensionsHubScreen(
                                     .onFailure { statusMessage = "重新整理失敗：${it.message}" }
                                 isRefreshing = false
                             }
-                        }
+                        },
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = "重新整理")
                     }
@@ -162,7 +221,7 @@ fun ExtensionsHubScreen(
                         }
                         DropdownMenu(
                             expanded = showOverflowMenu,
-                            onDismissRequest = { showOverflowMenu = false }
+                            onDismissRequest = { showOverflowMenu = false },
                         ) {
                             DropdownMenuItem(
                                 text = { Text("從本機匯入擴充 APK…") },
@@ -172,20 +231,20 @@ fun ExtensionsHubScreen(
                                     importApkLauncher.launch(
                                         arrayOf("application/vnd.android.package-archive", "*/*")
                                     )
-                                }
+                                },
                             )
                             DropdownMenuItem(
                                 text = { Text(if (showNsfw) "顯示成人來源 (18+)：開啟" else "顯示成人來源 (18+)：關閉") },
                                 leadingIcon = {
                                     Icon(
                                         if (showNsfw) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
-                                        contentDescription = null
+                                        contentDescription = null,
                                     )
                                 },
                                 onClick = {
                                     extensionManager.setShowNsfw(!showNsfw)
                                     showOverflowMenu = false
-                                }
+                                },
                             )
                             DropdownMenuItem(
                                 text = { Text("自訂預設 User-Agent…") },
@@ -193,13 +252,13 @@ fun ExtensionsHubScreen(
                                 onClick = {
                                     showOverflowMenu = false
                                     showUserAgentDialog = true
-                                }
+                                },
                             )
                         }
                     }
-                }
+                },
             )
-        }
+        },
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -207,16 +266,17 @@ fun ExtensionsHubScreen(
                 .padding(innerPadding)
         ) {
             if (isRefreshing) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                ReadifyLinearProgress(modifier = Modifier.fillMaxWidth())
             }
 
             statusMessage?.let { msg ->
                 Surface(
-                    color = if (eInkMode) Color(0xFFEEEEEE) else MaterialTheme.colorScheme.secondaryContainer,
+                    color = if (eInkMode) Color(0xFFF2F2F2) else scheme.secondaryContainer,
+                    border = if (eInkMode) BorderStroke(1.25.dp, Color.Black) else null,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 4.dp),
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(10.dp),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -226,11 +286,11 @@ fun ExtensionsHubScreen(
                             msg,
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.weight(1f),
-                            color = fgColor,
+                            color = if (eInkMode) Color.Black else scheme.onSecondaryContainer,
                         )
                         IconButton(
                             onClick = { statusMessage = null },
-                            modifier = Modifier.size(24.dp),
+                            modifier = Modifier.size(28.dp),
                         ) {
                             Icon(Icons.Default.Close, contentDescription = "關閉提示", modifier = Modifier.size(16.dp))
                         }
@@ -246,7 +306,7 @@ fun ExtensionsHubScreen(
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text("來源瀏覽") }
+                    text = { Text("來源瀏覽") },
                 )
                 Tab(
                     selected = selectedTab == 1,
@@ -255,12 +315,12 @@ fun ExtensionsHubScreen(
                         Text(
                             if (updateCount > 0) "擴充套件 ($updateCount)" else "擴充套件"
                         )
-                    }
+                    },
                 )
                 Tab(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    text = { Text("儲存庫 (${repos.size})") }
+                    text = { Text("儲存庫 (${repos.size})") },
                 )
             }
 
@@ -280,6 +340,7 @@ fun ExtensionsHubScreen(
                         }
                     },
                     singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -292,6 +353,7 @@ fun ExtensionsHubScreen(
                     showNsfw = showNsfw,
                     pinnedSourceIds = pinnedSourceIds,
                     query = searchQuery,
+                    eInkMode = eInkMode,
                     onTogglePinSource = { sourceId ->
                         extensionManager.togglePinSource(sourceId)
                     },
@@ -309,6 +371,7 @@ fun ExtensionsHubScreen(
                     repos = repos,
                     showNsfw = showNsfw,
                     query = searchQuery,
+                    eInkMode = eInkMode,
                     busyPkgNames = busyPkgNames,
                     onInstallOrUpdate = { avail ->
                         if (avail.pkgName !in busyPkgNames) {
@@ -318,9 +381,21 @@ fun ExtensionsHubScreen(
                                 busyPkgNames = busyPkgNames - avail.pkgName
                                 res.fold(
                                     onSuccess = { statusMessage = "已安裝「${it.name}」v${it.versionName}" },
-                                    onFailure = { statusMessage = "安裝失敗：${it.message}" }
+                                    onFailure = { statusMessage = "安裝失敗：${it.message}" },
                                 )
                             }
+                        }
+                    },
+                    onUpdateAll = { targets ->
+                        scope.launch {
+                            for (avail in targets) {
+                                if (avail.pkgName !in busyPkgNames) {
+                                    busyPkgNames = busyPkgNames + avail.pkgName
+                                    extensionManager.installFromAvailable(avail)
+                                    busyPkgNames = busyPkgNames - avail.pkgName
+                                }
+                            }
+                            statusMessage = "已完成 ${targets.size} 個擴充套件更新"
                         }
                     },
                     onPromptTrust = { trustPromptTarget = it },
@@ -335,6 +410,7 @@ fun ExtensionsHubScreen(
 
                 2 -> RepositoriesManageTab(
                     repos = repos,
+                    eInkMode = eInkMode,
                     onAddRepoClick = { showAddRepoDialog = true },
                     onToggleRepoEnabled = { repo, enabled ->
                         scope.launch {
@@ -350,7 +426,7 @@ fun ExtensionsHubScreen(
                             extensionManager.removeRepository(repo.baseUrl)
                             statusMessage = "已移除儲存庫「${repo.name}」"
                         }
-                    }
+                    },
                 )
             }
         }
@@ -360,6 +436,8 @@ fun ExtensionsHubScreen(
         var isAdding by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { if (!isAdding) showAddRepoDialog = false },
+            containerColor = if (eInkMode) Color.White else scheme.surface,
+            tonalElevation = if (eInkMode) 0.dp else 4.dp,
             title = { Text("新增擴充儲存庫", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -393,10 +471,10 @@ fun ExtensionsHubScreen(
                                 },
                                 onFailure = { err ->
                                     statusMessage = err.message ?: "新增儲存庫失敗"
-                                }
+                                },
                             )
                         }
-                    }
+                    },
                 ) {
                     Text(if (isAdding) "驗證中…" else "新增")
                 }
@@ -405,13 +483,15 @@ fun ExtensionsHubScreen(
                 TextButton(enabled = !isAdding, onClick = { showAddRepoDialog = false }) {
                     Text("取消")
                 }
-            }
+            },
         )
     }
 
     trustPromptTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { trustPromptTarget = null },
+            containerColor = if (eInkMode) Color.White else scheme.surface,
+            tonalElevation = if (eInkMode) 0.dp else 4.dp,
             title = { Text("信任此擴充套件？", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -421,7 +501,7 @@ fun ExtensionsHubScreen(
                     Text(
                         "SHA-256 簽章指紋：\n${target.signatureHash}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = scheme.onSurfaceVariant,
                     )
                 }
             },
@@ -440,7 +520,7 @@ fun ExtensionsHubScreen(
                 TextButton(onClick = { trustPromptTarget = null }) {
                     Text("取消")
                 }
-            }
+            },
         )
     }
 
@@ -449,6 +529,8 @@ fun ExtensionsHubScreen(
         var uaDraft by remember { mutableStateOf(network.customUserAgentOverride) }
         AlertDialog(
             onDismissRequest = { showUserAgentDialog = false },
+            containerColor = if (eInkMode) Color.White else scheme.surface,
+            tonalElevation = if (eInkMode) 0.dp else 4.dp,
             title = { Text("預設 User-Agent") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -480,7 +562,7 @@ fun ExtensionsHubScreen(
                     }) { Text("重設預設") }
                     TextButton(onClick = { showUserAgentDialog = false }) { Text("取消") }
                 }
-            }
+            },
         )
     }
 
@@ -508,6 +590,7 @@ private fun SourcesListTab(
     showNsfw: Boolean,
     pinnedSourceIds: Set<String>,
     query: String,
+    eInkMode: Boolean,
     onTogglePinSource: (String) -> Unit,
     onOpenSource: (CatalogueSource) -> Unit,
     onConfigureSource: (ConfigurableSource) -> Unit,
@@ -515,6 +598,7 @@ private fun SourcesListTab(
     onSwitchToRepos: () -> Unit,
     onSwitchToExtensions: () -> Unit,
 ) {
+    val scheme = MaterialTheme.colorScheme
     val q = query.trim()
     val allEntries = remember(installed, showNsfw, q) {
         installed
@@ -555,13 +639,13 @@ private fun SourcesListTab(
                     Icons.Default.Explore,
                     contentDescription = null,
                     modifier = Modifier.size(48.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = scheme.onSurfaceVariant,
                 )
                 Text("尚無已啟用的擴充來源", fontWeight = FontWeight.Bold)
                 Text(
                     "請先在「儲存庫」新增擴充套件來源網址，再於「擴充套件」安裝所需的來源套件。",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = scheme.onSurfaceVariant,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(onClick = onSwitchToRepos) { Text("管理儲存庫") }
@@ -584,24 +668,34 @@ private fun SourcesListTab(
             DrawableIconView(drawable = ext.icon)
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(src.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        src.name,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
                     if (ext.isNsfw) {
-                        Spacer(Modifier.width(6.dp))
-                        Text("18+", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                        ExtensionPillBadge(text = "18+", isWarning = true, eInkMode = eInkMode)
                     }
                 }
                 Text(
                     text = "${src.lang.uppercase()} · ${ext.name}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             IconButton(onClick = { onTogglePinSource(src.id.toString()) }) {
                 Icon(
                     imageVector = if (isPinned) Icons.Default.Star else Icons.Default.StarBorder,
                     contentDescription = if (isPinned) "取消釘選" else "釘選來源",
-                    tint = if (isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (isPinned) scheme.primary else scheme.onSurfaceVariant,
                 )
             }
             if (src is HttpSource && src.getHomeUrl().startsWith("http")) {
@@ -615,7 +709,10 @@ private fun SourcesListTab(
                 }
             }
         }
-        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+        HorizontalDivider(
+            color = if (eInkMode) Color.Black else scheme.outlineVariant,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
     }
 
     LazyColumn(
@@ -628,7 +725,7 @@ private fun SourcesListTab(
                     text = "★ 已釘選來源 (${pinnedEntries.size})",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = scheme.primary,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
             }
@@ -643,7 +740,7 @@ private fun SourcesListTab(
                     text = ExtensionManager.languageDisplayName(lang),
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = scheme.primary,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
             }
@@ -666,12 +763,15 @@ private fun ExtensionsManageTab(
     repos: List<ExtensionRepoItem>,
     showNsfw: Boolean,
     query: String,
+    eInkMode: Boolean,
     busyPkgNames: Set<String>,
     onInstallOrUpdate: (AvailableExtension) -> Unit,
+    onUpdateAll: (List<AvailableExtension>) -> Unit,
     onPromptTrust: (InstalledExtension) -> Unit,
     onUninstall: (InstalledExtension) -> Unit,
     onOpenAddRepo: () -> Unit,
 ) {
+    val scheme = MaterialTheme.colorScheme
     val q = query.trim()
     val installedByPkg = remember(installed) { installed.associateBy { it.pkgName } }
     val availByPkg = remember(available) { available.associateBy { it.pkgName } }
@@ -685,6 +785,18 @@ private fun ExtensionsManageTab(
                     ext.lang.contains(q, ignoreCase = true)
                 )
         }
+    }
+
+    val updatablePairs = remember(filteredInstalled, availByPkg) {
+        filteredInstalled.mapNotNull { ext ->
+            val target = availByPkg[ext.pkgName]
+            if (ext.isTrusted && ext.hasUpdate && target != null) ext to target else null
+        }
+    }
+
+    val regularInstalled = remember(filteredInstalled, updatablePairs) {
+        val updSet = updatablePairs.map { it.first.pkgName }.toSet()
+        filteredInstalled.filterNot { it.pkgName in updSet }
     }
 
     val filteredAvailable = remember(available, installedByPkg, showNsfw, q) {
@@ -722,69 +834,138 @@ private fun ExtensionsManageTab(
         return
     }
 
+    @Composable
+    fun InstalledExtensionRow(ext: InstalledExtension, updateTarget: AvailableExtension?) {
+        val isBusy = ext.pkgName in busyPkgNames
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DrawableIconView(drawable = ext.icon)
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        ext.name,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (ext.isNsfw) {
+                        ExtensionPillBadge(text = "18+", isWarning = true, eInkMode = eInkMode)
+                    }
+                    if (!ext.isTrusted) {
+                        ExtensionPillBadge(text = "未信任", isWarning = true, eInkMode = eInkMode)
+                    } else if (ext.isSharedSystemApk) {
+                        ExtensionPillBadge(text = "系統", isWarning = false, eInkMode = eInkMode)
+                    }
+                }
+                val versionDesc = if (ext.hasUpdate && updateTarget != null) {
+                    "${ext.lang.uppercase()} · v${ext.versionName} → v${updateTarget.versionName}"
+                } else {
+                    "${ext.lang.uppercase()} · v${ext.versionName}"
+                }
+                Text(
+                    text = versionDesc,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (ext.hasUpdate && updateTarget != null) scheme.primary else scheme.onSurfaceVariant,
+                )
+            }
+            if (!ext.isTrusted) {
+                Button(onClick = { onPromptTrust(ext) }) {
+                    Text("信任")
+                }
+            } else if (ext.hasUpdate && updateTarget != null) {
+                Button(
+                    enabled = !isBusy,
+                    onClick = { onInstallOrUpdate(updateTarget) },
+                ) {
+                    if (isBusy) {
+                        ReadifyProgressIndicator(
+                            size = 16.dp,
+                            strokeWidth = 2.dp,
+                            eInkLabel = "更新中",
+                            color = scheme.onPrimary,
+                        )
+                    } else {
+                        Text("更新")
+                    }
+                }
+            }
+            if (!ext.isSharedSystemApk) {
+                IconButton(onClick = { onUninstall(ext) }) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = "移除擴充套件")
+                }
+            }
+        }
+        HorizontalDivider(
+            color = if (eInkMode) Color.Black else scheme.outlineVariant,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 24.dp),
     ) {
-        if (filteredInstalled.isNotEmpty()) {
-            item(key = "sec_installed") {
-                Text(
-                    text = "已安裝 (${filteredInstalled.size})",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                )
-            }
-            items(filteredInstalled, key = { "inst_${it.pkgName}" }) { ext ->
-                val isBusy = ext.pkgName in busyPkgNames
-                val updateTarget = availByPkg[ext.pkgName]
-                Row(
+        // Priority Updatable Section at top when updates exist
+        if (updatablePairs.isNotEmpty()) {
+            item(key = "sec_updatable") {
+                Surface(
+                    color = if (eInkMode) Color(0xFFF2F2F2) else scheme.primaryContainer.copy(alpha = 0.55f),
+                    border = if (eInkMode) BorderStroke(1.25.dp, Color.Black) else null,
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
                 ) {
-                    DrawableIconView(drawable = ext.icon)
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(ext.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (ext.isNsfw) {
-                                Spacer(Modifier.width(6.dp))
-                                Text("18+", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
-                            }
-                        }
-                        val statusTag = when {
-                            !ext.isTrusted -> " · 未信任"
-                            ext.isSharedSystemApk -> " · 系統安裝"
-                            else -> ""
-                        }
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(
-                            text = "${ext.lang.uppercase()} · v${ext.versionName}$statusTag",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (!ext.isTrusted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = "可更新 (${updatablePairs.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = if (eInkMode) Color.Black else scheme.onPrimaryContainer,
                         )
-                    }
-                    if (!ext.isTrusted) {
-                        Button(onClick = { onPromptTrust(ext) }) {
-                            Text("信任")
-                        }
-                    } else if (ext.hasUpdate && updateTarget != null) {
-                        Button(
-                            enabled = !isBusy,
-                            onClick = { onInstallOrUpdate(updateTarget) },
-                        ) {
-                            Text(if (isBusy) "更新中…" else "更新")
-                        }
-                    }
-                    if (!ext.isSharedSystemApk) {
-                        IconButton(onClick = { onUninstall(ext) }) {
-                            Icon(Icons.Default.DeleteOutline, contentDescription = "移除擴充套件")
+                        if (updatablePairs.size > 1) {
+                            OutlinedButton(
+                                enabled = busyPkgNames.isEmpty(),
+                                onClick = { onUpdateAll(updatablePairs.map { it.second }) },
+                                border = BorderStroke(1.dp, if (eInkMode) Color.Black else scheme.primary),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            ) {
+                                Text("全部更新", style = MaterialTheme.typography.labelMedium)
+                            }
                         }
                     }
                 }
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            }
+            items(updatablePairs, key = { (ext, _) -> "upd_${ext.pkgName}" }) { (ext, target) ->
+                InstalledExtensionRow(ext = ext, updateTarget = target)
+            }
+        }
+
+        if (regularInstalled.isNotEmpty()) {
+            item(key = "sec_installed") {
+                Text(
+                    text = "已安裝 (${regularInstalled.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = scheme.primary,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+            items(regularInstalled, key = { "inst_${it.pkgName}" }) { ext ->
+                InstalledExtensionRow(ext = ext, updateTarget = availByPkg[ext.pkgName])
             }
         }
 
@@ -794,7 +975,7 @@ private fun ExtensionsManageTab(
                     text = "可安裝 (${filteredAvailable.size})",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = scheme.primary,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
             }
@@ -813,31 +994,47 @@ private fun ExtensionsManageTab(
                     )
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(ext.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                ext.name,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
                             if (ext.isNsfw) {
-                                Spacer(Modifier.width(6.dp))
-                                Text("18+", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                ExtensionPillBadge(text = "18+", isWarning = true, eInkMode = eInkMode)
                             }
                         }
                         Text(
                             text = "${ext.lang.uppercase()} · v${ext.versionName}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = scheme.onSurfaceVariant,
                         )
                     }
                     OutlinedButton(
                         enabled = !isBusy,
+                        border = BorderStroke(1.dp, if (eInkMode) Color.Black else scheme.outline),
                         onClick = { onInstallOrUpdate(ext) },
                     ) {
                         if (isBusy) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            ReadifyProgressIndicator(
+                                size = 16.dp,
+                                strokeWidth = 2.dp,
+                                eInkLabel = "安裝中",
+                            )
                         } else {
                             Text("安裝")
                         }
                     }
                 }
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                HorizontalDivider(
+                    color = if (eInkMode) Color.Black else scheme.outlineVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
             }
         }
     }
@@ -846,11 +1043,13 @@ private fun ExtensionsManageTab(
 @Composable
 private fun RepositoriesManageTab(
     repos: List<ExtensionRepoItem>,
+    eInkMode: Boolean,
     onAddRepoClick: () -> Unit,
     onToggleRepoEnabled: (ExtensionRepoItem, Boolean) -> Unit,
     onCopyRepoUrl: (ExtensionRepoItem) -> Unit,
     onDeleteRepo: (ExtensionRepoItem) -> Unit,
 ) {
+    val scheme = MaterialTheme.colorScheme
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -876,7 +1075,7 @@ private fun RepositoriesManageTab(
                 Text(
                     "尚未加入任何儲存庫。\n點擊右上角「新增儲存庫」輸入 index.min.json 或 index.pb 網址即可開始使用。",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = scheme.onSurfaceVariant,
                     modifier = Modifier.padding(24.dp),
                 )
             }
@@ -897,7 +1096,7 @@ private fun RepositoriesManageTab(
                             Text(
                                 repo.baseUrl,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = scheme.onSurfaceVariant,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -914,7 +1113,10 @@ private fun RepositoriesManageTab(
                             Icon(Icons.Default.DeleteOutline, contentDescription = "刪除儲存庫")
                         }
                     }
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    HorizontalDivider(
+                        color = if (eInkMode) Color.Black else scheme.outlineVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
                 }
             }
         }

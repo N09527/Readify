@@ -10,19 +10,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +55,8 @@ import com.inkflow.reader.ui.extensions.ExtensionsHubScreen
 import com.inkflow.reader.ui.extensions.OnlineReaderScreen
 import com.inkflow.reader.ui.extensions.OnlineWorkScreen
 import com.inkflow.reader.ui.extensions.SourceBrowseScreen
+import com.inkflow.reader.ui.theme.ReadifyProgressIndicator
+import com.inkflow.reader.ui.theme.ReadifyTheme
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import eu.kanade.tachiyomi.source.CatalogueSource
 import kotlinx.coroutines.Dispatchers
@@ -291,14 +292,33 @@ class MainActivity : ComponentActivity() {
                 controller.isAppearanceLightNavigationBars = !useDarkTheme
             }
 
-            MaterialTheme(colorScheme = if (useDarkTheme) darkColorScheme() else lightColorScheme()) {
-                val currentReaderPair = activeOnlineReader
-                val currentWorkDetail = activeOnlineWork
-                val currentBrowseSource = activeBrowseSource
-                val currentLocalBook = activeBook
+            ReadifyTheme(darkTheme = useDarkTheme, eInkMode = settings.eInkMode) {
+                val activeRoute = when {
+                    showCloudSync -> "cloud_sync"
+                    activeOnlineReader != null -> "online_reader"
+                    activeOnlineWork != null -> "online_work"
+                    activeBrowseSource != null -> "source_browse"
+                    showExtensionsHub -> "extensions_hub"
+                    activeBook == null -> "bookshelf"
+                    else -> "local_reader"
+                }
 
-                when {
-                    showCloudSync -> {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    Crossfade(
+                        targetState = activeRoute,
+                        animationSpec = tween(durationMillis = if (settings.eInkMode) 0 else 180),
+                        label = "readify_root_transition"
+                    ) { route ->
+                        val currentReaderPair = activeOnlineReader
+                        val currentWorkDetail = activeOnlineWork
+                        val currentBrowseSource = activeBrowseSource
+                        val currentLocalBook = activeBook
+
+                        when {
+                            route == "cloud_sync" && showCloudSync -> {
                         CloudSyncScreen(
                             repository = repository,
                             eInkMode = settings.eInkMode,
@@ -314,7 +334,7 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    currentReaderPair != null -> {
+                            route == "online_reader" && currentReaderPair != null -> {
                         OnlineReaderScreen(
                             work = currentReaderPair.first,
                             initialChapter = currentReaderPair.second,
@@ -331,7 +351,7 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    currentWorkDetail != null -> {
+                            route == "online_work" && currentWorkDetail != null -> {
                         OnlineWorkScreen(
                             initialWork = currentWorkDetail,
                             appRepository = repository,
@@ -372,7 +392,7 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    currentBrowseSource != null -> {
+                            route == "source_browse" && currentBrowseSource != null -> {
                         SourceBrowseScreen(
                             source = currentBrowseSource,
                             extensionManager = extensionManager,
@@ -395,7 +415,7 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    showExtensionsHub -> {
+                            route == "extensions_hub" && showExtensionsHub -> {
                         ExtensionsHubScreen(
                             extensionManager = extensionManager,
                             eInkMode = settings.eInkMode,
@@ -413,7 +433,7 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    currentLocalBook == null -> {
+                            route == "bookshelf" || currentLocalBook == null -> {
                         BookshelfScreen(
                             books = books,
                             savedFolders = savedFolders,
@@ -580,13 +600,14 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             onAppThemeChange = { newMode, newEInk ->
+                                val onlyToggledEInkOff = settings.eInkMode && !newEInk && newMode == settings.appThemeMode
                                 val syncedReaderTheme = when {
                                     newEInk -> ReaderTheme.EINK
-                                    settings.theme == ReaderTheme.SEPIA -> ReaderTheme.SEPIA
+                                    onlyToggledEInkOff && settings.theme == ReaderTheme.SEPIA -> ReaderTheme.SEPIA
                                     newMode == AppThemeMode.SYSTEM -> ReaderTheme.SYSTEM
                                     newMode == AppThemeMode.LIGHT -> ReaderTheme.DAY
                                     newMode == AppThemeMode.DARK -> ReaderTheme.NIGHT
-                                    else -> settings.theme
+                                    else -> ReaderTheme.SYSTEM
                                 }
                                 val updated = settings.copy(
                                     appThemeMode = newMode,
@@ -654,6 +675,8 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                        }
+                    }
                 }
 
                 if (isOpeningBook) {
@@ -667,18 +690,18 @@ class MainActivity : ComponentActivity() {
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = if (settings.eInkMode) Color.White else MaterialTheme.colorScheme.surface,
-                            border = if (settings.eInkMode) BorderStroke(1.5.dp, Color.Black) else null,
-                            tonalElevation = if (settings.eInkMode) 0.dp else 6.dp
+                            border = if (settings.eInkMode) BorderStroke(1.5.dp, Color.Black) else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            tonalElevation = if (settings.eInkMode) 0.dp else 4.dp
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(24.dp),
-                                    strokeWidth = 2.6.dp,
-                                    color = if (settings.eInkMode) Color.Black else MaterialTheme.colorScheme.primary
+                                ReadifyProgressIndicator(
+                                    size = 22.dp,
+                                    strokeWidth = 2.5.dp,
+                                    eInkLabel = "同步中"
                                 )
                                 Text(
                                     text = "正在同步雲端最新閱讀進度…",

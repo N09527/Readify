@@ -1,38 +1,123 @@
 package com.inkflow.reader.ui
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ViewList
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Book
+import androidx.compose.material.icons.filled.BrightnessAuto
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.Contrast
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.LocalOffer
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SearchOff
+import androidx.compose.material.icons.filled.SubdirectoryArrowRight
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,8 +131,42 @@ import com.inkflow.reader.model.ReadStatusFilter
 import com.inkflow.reader.model.ShelfCoverSize
 import com.inkflow.reader.model.ShelfSortField
 import com.inkflow.reader.parser.NaturalSort
-import kotlinx.coroutines.delay
+import com.inkflow.reader.ui.theme.ReadifyBookCoverFallback
+import com.inkflow.reader.ui.theme.ReadifyLinearProgress
+import com.inkflow.reader.ui.theme.ReadifyProgressIndicator
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+private object ShelfCoverMemoryCache {
+    private val cache = object : LruCache<String, ImageBitmap>(180) {}
+
+    fun get(path: String): ImageBitmap? = synchronized(cache) { cache.get(path) }
+
+    fun put(path: String, bitmap: ImageBitmap) {
+        synchronized(cache) { cache.put(path, bitmap) }
+    }
+}
+
+private fun decodeDownsampledCover(path: String, reqMaxPx: Int = 540): ImageBitmap? {
+    val file = File(path)
+    if (!file.exists() || file.length() <= 0L) return null
+    return runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while ((bounds.outWidth / sample) > reqMaxPx * 2 || (bounds.outHeight / sample) > reqMaxPx * 2) {
+            sample *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        BitmapFactory.decodeFile(path, decodeOpts)?.asImageBitmap()
+    }.getOrNull()
+}
 
 private data class ShelfFolderEntry(
     val path: String,
@@ -57,10 +176,10 @@ private data class ShelfFolderEntry(
     val directSubfolderCount: Int,
     val previewBooks: List<BookItem>,
     val allFinishedRead: Boolean,
-    val latestAddedTime: Long
+    val latestAddedTime: Long,
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun BookshelfScreen(
     books: List<BookItem>,
@@ -95,10 +214,12 @@ fun BookshelfScreen(
     onSortChange: (ShelfSortField, Boolean) -> Unit,
     onCoverSizeChange: (ShelfCoverSize) -> Unit,
     onAppThemeChange: (AppThemeMode, Boolean) -> Unit,
-    onOpenCloudSync: () -> Unit
+    onOpenCloudSync: () -> Unit,
 ) {
     var isGridView by remember { mutableStateOf(true) }
     val haptic = LocalHapticFeedback.current
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val isWideScreen = screenWidthDp >= 640
     val currentCoverSizeState = rememberUpdatedState(coverSize)
     val currentOnCoverSizeChange = rememberUpdatedState(onCoverSizeChange)
 
@@ -106,14 +227,12 @@ fun BookshelfScreen(
         FolderPaths.normalize(currentFolderPath)
     }
 
-    // Separate, orthogonal filters: Read Status vs Multi-Tags vs Search Query
     var selectedStatus by remember { mutableStateOf(ReadStatusFilter.ALL) }
     var selectedTags by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var isTagBarExpanded by remember { mutableStateOf(false) }
     var isSearchActive by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
-    var showSortMenu by remember { mutableStateOf(false) }
-    var showThemeMenu by remember { mutableStateOf(false) }
-    var showViewMenu by remember { mutableStateOf(false) }
+    var showDisplayAndSortSheet by remember { mutableStateOf(false) }
     var zoomToastText by remember { mutableStateOf<String?>(null) }
     var zoomToastTick by remember { mutableIntStateOf(0) }
 
@@ -168,11 +287,11 @@ fun BookshelfScreen(
             .sortedWith(NaturalSort.COMPARATOR)
     }
 
-    // Prune any selected tag that no longer exists on any book
     LaunchedEffect(allAvailableTags) {
         val validTags = allAvailableTags.toSet()
         val pruned = selectedTags.intersect(validTags)
         if (pruned != selectedTags) selectedTags = pruned
+        if (allAvailableTags.isEmpty()) isTagBarExpanded = false
     }
 
     LaunchedEffect(books) {
@@ -247,7 +366,7 @@ fun BookshelfScreen(
         hasActiveBookFilter,
         trimmedQuery,
         sortField,
-        sortAscending
+        sortAscending,
     ) {
         val candidateFolders = if (trimmedQuery.isEmpty()) {
             allFolderPaths.filter { FolderPaths.parentOf(it) == normalizedCurrentFolder }
@@ -278,7 +397,7 @@ fun BookshelfScreen(
                 directSubfolderCount = directSubfolders,
                 previewBooks = previews,
                 allFinishedRead = allRead,
-                latestAddedTime = latestAdded
+                latestAddedTime = latestAdded,
             )
         }
 
@@ -322,340 +441,175 @@ fun BookshelfScreen(
         selectedBookIds = emptySet()
     }
 
-    val bgColor = if (eInkMode) Color.White else MaterialTheme.colorScheme.background
-    val textColor = if (eInkMode) Color.Black else MaterialTheme.colorScheme.onBackground
+    val scheme = MaterialTheme.colorScheme
+    val bgColor = if (eInkMode) Color.White else scheme.background
+    val textColor = if (eInkMode) Color.Black else scheme.onBackground
+    val subTextColor = if (eInkMode) Color(0xFF222222) else scheme.onSurfaceVariant
     val sortArrow = if (sortAscending) "↑" else "↓"
+    val sheetBgColor = if (eInkMode) Color.White else scheme.surfaceContainerLow
+    val sheetScrim = if (eInkMode) Color.Black.copy(alpha = 0.28f) else BottomSheetDefaults.ScrimColor
+
+    fun chipBorder(selected: Boolean): BorderStroke = BorderStroke(
+        width = if (selected && eInkMode) 1.5.dp else if (eInkMode) 1.25.dp else 1.dp,
+        color = when {
+            eInkMode -> Color.Black
+            selected -> scheme.primary
+            else -> scheme.outlineVariant
+        },
+    )
+    val assistBorder = BorderStroke(
+        width = if (eInkMode) 1.25.dp else 1.dp,
+        color = if (eInkMode) Color.Black else scheme.outlineVariant,
+    )
 
     Scaffold(
         containerColor = bgColor,
         topBar = {
             if (isSelectionMode) {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = if (eInkMode) Color(0xFFEEEEEE) else MaterialTheme.colorScheme.secondaryContainer,
-                        titleContentColor = textColor,
-                        navigationIconContentColor = textColor,
-                        actionIconContentColor = textColor
-                    ),
-                    navigationIcon = {
-                        IconButton(onClick = { exitSelectionMode() }) {
-                            Icon(Icons.Default.Close, contentDescription = "結束多選")
-                        }
-                    },
-                    title = {
-                        Text(
-                            text = "已選取 ${selectedBookIds.size} 本",
-                            fontWeight = FontWeight.Bold
-                        )
-                    },
-                    actions = {
-                        TextButton(
-                            onClick = {
-                                val visibleIds = visibleBooks.map { it.id }.toSet()
-                                selectedBookIds = if (allVisibleSelected) {
-                                    selectedBookIds - visibleIds
-                                } else {
-                                    selectedBookIds + visibleIds
-                                }
+                Surface(
+                    color = if (eInkMode) Color(0xFFEDEDED) else scheme.secondaryContainer,
+                    border = if (eInkMode) BorderStroke(1.25.dp, Color.Black) else null,
+                ) {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = Color.Transparent,
+                            titleContentColor = textColor,
+                            navigationIconContentColor = textColor,
+                            actionIconContentColor = textColor,
+                        ),
+                        navigationIcon = {
+                            IconButton(onClick = { exitSelectionMode() }) {
+                                Icon(Icons.Default.Close, contentDescription = "結束多選")
                             }
-                        ) {
+                        },
+                        title = {
                             Text(
-                                text = if (allVisibleSelected) "取消全選" else "全選本層",
-                                color = textColor,
-                                fontWeight = FontWeight.Bold
+                                text = "已選取 ${selectedBookIds.size} 本",
+                                fontWeight = FontWeight.Bold,
                             )
-                        }
-                    }
-                )
+                        },
+                        actions = {
+                            TextButton(
+                                onClick = {
+                                    val visibleIds = visibleBooks.map { it.id }.toSet()
+                                    selectedBookIds = if (allVisibleSelected) {
+                                        selectedBookIds - visibleIds
+                                    } else {
+                                        selectedBookIds + visibleIds
+                                    }
+                                }
+                            ) {
+                                Text(
+                                    text = if (allVisibleSelected) "取消全選" else "全選本層",
+                                    color = textColor,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        },
+                    )
+                }
             } else {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = bgColor,
                         titleContentColor = textColor,
-                        actionIconContentColor = textColor
+                        actionIconContentColor = textColor,
                     ),
                     title = {
                         Column {
-                            Text("Readify 書架", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            val countText = if (normalizedCurrentFolder.isNotEmpty()) {
-                                "📁 ${FolderPaths.nameOf(normalizedCurrentFolder)} · ${visibleBooks.size} 本"
-                            } else if (filteredBooksAllLevels.size != books.size) {
-                                "${filteredBooksAllLevels.size}/${books.size} 本"
-                            } else {
-                                "${books.size} 本"
-                            }
-                            val themeSuffix = when {
-                                eInkMode -> " · 電子紙"
-                                appThemeMode != AppThemeMode.SYSTEM -> " · ${appThemeMode.label}"
-                                else -> ""
-                            }
                             Text(
-                                text = "$countText · ${sortField.label}$sortArrow$themeSuffix",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = textColor.copy(alpha = 0.65f),
+                                text = "Readify",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val countText = when {
+                                normalizedCurrentFolder.isNotEmpty() ->
+                                    "${FolderPaths.nameOf(normalizedCurrentFolder)} · ${visibleBooks.size} 本"
+                                filteredBooksAllLevels.size != books.size ->
+                                    "${filteredBooksAllLevels.size}/${books.size} 本"
+                                else -> "${books.size} 本"
+                            }
+                            val eInkSuffix = if (eInkMode) " · 電子紙" else ""
+                            Text(
+                                text = "$countText · ${sortField.label}$sortArrow$eInkSuffix",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = subTextColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     },
                     actions = {
-                        IconButton(onClick = {
-                            if (isSearchActive) {
-                                isSearchActive = false
-                                searchQuery = ""
-                            } else {
-                                isSearchActive = true
+                        IconButton(
+                            onClick = {
+                                if (isSearchActive) {
+                                    isSearchActive = false
+                                    searchQuery = ""
+                                } else {
+                                    isSearchActive = true
+                                }
                             }
-                        }) {
+                        ) {
                             Icon(
                                 imageVector = if (isSearchActive) Icons.Default.SearchOff else Icons.Default.Search,
-                                contentDescription = "搜尋書名或作者"
+                                contentDescription = "搜尋書名或作者",
                             )
                         }
-                        Box {
-                            IconButton(onClick = { showSortMenu = true }) {
-                                Icon(Icons.Default.Sort, contentDescription = "排序方式")
-                            }
-                            DropdownMenu(
-                                expanded = showSortMenu,
-                                onDismissRequest = { showSortMenu = false }
-                            ) {
-                                ShelfSortField.entries.forEach { field ->
-                                    val selected = sortField == field
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = "依${field.label}",
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                                            )
-                                        },
-                                        leadingIcon = {
-                                            if (selected) {
-                                                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            }
-                                        },
-                                        onClick = {
-                                            val defaultAsc = when (field) {
-                                                ShelfSortField.ADDED_TIME -> false
-                                                ShelfSortField.TITLE, ShelfSortField.AUTHOR -> true
-                                            }
-                                            val nextAsc = if (sortField == field) sortAscending else defaultAsc
-                                            onSortChange(field, nextAsc)
-                                            showSortMenu = false
-                                        }
-                                    )
-                                }
-                                HorizontalDivider()
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = "升序（↑）",
-                                            fontWeight = if (sortAscending) FontWeight.Bold else FontWeight.Normal
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        if (sortAscending) {
-                                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        }
-                                    },
-                                    onClick = {
-                                        onSortChange(sortField, true)
-                                        showSortMenu = false
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = "降序（↓）",
-                                            fontWeight = if (!sortAscending) FontWeight.Bold else FontWeight.Normal
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        if (!sortAscending) {
-                                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        }
-                                    },
-                                    onClick = {
-                                        onSortChange(sortField, false)
-                                        showSortMenu = false
-                                    }
-                                )
-                            }
-                        }
-                        if (books.isNotEmpty()) {
+
+                        if (isWideScreen && books.isNotEmpty()) {
                             IconButton(
                                 onClick = {
                                     isSelectionMode = true
                                     selectedBookIds = emptySet()
-                                },
-                                modifier = Modifier.size(38.dp)
-                            ) {
-                                Icon(Icons.Default.CheckBox, contentDescription = "多選管理")
-                            }
-                        }
-                        IconButton(onClick = onOpenExtensions, modifier = Modifier.size(38.dp)) {
-                            Icon(Icons.Default.Extension, contentDescription = "擴充來源")
-                        }
-                        IconButton(onClick = onOpenCloudSync, modifier = Modifier.size(38.dp)) {
-                            Icon(Icons.Default.CloudSync, contentDescription = "雲端同步與備份")
-                        }
-                        Box {
-                            IconButton(onClick = { showThemeMenu = true }, modifier = Modifier.size(38.dp)) {
-                                val themeIcon = when {
-                                    eInkMode -> Icons.Default.Contrast
-                                    appThemeMode == AppThemeMode.DARK -> Icons.Default.DarkMode
-                                    appThemeMode == AppThemeMode.LIGHT -> Icons.Default.LightMode
-                                    else -> Icons.Default.BrightnessAuto
                                 }
-                                Icon(themeIcon, contentDescription = "主題與電子紙設定")
-                            }
-                            DropdownMenu(
-                                expanded = showThemeMenu,
-                                onDismissRequest = { showThemeMenu = false }
                             ) {
-                                AppThemeMode.entries.forEach { mode ->
-                                    val selected = !eInkMode && appThemeMode == mode
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = mode.label,
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                                            )
-                                        },
-                                        leadingIcon = {
-                                            if (selected) {
-                                                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            }
-                                        },
-                                        onClick = {
-                                            onAppThemeChange(mode, false)
-                                            showThemeMenu = false
-                                        }
-                                    )
-                                }
-                                HorizontalDivider()
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = "電子紙模式（E-Ink 高對比）",
-                                            fontWeight = if (eInkMode) FontWeight.Bold else FontWeight.Normal
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        if (eInkMode) {
-                                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        }
-                                    },
-                                    onClick = {
-                                        onAppThemeChange(appThemeMode, !eInkMode)
-                                        showThemeMenu = false
-                                    }
-                                )
+                                Icon(Icons.Default.CheckBox, contentDescription = "批次選取")
                             }
                         }
-                        Box {
-                            IconButton(onClick = { showViewMenu = true }, modifier = Modifier.size(38.dp)) {
+
+                        if (isWideScreen) {
+                            IconButton(onClick = { isGridView = !isGridView }) {
                                 Icon(
                                     imageVector = if (isGridView) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList,
-                                    contentDescription = "檢視與書封大小"
+                                    contentDescription = "切換網格與清單",
                                 )
-                            }
-                            DropdownMenu(
-                                expanded = showViewMenu,
-                                onDismissRequest = { showViewMenu = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = "網格書封檢視",
-                                            fontWeight = if (isGridView) FontWeight.Bold else FontWeight.Normal
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        if (isGridView) {
-                                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        }
-                                    },
-                                    onClick = {
-                                        isGridView = true
-                                        showViewMenu = false
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = "清單檢視",
-                                            fontWeight = if (!isGridView) FontWeight.Bold else FontWeight.Normal
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        if (!isGridView) {
-                                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        }
-                                    },
-                                    onClick = {
-                                        isGridView = false
-                                        showViewMenu = false
-                                    }
-                                )
-                                HorizontalDivider()
-                                Text(
-                                    text = "書封大小（亦支援雙指縮放）",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                )
-                                ShelfCoverSize.entries.forEach { sizeOption ->
-                                    val selected = isGridView && coverSize == sizeOption
-                                    val titleText = if (sizeOption == ShelfCoverSize.STANDARD) {
-                                        "${sizeOption.label}（預設）"
-                                    } else {
-                                        sizeOption.label
-                                    }
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = titleText,
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                                            )
-                                        },
-                                        leadingIcon = {
-                                            if (selected) {
-                                                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            }
-                                        },
-                                        onClick = {
-                                            isGridView = true
-                                            onCoverSizeChange(sizeOption)
-                                            zoomToastText = "書封尺寸：${sizeOption.label}"
-                                            zoomToastTick++
-                                            showViewMenu = false
-                                        }
-                                    )
-                                }
                             }
                         }
-                    }
+
+                        IconButton(onClick = onOpenExtensions) {
+                            Icon(Icons.Default.Explore, contentDescription = "擴充探索")
+                        }
+
+                        IconButton(onClick = onOpenCloudSync) {
+                            Icon(Icons.Default.CloudSync, contentDescription = "雲端同步與備份")
+                        }
+
+                        IconButton(onClick = { showDisplayAndSortSheet = true }) {
+                            Icon(Icons.Default.Tune, contentDescription = "檢視與外觀設定")
+                        }
+                    },
                 )
             }
         },
         bottomBar = {
             if (isSelectionMode) {
                 val hasSelection = selectedBookIds.isNotEmpty()
-                val actionTint = if (eInkMode) Color.Black else MaterialTheme.colorScheme.onSurface
-                val deleteTint = if (eInkMode) Color.Black else MaterialTheme.colorScheme.error
+                val actionTint = if (eInkMode) Color.Black else scheme.onSurface
+                val deleteTint = if (eInkMode) Color.Black else scheme.error
                 Surface(
-                    color = if (eInkMode) Color.White else MaterialTheme.colorScheme.surface,
-                    tonalElevation = if (eInkMode) 0.dp else 6.dp,
-                    shadowElevation = if (eInkMode) 0.dp else 6.dp,
-                    border = if (eInkMode) BorderStroke(1.dp, Color.Black) else null
+                    color = if (eInkMode) Color.White else scheme.surfaceContainerLow,
+                    tonalElevation = if (eInkMode) 0.dp else 3.dp,
+                    shadowElevation = if (eInkMode) 0.dp else 4.dp,
+                    border = if (eInkMode) BorderStroke(1.25.dp, Color.Black) else BorderStroke(0.5.dp, scheme.outlineVariant),
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .navigationBarsPadding()
                             .padding(horizontal = 4.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly
+                        horizontalArrangement = Arrangement.SpaceEvenly,
                     ) {
                         BatchActionItem(
                             icon = Icons.Default.CheckCircle,
@@ -665,7 +619,7 @@ fun BookshelfScreen(
                             onClick = {
                                 onBatchSetReadStatus(selectedBookIds, true)
                                 exitSelectionMode()
-                            }
+                            },
                         )
                         BatchActionItem(
                             icon = Icons.Default.RadioButtonUnchecked,
@@ -675,28 +629,28 @@ fun BookshelfScreen(
                             onClick = {
                                 onBatchSetReadStatus(selectedBookIds, false)
                                 exitSelectionMode()
-                            }
+                            },
                         )
                         BatchActionItem(
                             icon = Icons.Default.Folder,
                             label = "移至資料夾",
                             enabled = hasSelection,
                             tint = actionTint,
-                            onClick = { movingBookIdsTarget = selectedBookIds }
+                            onClick = { movingBookIdsTarget = selectedBookIds },
                         )
                         BatchActionItem(
                             icon = Icons.Default.LocalOffer,
                             label = "批次標籤",
                             enabled = hasSelection,
                             tint = actionTint,
-                            onClick = { showBatchTagDialog = true }
+                            onClick = { showBatchTagDialog = true },
                         )
                         BatchActionItem(
                             icon = Icons.Default.Delete,
                             label = "刪除選取",
                             enabled = hasSelection,
                             tint = deleteTint,
-                            onClick = { showBatchDeleteConfirm = true }
+                            onClick = { showBatchDeleteConfirm = true },
                         )
                     }
                 }
@@ -706,23 +660,24 @@ fun BookshelfScreen(
             if (!isSelectionMode) {
                 ExtendedFloatingActionButton(
                     onClick = { if (!isImporting) showImportSheet = true },
-                    containerColor = if (eInkMode) Color.Black else MaterialTheme.colorScheme.primary,
-                    contentColor = Color.White,
+                    containerColor = if (eInkMode) Color.Black else scheme.primary,
+                    contentColor = if (eInkMode) Color.White else scheme.onPrimary,
                     icon = {
                         if (isImporting) {
-                            CircularProgressIndicator(
-                                color = Color.White,
+                            ReadifyProgressIndicator(
+                                size = 18.dp,
                                 strokeWidth = 2.dp,
-                                modifier = Modifier.size(18.dp)
+                                eInkLabel = "匯入",
+                                color = scheme.onPrimary,
                             )
                         } else {
                             Icon(Icons.Default.Add, contentDescription = null)
                         }
                     },
-                    text = { Text(if (isImporting) "匯入中…" else "匯入 / 新增") }
+                    text = { Text(if (isImporting) "匯入中…" else "匯入 / 新增") },
                 )
             }
-        }
+        },
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -756,18 +711,19 @@ fun BookshelfScreen(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
                 )
             }
 
             // ---------------- Import / Action Status Banner ----------------
             if (importStatusMessage != null) {
                 Surface(
-                    color = if (eInkMode) Color(0xFFEEEEEE) else MaterialTheme.colorScheme.secondaryContainer,
+                    color = if (eInkMode) Color(0xFFF2F2F2) else scheme.secondaryContainer,
+                    border = if (eInkMode) BorderStroke(1.25.dp, Color.Black) else null,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    shape = RoundedCornerShape(8.dp)
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(10.dp),
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -775,17 +731,22 @@ fun BookshelfScreen(
                                 text = importStatusMessage,
                                 modifier = Modifier.weight(1f),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = textColor
+                                color = if (eInkMode) Color.Black else scheme.onSecondaryContainer,
                             )
                             if (!isImporting) {
-                                IconButton(onClick = onDismissStatus, modifier = Modifier.size(24.dp)) {
-                                    Icon(Icons.Default.Close, contentDescription = "關閉", tint = textColor)
+                                IconButton(onClick = onDismissStatus, modifier = Modifier.size(28.dp)) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "關閉",
+                                        tint = if (eInkMode) Color.Black else scheme.onSecondaryContainer,
+                                        modifier = Modifier.size(16.dp),
+                                    )
                                 }
                             }
                         }
                         if (isImporting) {
                             Spacer(Modifier.height(6.dp))
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            ReadifyLinearProgress(modifier = Modifier.fillMaxWidth())
                         }
                     }
                 }
@@ -797,9 +758,9 @@ fun BookshelfScreen(
                     FolderPaths.ancestorsAndSelf(normalizedCurrentFolder)
                 }
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     item(key = "crumb_up") {
                         AssistChip(
@@ -807,7 +768,8 @@ fun BookshelfScreen(
                             label = { Text("上一層") },
                             leadingIcon = {
                                 Icon(Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(15.dp))
-                            }
+                            },
+                            border = assistBorder,
                         )
                     }
                     item(key = "crumb_root") {
@@ -817,7 +779,8 @@ fun BookshelfScreen(
                             leadingIcon = {
                                 Icon(Icons.Default.Home, contentDescription = null, modifier = Modifier.size(15.dp))
                             },
-                            label = { Text("書架") }
+                            label = { Text("書架") },
+                            border = chipBorder(selected = false),
                         )
                     }
                     items(breadcrumbs, key = { "crumb_$it" }) { ancPath ->
@@ -826,8 +789,8 @@ fun BookshelfScreen(
                             Icon(
                                 Icons.Default.ChevronRight,
                                 contentDescription = null,
-                                tint = textColor.copy(alpha = 0.45f),
-                                modifier = Modifier.size(16.dp)
+                                tint = subTextColor,
+                                modifier = Modifier.size(16.dp),
                             )
                             Spacer(Modifier.width(4.dp))
                             FilterChip(
@@ -836,7 +799,8 @@ fun BookshelfScreen(
                                 leadingIcon = {
                                     Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(15.dp))
                                 },
-                                label = { Text(FolderPaths.nameOf(ancPath)) }
+                                label = { Text(FolderPaths.nameOf(ancPath)) },
+                                border = chipBorder(selected = isCurrent),
                             )
                         }
                     }
@@ -847,13 +811,14 @@ fun BookshelfScreen(
                                 leadingIcon = {
                                     Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
                                 },
-                                label = { Text("新增子資料夾") }
+                                label = { Text("+ 子資料夾") },
+                                border = assistBorder,
                             )
                         }
                         item(key = "crumb_manage_current") {
                             IconButton(
                                 onClick = { managingFolderPath = normalizedCurrentFolder },
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(40.dp),
                             ) {
                                 Icon(Icons.Default.MoreVert, contentDescription = "管理目前資料夾", tint = textColor)
                             }
@@ -862,19 +827,41 @@ fun BookshelfScreen(
                 }
             }
 
-            // ---------------- Row 1: Reading Status Filter + Quick New Folder ----------------
+            // ---------------- Unified Compact Filter Strip ----------------
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 items(ReadStatusFilter.entries) { status ->
+                    val selected = selectedStatus == status
                     FilterChip(
-                        selected = selectedStatus == status,
+                        selected = selected,
                         onClick = { selectedStatus = status },
-                        label = { Text(status.label) }
+                        label = { Text(status.label) },
+                        border = chipBorder(selected = selected),
                     )
                 }
+
+                if (allAvailableTags.isNotEmpty()) {
+                    item(key = "toggle_tag_filter_chip") {
+                        val tagChipSelected = isTagBarExpanded || selectedTags.isNotEmpty()
+                        FilterChip(
+                            selected = tagChipSelected,
+                            onClick = { isTagBarExpanded = !isTagBarExpanded },
+                            leadingIcon = {
+                                Icon(Icons.Default.LocalOffer, contentDescription = null, modifier = Modifier.size(15.dp))
+                            },
+                            label = {
+                                Text(
+                                    if (selectedTags.isNotEmpty()) "#標籤 (${selectedTags.size})" else "#標籤"
+                                )
+                            },
+                            border = chipBorder(selected = tagChipSelected),
+                        )
+                    }
+                }
+
                 if (!isSelectionMode && normalizedCurrentFolder.isEmpty()) {
                     item(key = "root_create_folder_chip") {
                         AssistChip(
@@ -882,37 +869,29 @@ fun BookshelfScreen(
                             leadingIcon = {
                                 Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
                             },
-                            label = { Text("新資料夾") }
+                            label = { Text("+ 資料夾") },
+                            border = assistBorder,
                         )
                     }
                 }
             }
 
-            // ---------------- Row 2: Multi-Tag Filter Bar ----------------
-            if (allAvailableTags.isNotEmpty()) {
+            // ---------------- Expandable Multi-Tag Filter Row ----------------
+            if (allAvailableTags.isNotEmpty() && (isTagBarExpanded || selectedTags.isNotEmpty())) {
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    item {
-                        Icon(
-                            imageVector = Icons.Default.LocalOffer,
-                            contentDescription = "標籤分類",
-                            tint = textColor.copy(alpha = 0.55f),
-                            modifier = Modifier
-                                .padding(end = 2.dp)
-                                .size(16.dp)
-                        )
-                    }
                     if (selectedTags.isNotEmpty()) {
-                        item {
+                        item(key = "clear_tags_chip") {
                             AssistChip(
                                 onClick = { selectedTags = emptySet() },
-                                label = { Text("清除標籤 (${selectedTags.size})") },
+                                label = { Text("清除 (${selectedTags.size})") },
                                 leadingIcon = {
                                     Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(14.dp))
-                                }
+                                },
+                                border = assistBorder,
                             )
                         }
                     }
@@ -923,7 +902,8 @@ fun BookshelfScreen(
                             onClick = {
                                 selectedTags = if (isTagSelected) selectedTags - tag else selectedTags + tag
                             },
-                            label = { Text("#$tag") }
+                            label = { Text("#$tag") },
+                            border = chipBorder(selected = isTagSelected),
                         )
                     }
                 }
@@ -933,43 +913,52 @@ fun BookshelfScreen(
             if (visibleFolders.isEmpty() && visibleBooks.isEmpty()) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(28.dp),
+                    ) {
                         Icon(
                             imageVector = if (normalizedCurrentFolder.isNotEmpty()) Icons.Default.FolderOpen else Icons.Default.Book,
                             contentDescription = null,
                             modifier = Modifier.size(56.dp),
-                            tint = textColor.copy(alpha = 0.35f)
+                            tint = if (eInkMode) Color.Black else scheme.primary.copy(alpha = 0.55f),
                         )
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(14.dp))
                         if (books.isEmpty() && allFolderPaths.isEmpty()) {
-                            Text("書架目前是空的", style = MaterialTheme.typography.titleMedium, color = textColor)
-                            Spacer(Modifier.height(4.dp))
                             Text(
-                                "支援 TXT / EPUB(文字+漫畫) / PDF / CBZ / CBR / ZIP / MOBI / AZW3",
+                                text = "書架目前尚無藏書",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = textColor,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "支援 TXT · EPUB（小說／漫畫）· PDF · CBZ · CBR · ZIP · MOBI · AZW3",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = textColor.copy(alpha = 0.6f)
+                                color = subTextColor,
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                "可點右下角選擇單檔、多檔、整個資料夾匯入，或建立資料夾分類",
+                                text = "點擊右下角「匯入 / 新增」開始打造個人書庫，或前往擴充探索線上作品",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = textColor.copy(alpha = 0.5f)
+                                color = subTextColor,
                             )
                         } else if (!hasActiveBookFilter && trimmedQuery.isEmpty() && normalizedCurrentFolder.isNotEmpty()) {
                             Text(
                                 text = "資料夾「${FolderPaths.nameOf(normalizedCurrentFolder)}」目前是空的",
                                 style = MaterialTheme.typography.titleMedium,
-                                color = textColor
+                                fontWeight = FontWeight.Bold,
+                                color = textColor,
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 text = "可直接在此匯入書籍、建立子資料夾，或從外層書架將書籍移入",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = textColor.copy(alpha = 0.6f)
+                                color = subTextColor,
                             )
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(14.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 OutlinedButton(onClick = { createFolderParentTarget = normalizedCurrentFolder }) {
                                     Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -990,15 +979,15 @@ fun BookshelfScreen(
                             }.joinToString(" · ")
                             Text(
                                 text = if (activeFiltersDesc.isNotEmpty()) {
-                                    "符合條件（$activeFiltersDesc）的項目目前為 0 個"
+                                    "找不到符合「$activeFiltersDesc」的藏書"
                                 } else {
                                     "此層目前沒有未歸檔書籍"
                                 },
                                 style = MaterialTheme.typography.titleSmall,
-                                color = textColor
+                                color = textColor,
                             )
                             if (activeFiltersDesc.isNotEmpty()) {
-                                Spacer(Modifier.height(10.dp))
+                                Spacer(Modifier.height(12.dp))
                                 OutlinedButton(onClick = {
                                     selectedStatus = ReadStatusFilter.ALL
                                     selectedTags = emptySet()
@@ -1018,7 +1007,7 @@ fun BookshelfScreen(
                     ShelfCoverSize.LARGE -> 18.dp
                     ShelfCoverSize.EXTRA_LARGE -> 22.dp
                 }
-                val vSpacing = hSpacing + 2.dp
+                val vSpacing = hSpacing + 4.dp
 
                 Box(
                     modifier = Modifier
@@ -1068,10 +1057,10 @@ fun BookshelfScreen(
                 ) {
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(minSize = coverSize.minWidthDp.dp),
-                        contentPadding = PaddingValues(12.dp, 8.dp, 12.dp, 88.dp),
+                        contentPadding = PaddingValues(14.dp, 8.dp, 14.dp, 92.dp),
                         horizontalArrangement = Arrangement.spacedBy(hSpacing),
                         verticalArrangement = Arrangement.spacedBy(vSpacing),
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize(),
                     ) {
                         items(visibleFolders, key = { "folder_${it.path}" }) { folder ->
                             FolderGridCard(
@@ -1093,7 +1082,7 @@ fun BookshelfScreen(
                                         managingFolderPath = folder.path
                                     }
                                 },
-                                onMoreClick = { managingFolderPath = folder.path }
+                                onMoreClick = { managingFolderPath = folder.path },
                             )
                         }
 
@@ -1121,34 +1110,34 @@ fun BookshelfScreen(
                                         toggleBookSelection(book.id)
                                     }
                                 },
-                                onMoreClick = { editingBook = book }
+                                onMoreClick = { editingBook = book },
                             )
                         }
                     }
 
                     zoomToastText?.let { toast ->
                         Surface(
-                            color = if (eInkMode) Color.Black else Color(0xD9111827),
+                            color = if (eInkMode) Color.Black else scheme.inverseSurface,
                             shape = CircleShape,
                             shadowElevation = if (eInkMode) 0.dp else 4.dp,
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
-                                .padding(top = 12.dp)
+                                .padding(top = 12.dp),
                         ) {
                             Text(
                                 text = toast,
-                                color = Color.White,
+                                color = if (eInkMode) Color.White else scheme.inverseOnSurface,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
                             )
                         }
                     }
                 }
             } else {
                 LazyColumn(
-                    contentPadding = PaddingValues(12.dp, 8.dp, 12.dp, 88.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    contentPadding = PaddingValues(14.dp, 8.dp, 14.dp, 92.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(visibleFolders, key = { "folder_row_${it.path}" }) { folder ->
                         FolderListRow(
@@ -1169,7 +1158,7 @@ fun BookshelfScreen(
                                     managingFolderPath = folder.path
                                 }
                             },
-                            onMoreClick = { managingFolderPath = folder.path }
+                            onMoreClick = { managingFolderPath = folder.path },
                         )
                     }
 
@@ -1193,7 +1182,7 @@ fun BookshelfScreen(
                                     toggleBookSelection(book.id)
                                 }
                             },
-                            onMoreClick = { editingBook = book }
+                            onMoreClick = { editingBook = book },
                         )
                     }
                 }
@@ -1201,15 +1190,231 @@ fun BookshelfScreen(
         }
     }
 
+    // ---------------- Unified Display, Sort, Theme & Batch Select Sheet ----------------
+    if (showDisplayAndSortSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showDisplayAndSortSheet = false },
+            containerColor = sheetBgColor,
+            contentColor = textColor,
+            tonalElevation = 0.dp,
+            scrimColor = sheetScrim,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 6.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "檢視、排序與外觀",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (books.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = {
+                                showDisplayAndSortSheet = false
+                                isSelectionMode = true
+                                selectedBookIds = emptySet()
+                            },
+                            border = BorderStroke(1.dp, if (eInkMode) Color.Black else scheme.outline),
+                        ) {
+                            Icon(Icons.Default.CheckBox, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("批次多選")
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = if (eInkMode) Color.Black else scheme.outlineVariant)
+
+                Text("書架版面與書封尺寸", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = isGridView,
+                        onClick = { isGridView = true },
+                        leadingIcon = {
+                            Icon(Icons.Default.GridView, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = { Text("網格書封") },
+                        border = chipBorder(selected = isGridView),
+                        modifier = Modifier.weight(1f),
+                    )
+                    FilterChip(
+                        selected = !isGridView,
+                        onClick = { isGridView = false },
+                        leadingIcon = {
+                            Icon(Icons.AutoMirrored.Filled.ViewList, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = { Text("清單檢視") },
+                        border = chipBorder(selected = !isGridView),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                if (isGridView) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        ShelfCoverSize.entries.forEach { sizeOption ->
+                            val selected = coverSize == sizeOption
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    onCoverSizeChange(sizeOption)
+                                    zoomToastText = "書封尺寸：${sizeOption.label}"
+                                    zoomToastTick++
+                                },
+                                label = { Text(sizeOption.label) },
+                                border = chipBorder(selected = selected),
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = if (eInkMode) Color.Black else scheme.outlineVariant)
+
+                Text("排序依據與方向", style = MaterialTheme.typography.labelLarge)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ShelfSortField.entries.forEach { field ->
+                        val selected = sortField == field
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                val defaultAsc = when (field) {
+                                    ShelfSortField.ADDED_TIME -> false
+                                    ShelfSortField.TITLE, ShelfSortField.AUTHOR -> true
+                                }
+                                val nextAsc = if (sortField == field) !sortAscending else defaultAsc
+                                onSortChange(field, nextAsc)
+                            },
+                            label = {
+                                val suffix = if (selected) " ${if (sortAscending) "↑" else "↓"}" else ""
+                                Text("依${field.label}$suffix")
+                            },
+                            border = chipBorder(selected = selected),
+                        )
+                    }
+                    FilterChip(
+                        selected = sortAscending,
+                        onClick = { onSortChange(sortField, true) },
+                        label = { Text("升序 ↑") },
+                        border = chipBorder(selected = sortAscending),
+                    )
+                    FilterChip(
+                        selected = !sortAscending,
+                        onClick = { onSortChange(sortField, false) },
+                        label = { Text("降序 ↓") },
+                        border = chipBorder(selected = !sortAscending),
+                    )
+                }
+
+                HorizontalDivider(color = if (eInkMode) Color.Black else scheme.outlineVariant)
+
+                Text("介面主題與電子紙模式", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AppThemeMode.entries.forEach { mode ->
+                        val selected = !eInkMode && appThemeMode == mode
+                        val modeIcon = when (mode) {
+                            AppThemeMode.SYSTEM -> Icons.Default.BrightnessAuto
+                            AppThemeMode.LIGHT -> Icons.Default.LightMode
+                            AppThemeMode.DARK -> Icons.Default.DarkMode
+                        }
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onAppThemeChange(mode, false) },
+                            leadingIcon = {
+                                Icon(modeIcon, contentDescription = null, modifier = Modifier.size(15.dp))
+                            },
+                            label = { Text(mode.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            border = chipBorder(selected = selected),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                OutlinedCard(
+                    colors = CardDefaults.outlinedCardColors(
+                        containerColor = if (eInkMode) Color(0xFFF2F2F2) else scheme.surface,
+                    ),
+                    border = BorderStroke(if (eInkMode) 1.5.dp else 1.dp, if (eInkMode) Color.Black else scheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onAppThemeChange(appThemeMode, !eInkMode) },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                Icons.Default.Contrast,
+                                contentDescription = null,
+                                tint = if (eInkMode) Color.Black else scheme.primary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = "電子紙模式（E-Ink 高對比）",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "純黑白實框、零陰影、停用翻頁與載入旋轉動畫",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = subTextColor,
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = eInkMode,
+                            onCheckedChange = { onAppThemeChange(appThemeMode, it) },
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+
     // ---------------- Import & New Folder Bottom Sheet ----------------
     if (showImportSheet) {
-        ModalBottomSheet(onDismissRequest = { showImportSheet = false }) {
+        ModalBottomSheet(
+            onDismissRequest = { showImportSheet = false },
+            containerColor = sheetBgColor,
+            contentColor = textColor,
+            tonalElevation = 0.dp,
+            scrimColor = sheetScrim,
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 8.dp)
                     .navigationBarsPadding(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text("匯入電子書 / 管理資料夾", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
@@ -1219,133 +1424,56 @@ fun BookshelfScreen(
                         "目前位於「📁 $normalizedCurrentFolder」，匯入或建立的子資料夾將自動歸入此處"
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = subTextColor,
                 )
 
-                OutlinedCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            showImportSheet = false
-                            createFolderParentTarget = normalizedCurrentFolder
-                        }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            Icons.Default.CreateNewFolder,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Spacer(Modifier.width(14.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                if (normalizedCurrentFolder.isEmpty()) "建立新資料夾" else "在此建立新子資料夾",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                "支援多層巢狀子資料夾整理書籍與漫畫系列",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
+                ImportSheetActionCard(
+                    icon = Icons.Default.CreateNewFolder,
+                    title = if (normalizedCurrentFolder.isEmpty()) "建立新資料夾" else "在此建立新子資料夾",
+                    subtitle = "支援多層巢狀子資料夾整理書籍與漫畫系列",
+                    eInkMode = eInkMode,
+                    onClick = {
+                        showImportSheet = false
+                        createFolderParentTarget = normalizedCurrentFolder
+                    },
+                )
 
-                OutlinedCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            showImportSheet = false
-                            onImportFilesClick()
-                        }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            Icons.Default.Description,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Spacer(Modifier.width(14.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("選擇檔案匯入（支援單選 / 多選）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
-                            Text(
-                                if (normalizedCurrentFolder.isEmpty()) "在檔案總管中長按可一次勾選多本電子書匯入"
-                                else "匯入後將自動放入「${FolderPaths.nameOf(normalizedCurrentFolder)}」",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
+                ImportSheetActionCard(
+                    icon = Icons.Default.Description,
+                    title = "選擇檔案匯入（支援單選 / 多選）",
+                    subtitle = if (normalizedCurrentFolder.isEmpty()) {
+                        "在檔案總管中長按可一次勾選多本電子書匯入"
+                    } else {
+                        "匯入後將自動放入「${FolderPaths.nameOf(normalizedCurrentFolder)}」"
+                    },
+                    eInkMode = eInkMode,
+                    onClick = {
+                        showImportSheet = false
+                        onImportFilesClick()
+                    },
+                )
 
-                OutlinedCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            showImportSheet = false
-                            onImportFolderClick()
-                        }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            Icons.Default.FolderOpen,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Spacer(Modifier.width(14.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("選擇整個資料夾匯入", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
-                            Text(
-                                "自動依該資料夾與內部子資料夾名稱建立對應書櫃資料夾，並略過重複檔案",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
+                ImportSheetActionCard(
+                    icon = Icons.Default.FolderOpen,
+                    title = "選擇整個資料夾匯入",
+                    subtitle = "自動依資料夾與子資料夾名稱建立對應書櫃分類，並略過重複檔案",
+                    eInkMode = eInkMode,
+                    onClick = {
+                        showImportSheet = false
+                        onImportFolderClick()
+                    },
+                )
 
-                OutlinedCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            showImportSheet = false
-                            onOpenExtensions()
-                        }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            Icons.Default.Extension,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Spacer(Modifier.width(14.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("從擴充來源新增線上作品", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
-                            Text(
-                                "管理相容於 Tachiyomi / Mihon 的擴充儲存庫、瀏覽來源並加入書架",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
+                ImportSheetActionCard(
+                    icon = Icons.Default.Extension,
+                    title = "從擴充來源探索線上作品",
+                    subtitle = "管理相容於 Tachiyomi / Mihon 的擴充儲存庫、瀏覽來源並加入書架",
+                    eInkMode = eInkMode,
+                    onClick = {
+                        showImportSheet = false
+                        onOpenExtensions()
+                    },
+                )
 
                 Spacer(Modifier.height(12.dp))
             }
@@ -1358,13 +1486,15 @@ fun BookshelfScreen(
         val sanitizedPreview = FolderPaths.sanitizeSegmentName(folderNameInput)
         AlertDialog(
             onDismissRequest = { createFolderParentTarget = null },
+            containerColor = if (eInkMode) Color.White else scheme.surface,
+            tonalElevation = if (eInkMode) 0.dp else 4.dp,
             title = { Text(if (parentFolder.isEmpty()) "建立新資料夾" else "新增子資料夾") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = if (parentFolder.isEmpty()) "建立於：書架根目錄" else "建立於：📁 $parentFolder",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = subTextColor,
                     )
                     OutlinedTextField(
                         value = folderNameInput,
@@ -1372,7 +1502,7 @@ fun BookshelfScreen(
                         label = { Text("資料夾名稱") },
                         placeholder = { Text("例如：漫畫收藏、第一部") },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             },
@@ -1385,16 +1515,16 @@ fun BookshelfScreen(
                             onCreateFolder(fullPath)
                         }
                         createFolderParentTarget = null
-                    }
+                    },
                 ) { Text("建立") }
             },
             dismissButton = {
                 TextButton(onClick = { createFolderParentTarget = null }) { Text("取消") }
-            }
+            },
         )
     }
 
-    // ---------------- Folder Manage Dialog (⋮ on Folder Card or Breadcrumb) ----------------
+    // ---------------- Folder Manage Bottom Sheet ----------------
     managingFolderPath?.let { targetFolder ->
         val folderBooksCount = remember(books, targetFolder) {
             books.count { FolderPaths.isInsideOrEqual(it.folderPath, targetFolder) }
@@ -1402,84 +1532,129 @@ fun BookshelfScreen(
         val subfolderCount = remember(allFolderPaths, targetFolder) {
             allFolderPaths.count { FolderPaths.isStrictDescendant(it, targetFolder) }
         }
-        AlertDialog(
+        ModalBottomSheet(
             onDismissRequest = { managingFolderPath = null },
-            title = { Text("📁 ${FolderPaths.nameOf(targetFolder)}", maxLines = 2, overflow = TextOverflow.Ellipsis) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "完整路徑：$targetFolder\n包含 $folderBooksCount 本書籍" +
-                            if (subfolderCount > 0) " · $subfolderCount 個子資料夾" else "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    HorizontalDivider()
-                    OutlinedButton(
-                        onClick = {
-                            managingFolderPath = null
-                            createFolderParentTarget = targetFolder
-                        },
-                        modifier = Modifier.fillMaxWidth()
+            containerColor = sheetBgColor,
+            contentColor = textColor,
+            tonalElevation = 0.dp,
+            scrimColor = sheetScrim,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Surface(
+                        color = if (eInkMode) Color(0xFFEDEDED) else scheme.tertiaryContainer,
+                        shape = RoundedCornerShape(10.dp),
+                        border = if (eInkMode) BorderStroke(1.25.dp, Color.Black) else null,
+                        modifier = Modifier.size(44.dp),
                     ) {
-                        Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("在此新增子資料夾")
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Default.Folder,
+                                contentDescription = null,
+                                tint = if (eInkMode) Color.Black else scheme.tertiary,
+                            )
+                        }
                     }
-                    OutlinedButton(
-                        onClick = {
-                            managingFolderPath = null
-                            renamingFolderPath = targetFolder
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("重新命名資料夾")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            managingFolderPath = null
-                            movingFolderSourcePath = targetFolder
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("移動資料夾位置…")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            val stepUp = if (FolderPaths.isInsideOrEqual(normalizedCurrentFolder, targetFolder)) {
-                                FolderPaths.parentOf(targetFolder)
-                            } else null
-                            onDeleteFolder(targetFolder, false)
-                            if (stepUp != null) onCurrentFolderChange(stepUp)
-                            managingFolderPath = null
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("解散資料夾（保留書籍移至上一層）")
-                    }
-                    TextButton(
-                        onClick = {
-                            managingFolderPath = null
-                            confirmHardDeleteFolderPath = targetFolder
-                        },
-                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("刪除資料夾與內部所有書籍")
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = FolderPaths.nameOf(targetFolder),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "路徑：$targetFolder · 共 $folderBooksCount 本書" +
+                                if (subfolderCount > 0) " · $subfolderCount 個子資料夾" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = subTextColor,
+                        )
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { managingFolderPath = null }) { Text("關閉") }
+
+                HorizontalDivider(color = if (eInkMode) Color.Black else scheme.outlineVariant)
+
+                OutlinedButton(
+                    onClick = {
+                        managingFolderPath = null
+                        createFolderParentTarget = targetFolder
+                    },
+                    border = BorderStroke(1.dp, if (eInkMode) Color.Black else scheme.outline),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("在此新增子資料夾")
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        managingFolderPath = null
+                        renamingFolderPath = targetFolder
+                    },
+                    border = BorderStroke(1.dp, if (eInkMode) Color.Black else scheme.outline),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("重新命名資料夾")
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        managingFolderPath = null
+                        movingFolderSourcePath = targetFolder
+                    },
+                    border = BorderStroke(1.dp, if (eInkMode) Color.Black else scheme.outline),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("移動資料夾位置…")
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        val stepUp = if (FolderPaths.isInsideOrEqual(normalizedCurrentFolder, targetFolder)) {
+                            FolderPaths.parentOf(targetFolder)
+                        } else null
+                        onDeleteFolder(targetFolder, false)
+                        if (stepUp != null) onCurrentFolderChange(stepUp)
+                        managingFolderPath = null
+                    },
+                    border = BorderStroke(1.dp, if (eInkMode) Color.Black else scheme.outline),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("解散資料夾（保留書籍移至上一層）")
+                }
+
+                TextButton(
+                    onClick = {
+                        managingFolderPath = null
+                        confirmHardDeleteFolderPath = targetFolder
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = if (eInkMode) Color.Black else scheme.error
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("刪除資料夾與內部所有書籍")
+                }
+
+                Spacer(Modifier.height(8.dp))
             }
-        )
+        }
     }
 
     // ---------------- Rename Folder Dialog ----------------
@@ -1488,6 +1663,8 @@ fun BookshelfScreen(
         val cleanName = FolderPaths.sanitizeSegmentName(newNameInput)
         AlertDialog(
             onDismissRequest = { renamingFolderPath = null },
+            containerColor = if (eInkMode) Color.White else scheme.surface,
+            tonalElevation = if (eInkMode) 0.dp else 4.dp,
             title = { Text("重新命名資料夾") },
             text = {
                 OutlinedTextField(
@@ -1495,7 +1672,7 @@ fun BookshelfScreen(
                     onValueChange = { newNameInput = it },
                     label = { Text("新資料夾名稱") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
                 )
             },
             confirmButton = {
@@ -1508,12 +1685,12 @@ fun BookshelfScreen(
                             onCurrentFolderChange(FolderPaths.rewritePrefix(normalizedCurrentFolder, targetFolder, expectedNewPath))
                         }
                         renamingFolderPath = null
-                    }
+                    },
                 ) { Text("儲存") }
             },
             dismissButton = {
                 TextButton(onClick = { renamingFolderPath = null }) { Text("取消") }
-            }
+            },
         )
     }
 
@@ -1524,6 +1701,8 @@ fun BookshelfScreen(
         }
         AlertDialog(
             onDismissRequest = { confirmHardDeleteFolderPath = null },
+            containerColor = if (eInkMode) Color.White else scheme.surface,
+            tonalElevation = if (eInkMode) 0.dp else 4.dp,
             title = { Text("確定刪除「${FolderPaths.nameOf(targetFolder)}」？") },
             text = {
                 Text(
@@ -1544,12 +1723,12 @@ fun BookshelfScreen(
                         if (stepUp != null) onCurrentFolderChange(stepUp)
                         confirmHardDeleteFolderPath = null
                     },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                    colors = ButtonDefaults.textButtonColors(contentColor = if (eInkMode) Color.Black else scheme.error),
                 ) { Text("確定一併刪除") }
             },
             dismissButton = {
                 TextButton(onClick = { confirmHardDeleteFolderPath = null }) { Text("取消") }
-            }
+            },
         )
     }
 
@@ -1564,6 +1743,7 @@ fun BookshelfScreen(
                 normalizedCurrentFolder
             },
             excludedSubtreePrefix = null,
+            eInkMode = eInkMode,
             onCreateFolder = onCreateFolder,
             onConfirmDestination = { destFolder ->
                 onMoveBooksToFolder(targetBookIds, destFolder)
@@ -1573,7 +1753,7 @@ fun BookshelfScreen(
                 movingBookIdsTarget = null
                 if (isSelectionMode) exitSelectionMode()
             },
-            onDismiss = { movingBookIdsTarget = null }
+            onDismiss = { movingBookIdsTarget = null },
         )
     }
 
@@ -1584,6 +1764,7 @@ fun BookshelfScreen(
             allFolderPaths = allFolderPaths,
             initialSelectedPath = FolderPaths.parentOf(sourceFolder),
             excludedSubtreePrefix = sourceFolder,
+            eInkMode = eInkMode,
             onCreateFolder = onCreateFolder,
             onConfirmDestination = { newParent ->
                 val expectedNewPath = FolderPaths.joinSegment(newParent, FolderPaths.nameOf(sourceFolder))
@@ -1593,7 +1774,7 @@ fun BookshelfScreen(
                 }
                 movingFolderSourcePath = null
             },
-            onDismiss = { movingFolderSourcePath = null }
+            onDismiss = { movingFolderSourcePath = null },
         )
     }
 
@@ -1613,6 +1794,8 @@ fun BookshelfScreen(
 
         AlertDialog(
             onDismissRequest = { showBatchTagDialog = false },
+            containerColor = if (eInkMode) Color.White else scheme.surface,
+            tonalElevation = if (eInkMode) 0.dp else 4.dp,
             title = { Text("批次標籤（已選 ${selectedBookIds.size} 本）") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1622,19 +1805,23 @@ fun BookshelfScreen(
                         label = { Text("輸入標籤（多個可用逗號分隔）") },
                         placeholder = { Text("例如：科幻, 最愛") },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
                     )
                     if (allAvailableTags.isNotEmpty()) {
                         Text("點選現有標籤（可複選）：", style = MaterialTheme.typography.labelMedium)
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(allAvailableTags) { tag ->
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            allAvailableTags.forEach { tag ->
                                 val active = tag in pickedTags
                                 FilterChip(
                                     selected = active,
                                     onClick = {
                                         pickedTags = if (active) pickedTags - tag else pickedTags + tag
                                     },
-                                    label = { Text("#$tag") }
+                                    label = { Text("#$tag") },
+                                    border = chipBorder(selected = active),
                                 )
                             }
                         }
@@ -1649,7 +1836,7 @@ fun BookshelfScreen(
                             onBatchRemoveTags(selectedBookIds, combinedTags)
                             showBatchTagDialog = false
                             exitSelectionMode()
-                        }
+                        },
                     ) { Text("移除標籤") }
                     Button(
                         enabled = combinedTags.isNotEmpty(),
@@ -1657,13 +1844,13 @@ fun BookshelfScreen(
                             onBatchAddTags(selectedBookIds, combinedTags)
                             showBatchTagDialog = false
                             exitSelectionMode()
-                        }
+                        },
                     ) { Text("加入標籤") }
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showBatchTagDialog = false }) { Text("取消") }
-            }
+            },
         )
     }
 
@@ -1671,9 +1858,11 @@ fun BookshelfScreen(
     if (showBatchDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showBatchDeleteConfirm = false },
+            containerColor = if (eInkMode) Color.White else scheme.surface,
+            tonalElevation = if (eInkMode) 0.dp else 4.dp,
             title = { Text("確定要刪除 ${selectedBookIds.size} 本書嗎？") },
             text = {
-                Text("刪除後會移除 App 內匯入的書檔與對應書籤（不會影響你手機原本資料夾裡的原始檔）。")
+                Text("刪除後會移除 App 內匯入的書檔與對應書籤（不會影響裝置原本資料夾裡的原始檔）。")
             },
             confirmButton = {
                 TextButton(
@@ -1682,16 +1871,16 @@ fun BookshelfScreen(
                         showBatchDeleteConfirm = false
                         exitSelectionMode()
                     },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                    colors = ButtonDefaults.textButtonColors(contentColor = if (eInkMode) Color.Black else scheme.error),
                 ) { Text("確定刪除") }
             },
             dismissButton = {
                 TextButton(onClick = { showBatchDeleteConfirm = false }) { Text("取消") }
-            }
+            },
         )
     }
 
-    // ---------------- Single Book Manage Dialog (Folder + Multi-Tags + Read Status + Comic Switch) ----------------
+    // ---------------- Single Book Manage Bottom Sheet ----------------
     editingBook?.let { book ->
         var currentTags by remember(book.id) { mutableStateOf(book.tags) }
         var tagInput by remember(book.id) { mutableStateOf("") }
@@ -1708,178 +1897,296 @@ fun BookshelfScreen(
         }
 
         val statusLabel = when {
-            book.isMarkedOrFinishedRead -> "已讀"
+            book.isMarkedOrFinishedRead -> "已讀完"
             book.isInProgress -> "閱讀中 (${book.displayProgressPercent}%)"
             else -> "未讀"
         }
 
-        AlertDialog(
+        ModalBottomSheet(
             onDismissRequest = { editingBook = null },
-            title = { Text(book.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "作者：${book.author.ifBlank { "未知作者" }} · ${book.format.label}（${book.contentType.label}）\n狀態：$statusLabel",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            containerColor = sheetBgColor,
+            contentColor = textColor,
+            tonalElevation = 0.dp,
+            scrimColor = sheetScrim,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 6.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // Header with miniature cover
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .width(52.dp)
+                            .height(74.dp),
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(if (eInkMode) 1.25.dp else 1.dp, if (eInkMode) Color.Black else scheme.outlineVariant),
                     ) {
-                        FilterChip(
-                            selected = book.isMarkedOrFinishedRead,
-                            onClick = {
-                                onSetBookReadStatus(book, true)
-                                editingBook = book.copy(isRead = true, hasStartedReading = true, readingProgress = 1f)
-                            },
-                            leadingIcon = {
-                                Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                            },
-                            label = { Text("標記已讀") },
-                            modifier = Modifier.weight(1f)
+                        BookCoverVisual(book = book, eInkMode = eInkMode, compact = true)
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = book.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        FilterChip(
-                            selected = book.isUnread,
-                            onClick = {
-                                onSetBookReadStatus(book, false)
-                                editingBook = book.copy(
-                                    isRead = false,
-                                    hasStartedReading = false,
-                                    readingProgress = 0f,
-                                    lastChapterIndex = 0,
-                                    lastCharOffset = 0,
-                                    lastPageIndex = 0
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(Icons.Default.RadioButtonUnchecked, contentDescription = null, modifier = Modifier.size(16.dp))
-                            },
-                            label = { Text("標記未讀") },
-                            modifier = Modifier.weight(1f)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "${book.author.ifBlank { "未知作者" }} · ${book.format.label}（${book.contentType.label}）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = subTextColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "閱讀狀態：$statusLabel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (eInkMode) Color.Black else scheme.primary,
                         )
                     }
+                }
 
-                    HorizontalDivider()
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = book.isMarkedOrFinishedRead,
+                        onClick = {
+                            onSetBookReadStatus(book, true)
+                            editingBook = book.copy(isRead = true, hasStartedReading = true, readingProgress = 1f)
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = { Text("標記已讀") },
+                        border = chipBorder(selected = book.isMarkedOrFinishedRead),
+                        modifier = Modifier.weight(1f),
+                    )
+                    FilterChip(
+                        selected = book.isUnread,
+                        onClick = {
+                            onSetBookReadStatus(book, false)
+                            editingBook = book.copy(
+                                isRead = false,
+                                hasStartedReading = false,
+                                readingProgress = 0f,
+                                lastChapterIndex = 0,
+                                lastCharOffset = 0,
+                                lastPageIndex = 0,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Default.RadioButtonUnchecked, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = { Text("重設未讀") },
+                        border = chipBorder(selected = book.isUnread),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                HorizontalDivider(color = if (eInkMode) Color.Black else scheme.outlineVariant)
+
+                // Folder placement
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("所在資料夾", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = if (book.folderPath.isBlank()) "書架根目錄（未歸檔）" else "📁 ${book.folderPath}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = subTextColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    FilledTonalButton(onClick = { movingBookIdsTarget = setOf(book.id) }) {
+                        Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("移動…")
+                    }
+                }
+
+                HorizontalDivider(color = if (eInkMode) Color.Black else scheme.outlineVariant)
+
+                // Tags editor
+                Text("標籤分類（可設定多個 #Tag）", style = MaterialTheme.typography.labelLarge)
+                if (currentTags.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("所在資料夾", style = MaterialTheme.typography.labelLarge)
-                            Text(
-                                text = if (book.folderPath.isBlank()) "🏠 書架根目錄（未歸檔）" else "📁 ${book.folderPath}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        currentTags.forEach { tag ->
+                            InputChip(
+                                selected = true,
+                                onClick = { currentTags = currentTags - tag },
+                                label = { Text("#$tag") },
+                                trailingIcon = {
+                                    Icon(Icons.Default.Close, contentDescription = "移除標籤", modifier = Modifier.size(14.dp))
+                                },
                             )
                         }
-                        Spacer(Modifier.width(8.dp))
-                        FilledTonalButton(onClick = { movingBookIdsTarget = setOf(book.id) }) {
-                            Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("移動…")
-                        }
                     }
+                } else {
+                    Text(
+                        text = "尚未設定標籤",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = subTextColor,
+                    )
+                }
 
-                    HorizontalDivider()
-                    Text("標籤分類（可設定多個 Tag）", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = tagInput,
+                        onValueChange = { tagInput = it },
+                        label = { Text("新增標籤") },
+                        placeholder = { Text("例：推理, 收藏") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    FilledTonalButton(
+                        onClick = { addTagsFromInput() },
+                        enabled = tagInput.isNotBlank(),
+                    ) { Text("加入") }
+                }
 
-                    if (currentTags.isNotEmpty()) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(currentTags, key = { it }) { tag ->
-                                InputChip(
-                                    selected = true,
-                                    onClick = { currentTags = currentTags - tag },
-                                    label = { Text("#$tag") },
-                                    trailingIcon = {
-                                        Icon(Icons.Default.Close, contentDescription = "移除標籤", modifier = Modifier.size(14.dp))
-                                    }
-                                )
-                            }
-                        }
-                    } else {
-                        Text(
-                            text = "目前無標籤",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                val suggestedTags = allAvailableTags.filterNot { it in currentTags }
+                if (suggestedTags.isNotEmpty()) {
+                    Text("快速加入現有標籤：", style = MaterialTheme.typography.labelSmall, color = subTextColor)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        OutlinedTextField(
-                            value = tagInput,
-                            onValueChange = { tagInput = it },
-                            label = { Text("新增標籤") },
-                            placeholder = { Text("例：推理, 收藏") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilledTonalButton(
-                            onClick = { addTagsFromInput() },
-                            enabled = tagInput.isNotBlank()
-                        ) { Text("加入") }
-                    }
-
-                    val suggestedTags = allAvailableTags.filterNot { it in currentTags }
-                    if (suggestedTags.isNotEmpty()) {
-                        Text("點選加入現有標籤：", style = MaterialTheme.typography.labelSmall)
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(suggestedTags, key = { it }) { tag ->
-                                AssistChip(
-                                    onClick = { currentTags = (currentTags + tag).distinct() },
-                                    label = { Text("+#$tag") }
-                                )
-                            }
-                        }
-                    }
-
-                    if (book.format in setOf(BookFormat.EPUB, BookFormat.MOBI, BookFormat.AZW3)) {
-                        HorizontalDivider()
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("以漫畫圖片模式閱讀", style = MaterialTheme.typography.bodyMedium)
-                            Switch(
-                                checked = book.contentType == BookContentType.COMIC,
-                                onCheckedChange = { isComic ->
-                                    val newType = if (isComic) BookContentType.COMIC else BookContentType.TEXT
-                                    onUpdateBookContentType(book, newType)
-                                    editingBook = book.copy(contentType = newType)
-                                }
+                        suggestedTags.forEach { tag ->
+                            AssistChip(
+                                onClick = { currentTags = (currentTags + tag).distinct() },
+                                label = { Text("+#$tag") },
+                                border = assistBorder,
                             )
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    addTagsFromInput()
-                    onUpdateBookTags(book, currentTags)
-                    editingBook = null
-                }) { Text("儲存變更") }
-            },
-            dismissButton = {
-                Row {
+
+                if (book.format in setOf(BookFormat.EPUB, BookFormat.MOBI, BookFormat.AZW3)) {
+                    HorizontalDivider(color = if (eInkMode) Color.Black else scheme.outlineVariant)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("以漫畫圖片模式閱讀", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = "適用於圖片型漫畫 EPUB / MOBI",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = subTextColor,
+                            )
+                        }
+                        Switch(
+                            checked = book.contentType == BookContentType.COMIC,
+                            onCheckedChange = { isComic ->
+                                val newType = if (isComic) BookContentType.COMIC else BookContentType.TEXT
+                                onUpdateBookContentType(book, newType)
+                                editingBook = book.copy(contentType = newType)
+                            },
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = if (eInkMode) Color.Black else scheme.outlineVariant)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     TextButton(
                         onClick = {
                             onDeleteBook(book)
                             editingBook = null
                         },
-                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                    ) { Text("刪除書籍") }
-                    TextButton(onClick = { editingBook = null }) { Text("取消") }
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = if (eInkMode) Color.Black else scheme.error
+                        ),
+                    ) {
+                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("刪除書籍")
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { editingBook = null }) { Text("取消") }
+                        Button(onClick = {
+                            addTagsFromInput()
+                            onUpdateBookTags(book, currentTags)
+                            editingBook = null
+                        }) { Text("儲存變更") }
+                    }
                 }
+
+                Spacer(Modifier.height(10.dp))
             }
-        )
+        }
+    }
+}
+
+@Composable
+private fun ImportSheetActionCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    eInkMode: Boolean,
+    onClick: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    OutlinedCard(
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = if (eInkMode) Color.White else scheme.surface,
+        ),
+        border = BorderStroke(if (eInkMode) 1.25.dp else 1.dp, if (eInkMode) Color.Black else scheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = if (eInkMode) Color.Black else scheme.primary,
+                modifier = Modifier.size(26.dp),
+            )
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (eInkMode) Color(0xFF222222) else scheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 
@@ -1889,7 +2196,7 @@ private fun BatchActionItem(
     label: String,
     enabled: Boolean,
     tint: Color,
-    onClick: () -> Unit
+    onClick: () -> Unit,
 ) {
     val effectiveTint = if (enabled) tint else tint.copy(alpha = 0.35f)
     Column(
@@ -1897,7 +2204,7 @@ private fun BatchActionItem(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
         Icon(icon, contentDescription = label, tint = effectiveTint, modifier = Modifier.size(22.dp))
         Spacer(Modifier.height(2.dp))
@@ -1909,48 +2216,49 @@ private fun BatchActionItem(
 private fun ReadStatusCornerBadge(
     book: BookItem,
     eInkMode: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
+    val scheme = MaterialTheme.colorScheme
     when {
         book.isMarkedOrFinishedRead -> {
             Surface(
-                color = if (eInkMode) Color.Black else Color(0xE615803D),
+                color = if (eInkMode) Color.Black else scheme.primary,
                 shape = RoundedCornerShape(topStart = 6.dp),
-                modifier = modifier
+                modifier = modifier,
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Default.CheckCircle,
                         contentDescription = "已讀",
-                        tint = Color.White,
-                        modifier = Modifier.size(12.dp)
+                        tint = if (eInkMode) Color.White else scheme.onPrimary,
+                        modifier = Modifier.size(11.dp),
                     )
                     Text(
                         text = "已讀",
-                        color = Color.White,
+                        color = if (eInkMode) Color.White else scheme.onPrimary,
                         style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
                     )
                 }
             }
         }
         book.isInProgress -> {
             Surface(
-                color = if (eInkMode) Color.White else Color.Black.copy(alpha = 0.76f),
+                color = if (eInkMode) Color.White else Color.Black.copy(alpha = 0.78f),
                 border = if (eInkMode) BorderStroke(1.dp, Color.Black) else null,
                 shape = RoundedCornerShape(topStart = 6.dp),
-                modifier = modifier
+                modifier = modifier,
             ) {
                 Text(
                     text = "${book.displayProgressPercent}%",
                     color = if (eInkMode) Color.Black else Color.White,
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                 )
             }
         }
@@ -1963,10 +2271,12 @@ private fun FolderDestinationPickerDialog(
     allFolderPaths: List<String>,
     initialSelectedPath: String,
     excludedSubtreePrefix: String?,
+    eInkMode: Boolean,
     onCreateFolder: (String) -> Unit,
     onConfirmDestination: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
 ) {
+    val scheme = MaterialTheme.colorScheme
     val allowedFolders = remember(allFolderPaths, excludedSubtreePrefix) {
         if (excludedSubtreePrefix.isNullOrBlank()) {
             allFolderPaths
@@ -1983,46 +2293,49 @@ private fun FolderDestinationPickerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = if (eInkMode) Color.White else scheme.surface,
+        tonalElevation = if (eInkMode) 0.dp else 4.dp,
         title = { Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = if (selectedDest.isEmpty()) "目前選取：🏠 書架根目錄" else "目前選取：📁 $selectedDest",
+                    text = if (selectedDest.isEmpty()) "目前選取：書架根目錄" else "目前選取：📁 $selectedDest",
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
+                    color = if (eInkMode) Color.Black else scheme.primary,
                 )
 
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 260.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     item(key = "__root__") {
                         val isRootSelected = selectedDest.isEmpty()
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = if (isRootSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                            color = if (isRootSelected) scheme.primaryContainer else Color.Transparent,
+                            border = if (eInkMode && isRootSelected) BorderStroke(1.25.dp, Color.Black) else null,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable { selectedDest = "" }
+                                .clickable { selectedDest = "" },
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Icon(
                                     Icons.Default.Home,
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp),
-                                    tint = if (isRootSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    tint = if (isRootSelected) scheme.primary else scheme.onSurfaceVariant,
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Text(
                                     "書架根目錄（外層書架）",
                                     fontWeight = if (isRootSelected) FontWeight.Bold else FontWeight.Normal,
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.weight(1f),
                                 )
                                 if (isRootSelected) {
                                     Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -2036,11 +2349,12 @@ private fun FolderDestinationPickerDialog(
                         val depth = FolderPaths.depthOf(path)
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = if (isPicked) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                            color = if (isPicked) scheme.primaryContainer else Color.Transparent,
+                            border = if (eInkMode && isPicked) BorderStroke(1.25.dp, Color.Black) else null,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable { selectedDest = path }
+                                .clickable { selectedDest = path },
                         ) {
                             Row(
                                 modifier = Modifier
@@ -2048,16 +2362,16 @@ private fun FolderDestinationPickerDialog(
                                         start = (10 + ((depth - 1).coerceAtLeast(0) * 16)).dp,
                                         end = 10.dp,
                                         top = 8.dp,
-                                        bottom = 8.dp
+                                        bottom = 8.dp,
                                     ),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 if (depth > 1) {
                                     Icon(
                                         Icons.Default.SubdirectoryArrowRight,
                                         contentDescription = null,
                                         modifier = Modifier.size(15.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                        tint = scheme.onSurfaceVariant,
                                     )
                                     Spacer(Modifier.width(4.dp))
                                 }
@@ -2065,7 +2379,7 @@ private fun FolderDestinationPickerDialog(
                                     Icons.Default.Folder,
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp),
-                                    tint = if (isPicked) MaterialTheme.colorScheme.primary else Color(0xFFD97706)
+                                    tint = if (eInkMode) Color.Black else if (isPicked) scheme.primary else scheme.tertiary,
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Column(Modifier.weight(1f)) {
@@ -2073,15 +2387,15 @@ private fun FolderDestinationPickerDialog(
                                         text = FolderPaths.nameOf(path),
                                         fontWeight = if (isPicked) FontWeight.Bold else FontWeight.Normal,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                     if (depth > 1) {
                                         Text(
                                             text = path,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = scheme.onSurfaceVariant,
                                             maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }
@@ -2093,11 +2407,11 @@ private fun FolderDestinationPickerDialog(
                     }
                 }
 
-                HorizontalDivider()
+                HorizontalDivider(color = if (eInkMode) Color.Black else scheme.outlineVariant)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     OutlinedTextField(
                         value = newChildName,
@@ -2109,7 +2423,7 @@ private fun FolderDestinationPickerDialog(
                             )
                         },
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f),
                     )
                     FilledTonalButton(
                         enabled = cleanNewChild.isNotEmpty(),
@@ -2120,7 +2434,7 @@ private fun FolderDestinationPickerDialog(
                                 selectedDest = created
                                 newChildName = ""
                             }
-                        }
+                        },
                     ) { Text("新增") }
                 }
             }
@@ -2139,7 +2453,7 @@ private fun FolderDestinationPickerDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }
-        }
+        },
     )
 }
 
@@ -2152,13 +2466,14 @@ private fun FolderGridCard(
     showMenuButton: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onMoreClick: () -> Unit
+    onMoreClick: () -> Unit,
 ) {
+    val scheme = MaterialTheme.colorScheme
     val cornerRadius = when (coverSize) {
-        ShelfCoverSize.COMPACT, ShelfCoverSize.STANDARD -> 6.dp
-        ShelfCoverSize.MEDIUM -> 8.dp
-        ShelfCoverSize.LARGE -> 10.dp
-        ShelfCoverSize.EXTRA_LARGE -> 12.dp
+        ShelfCoverSize.COMPACT, ShelfCoverSize.STANDARD -> 8.dp
+        ShelfCoverSize.MEDIUM -> 10.dp
+        ShelfCoverSize.LARGE -> 12.dp
+        ShelfCoverSize.EXTRA_LARGE -> 14.dp
     }
     val titleStyle = when (coverSize) {
         ShelfCoverSize.COMPACT -> MaterialTheme.typography.bodySmall
@@ -2176,7 +2491,7 @@ private fun FolderGridCard(
             .clip(RoundedCornerShape(cornerRadius))
             .combinedClickable(
                 onClick = onClick,
-                onLongClick = onLongClick
+                onLongClick = onLongClick,
             )
     ) {
         Surface(
@@ -2184,9 +2499,9 @@ private fun FolderGridCard(
                 .fillMaxWidth()
                 .aspectRatio(0.70f),
             shape = RoundedCornerShape(cornerRadius),
-            border = if (eInkMode) BorderStroke(1.5.dp, Color.Black) else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            tonalElevation = if (eInkMode) 0.dp else 3.dp,
-            color = if (eInkMode) Color.White else Color(0xFF1E293B)
+            border = if (eInkMode) BorderStroke(1.5.dp, Color.Black) else BorderStroke(1.dp, scheme.outlineVariant),
+            tonalElevation = if (eInkMode) 0.dp else 2.dp,
+            color = if (eInkMode) Color.White else scheme.surfaceContainerHigh,
         ) {
             Box(Modifier.fillMaxSize()) {
                 FolderCoverCollage(
@@ -2194,30 +2509,30 @@ private fun FolderGridCard(
                     eInkMode = eInkMode,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(8.dp)
+                        .padding(8.dp),
                 )
 
                 Surface(
-                    color = if (eInkMode) Color.Black else Color(0xE6D97706),
-                    shape = RoundedCornerShape(bottomEnd = 6.dp),
-                    modifier = Modifier.align(Alignment.TopStart)
+                    color = if (eInkMode) Color.Black else scheme.tertiary,
+                    shape = RoundedCornerShape(bottomEnd = 8.dp),
+                    modifier = Modifier.align(Alignment.TopStart),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     ) {
                         Icon(
                             Icons.Default.Folder,
                             contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(12.dp)
+                            tint = if (eInkMode) Color.White else scheme.onTertiary,
+                            modifier = Modifier.size(12.dp),
                         )
                         Text(
                             text = if (folder.directSubfolderCount > 0) "資料夾·${folder.directSubfolderCount}" else "資料夾",
-                            color = Color.White,
+                            color = if (eInkMode) Color.White else scheme.onTertiary,
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
                         )
                     }
                 }
@@ -2225,37 +2540,34 @@ private fun FolderGridCard(
                 Surface(
                     color = when {
                         folder.allFinishedRead && eInkMode -> Color.Black
-                        folder.allFinishedRead -> Color(0xE615803D)
+                        folder.allFinishedRead -> scheme.primary
                         eInkMode -> Color.White
-                        else -> Color.Black.copy(alpha = 0.78f)
+                        else -> Color.Black.copy(alpha = 0.76f)
                     },
                     border = if (eInkMode && !folder.allFinishedRead) BorderStroke(1.dp, Color.Black) else null,
-                    shape = RoundedCornerShape(topStart = 6.dp),
-                    modifier = Modifier.align(Alignment.BottomEnd)
+                    shape = RoundedCornerShape(topStart = 8.dp),
+                    modifier = Modifier.align(Alignment.BottomEnd),
                 ) {
                     Text(
                         text = if (folder.allFinishedRead) "已讀 · ${folder.totalBooksCount} 本" else "${folder.totalBooksCount} 本",
-                        color = if (eInkMode && !folder.allFinishedRead) Color.Black else Color.White,
+                        color = when {
+                            folder.allFinishedRead && !eInkMode -> scheme.onPrimary
+                            eInkMode && !folder.allFinishedRead -> Color.Black
+                            else -> Color.White
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                     )
                 }
 
                 if (showMenuButton) {
-                    IconButton(
+                    CardOverflowScrimButton(
+                        eInkMode = eInkMode,
+                        contentDescription = "管理資料夾",
                         onClick = onMoreClick,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .size(28.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.MoreVert,
-                            contentDescription = "管理資料夾",
-                            tint = if (eInkMode) Color.Black else Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                        modifier = Modifier.align(Alignment.TopEnd),
+                    )
                 }
             }
         }
@@ -2266,7 +2578,7 @@ private fun FolderGridCard(
             fontWeight = FontWeight.SemiBold,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            color = if (eInkMode) Color.Black else MaterialTheme.colorScheme.onBackground
+            color = if (eInkMode) Color.Black else scheme.onBackground,
         )
         Text(
             text = if (folder.directSubfolderCount > 0) {
@@ -2275,9 +2587,9 @@ private fun FolderGridCard(
                 "${folder.totalBooksCount} 本書"
             },
             style = subtitleStyle,
-            color = if (eInkMode) Color.DarkGray else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (eInkMode) Color(0xFF222222) else scheme.onSurfaceVariant,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -2290,32 +2602,33 @@ private fun FolderListRow(
     showMenuButton: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onMoreClick: () -> Unit
+    onMoreClick: () -> Unit,
 ) {
+    val scheme = MaterialTheme.colorScheme
     OutlinedCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .combinedClickable(
                 onClick = onClick,
-                onLongClick = onLongClick
+                onLongClick = onLongClick,
             ),
         colors = CardDefaults.outlinedCardColors(
-            containerColor = if (eInkMode) Color.White else MaterialTheme.colorScheme.surface
+            containerColor = if (eInkMode) Color.White else scheme.surface
         ),
-        border = BorderStroke(1.dp, if (eInkMode) Color.Black else MaterialTheme.colorScheme.outlineVariant)
+        border = BorderStroke(if (eInkMode) 1.25.dp else 1.dp, if (eInkMode) Color.Black else scheme.outlineVariant),
     ) {
         Row(
             modifier = Modifier.padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Surface(
                 modifier = Modifier
                     .width(48.dp)
-                    .height(66.dp),
+                    .height(68.dp),
                 shape = RoundedCornerShape(6.dp),
-                border = if (eInkMode) BorderStroke(1.dp, Color.Black) else null,
-                color = if (eInkMode) Color.White else Color(0xFF1E293B)
+                border = BorderStroke(1.dp, if (eInkMode) Color.Black else scheme.outlineVariant),
+                color = if (eInkMode) Color.White else scheme.surfaceContainerHigh,
             ) {
                 FolderCoverCollage(
                     previewBooks = folder.previewBooks,
@@ -2323,7 +2636,7 @@ private fun FolderListRow(
                     compact = true,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(3.dp)
+                        .padding(3.dp),
                 )
             }
             Spacer(Modifier.width(12.dp))
@@ -2332,8 +2645,8 @@ private fun FolderListRow(
                     Icon(
                         Icons.Default.Folder,
                         contentDescription = null,
-                        tint = if (eInkMode) Color.Black else Color(0xFFD97706),
-                        modifier = Modifier.size(18.dp)
+                        tint = if (eInkMode) Color.Black else scheme.tertiary,
+                        modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
@@ -2342,7 +2655,7 @@ private fun FolderListRow(
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        color = if (eInkMode) Color.Black else MaterialTheme.colorScheme.onSurface
+                        color = if (eInkMode) Color.Black else scheme.onSurface,
                     )
                 }
                 Spacer(Modifier.height(2.dp))
@@ -2354,23 +2667,23 @@ private fun FolderListRow(
                         }
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (eInkMode) Color.DarkGray else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (eInkMode) Color(0xFF222222) else scheme.onSurfaceVariant,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             if (folder.allFinishedRead) {
                 Surface(
-                    color = if (eInkMode) Color.Black else Color(0xFFDCFCE7),
+                    color = if (eInkMode) Color.Black else scheme.primaryContainer,
                     shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.padding(end = 4.dp)
+                    modifier = Modifier.padding(end = 4.dp),
                 ) {
                     Text(
                         text = "已讀",
-                        color = if (eInkMode) Color.White else Color(0xFF166534),
+                        color = if (eInkMode) Color.White else scheme.onPrimaryContainer,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                     )
                 }
             }
@@ -2388,15 +2701,16 @@ private fun FolderCoverCollage(
     previewBooks: List<BookItem>,
     eInkMode: Boolean,
     compact: Boolean = false,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
+    val scheme = MaterialTheme.colorScheme
     if (previewBooks.isEmpty()) {
         Box(modifier = modifier, contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = Icons.Default.FolderOpen,
                 contentDescription = null,
-                tint = if (eInkMode) Color.Black.copy(alpha = 0.45f) else Color(0xFFFBBF24),
-                modifier = Modifier.size(if (compact) 24.dp else 44.dp)
+                tint = if (eInkMode) Color.Black else scheme.tertiary,
+                modifier = Modifier.size(if (compact) 24.dp else 40.dp),
             )
         }
         return
@@ -2405,14 +2719,14 @@ private fun FolderCoverCollage(
     val cellCorner = if (compact) 2.dp else 4.dp
     Column(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(cellGap)
+        verticalArrangement = Arrangement.spacedBy(cellGap),
     ) {
         for (rowIdx in 0..1) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(cellGap)
+                horizontalArrangement = Arrangement.spacedBy(cellGap),
             ) {
                 for (colIdx in 0..1) {
                     val slotBook = previewBooks.getOrNull(rowIdx * 2 + colIdx)
@@ -2422,12 +2736,16 @@ private fun FolderCoverCollage(
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(cellCorner))
                             .background(
-                                if (eInkMode) Color(0xFFF3F4F6)
-                                else Color.White.copy(alpha = 0.08f)
+                                if (eInkMode) Color(0xFFF2F2F2)
+                                else scheme.surfaceContainerLowest
+                            )
+                            .then(
+                                if (eInkMode) Modifier.border(0.75.dp, Color.Black, RoundedCornerShape(cellCorner))
+                                else Modifier
                             )
                     ) {
                         if (slotBook != null) {
-                            BookCoverVisual(book = slotBook, eInkMode = eInkMode)
+                            BookCoverVisual(book = slotBook, eInkMode = eInkMode, compact = true)
                         }
                     }
                 }
@@ -2447,19 +2765,20 @@ private fun BookGridCard(
     isSelected: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onMoreClick: () -> Unit
+    onMoreClick: () -> Unit,
 ) {
+    val scheme = MaterialTheme.colorScheme
     val border = when {
         isSelected && eInkMode -> BorderStroke(3.dp, Color.Black)
-        isSelected -> BorderStroke(2.5.dp, MaterialTheme.colorScheme.primary)
-        eInkMode -> BorderStroke(1.dp, Color.Black)
-        else -> null
+        isSelected -> BorderStroke(2.5.dp, scheme.primary)
+        eInkMode -> BorderStroke(1.25.dp, Color.Black)
+        else -> BorderStroke(0.75.dp, scheme.outlineVariant)
     }
     val cornerRadius = when (coverSize) {
-        ShelfCoverSize.COMPACT, ShelfCoverSize.STANDARD -> 6.dp
-        ShelfCoverSize.MEDIUM -> 8.dp
-        ShelfCoverSize.LARGE -> 10.dp
-        ShelfCoverSize.EXTRA_LARGE -> 12.dp
+        ShelfCoverSize.COMPACT, ShelfCoverSize.STANDARD -> 8.dp
+        ShelfCoverSize.MEDIUM -> 10.dp
+        ShelfCoverSize.LARGE -> 12.dp
+        ShelfCoverSize.EXTRA_LARGE -> 14.dp
     }
     val titleStyle = when (coverSize) {
         ShelfCoverSize.COMPACT -> MaterialTheme.typography.bodySmall
@@ -2471,13 +2790,19 @@ private fun BookGridCard(
         else -> MaterialTheme.typography.labelSmall
     }
 
+    val progressFraction = when {
+        book.isMarkedOrFinishedRead -> 1f
+        book.isInProgress -> book.readingProgress.coerceIn(0.03f, 0.99f)
+        else -> 0f
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(cornerRadius))
             .combinedClickable(
                 onClick = onClick,
-                onLongClick = onLongClick
+                onLongClick = onLongClick,
             )
     ) {
         Surface(
@@ -2487,73 +2812,107 @@ private fun BookGridCard(
             shape = RoundedCornerShape(cornerRadius),
             border = border,
             tonalElevation = if (eInkMode) 0.dp else 2.dp,
-            color = if (eInkMode) Color.White else Color(0xFF2B3440)
+            shadowElevation = if (eInkMode) 0.dp else 1.5.dp,
+            color = if (eInkMode) Color.White else scheme.surfaceContainer,
         ) {
             Box(Modifier.fillMaxSize()) {
-                BookCoverVisual(book = book, eInkMode = eInkMode)
+                BookCoverVisual(book = book, eInkMode = eInkMode, compact = false)
 
                 if (isSelected && !eInkMode) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
+                            .background(scheme.primary.copy(alpha = 0.20f))
                     )
                 }
 
+                // Format tag on top-left
                 Surface(
-                    color = Color.Black.copy(alpha = 0.72f),
-                    shape = RoundedCornerShape(bottomEnd = 6.dp),
-                    modifier = Modifier.align(Alignment.TopStart)
+                    color = if (eInkMode) Color.White else Color.Black.copy(alpha = 0.68f),
+                    border = if (eInkMode) BorderStroke(1.dp, Color.Black) else null,
+                    shape = RoundedCornerShape(bottomEnd = 7.dp),
+                    modifier = Modifier.align(Alignment.TopStart),
                 ) {
                     Text(
-                        text = if (book.contentType == BookContentType.COMIC && book.format in setOf(BookFormat.EPUB, BookFormat.MOBI, BookFormat.AZW3)) "${book.format.label}·漫" else book.format.label,
-                        color = Color.White,
+                        text = if (book.contentType == BookContentType.COMIC && book.format in setOf(BookFormat.EPUB, BookFormat.MOBI, BookFormat.AZW3)) {
+                            "${book.format.label}·漫"
+                        } else {
+                            book.format.label
+                        },
+                        color = if (eInkMode) Color.Black else Color.White,
                         style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
 
+                // Corner reading status pill (above the thin bottom progress bar)
                 ReadStatusCornerBadge(
                     book = book,
                     eInkMode = eInkMode,
-                    modifier = Modifier.align(Alignment.BottomEnd)
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(bottom = if (progressFraction > 0f) 4.dp else 0.dp),
                 )
+
+                // Thin bottom-edge linear reading progress bar
+                if (progressFraction > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .background(
+                                if (eInkMode) Color(0xFFEDEDED)
+                                else Color.Black.copy(alpha = 0.36f)
+                            )
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(progressFraction)
+                                .background(
+                                    when {
+                                        eInkMode -> Color.Black
+                                        book.isMarkedOrFinishedRead -> scheme.primary
+                                        else -> scheme.tertiary
+                                    }
+                                )
+                        )
+                    }
+                }
 
                 if (isSelectionMode) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(5.dp)
-                            .size(24.dp)
+                            .padding(6.dp)
+                            .size(26.dp)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.92f)),
-                        contentAlignment = Alignment.Center
+                            .background(Color.White)
+                            .then(
+                                if (eInkMode) Modifier.border(1.dp, Color.Black, CircleShape) else Modifier
+                            ),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
                             contentDescription = if (isSelected) "已選取" else "未選取",
                             tint = when {
                                 isSelected && eInkMode -> Color.Black
-                                isSelected -> MaterialTheme.colorScheme.primary
-                                else -> Color.Gray
+                                isSelected -> scheme.primary
+                                else -> Color(0xFF6B7280)
                             },
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                 } else {
-                    IconButton(
+                    CardOverflowScrimButton(
+                        eInkMode = eInkMode,
+                        contentDescription = "管理書籍",
                         onClick = onMoreClick,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .size(28.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.MoreVert,
-                            contentDescription = "管理",
-                            tint = if (eInkMode && book.coverPath == null) Color.Black else Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                        modifier = Modifier.align(Alignment.TopEnd),
+                    )
                 }
             }
         }
@@ -2561,18 +2920,51 @@ private fun BookGridCard(
         Text(
             text = book.title,
             style = titleStyle,
-            fontWeight = FontWeight.Medium,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            color = if (eInkMode) Color.Black else MaterialTheme.colorScheme.onBackground
+            color = if (eInkMode) Color.Black else scheme.onBackground,
         )
         Text(
             text = subtitleOverride ?: book.author.ifBlank { "未知作者" },
             style = authorStyle,
-            color = if (eInkMode) Color.DarkGray else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (eInkMode) Color(0xFF222222) else scheme.onSurfaceVariant,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+private fun CardOverflowScrimButton(
+    eInkMode: Boolean,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .size(40.dp)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.TopEnd,
+    ) {
+        Surface(
+            color = if (eInkMode) Color.White else Color.Black.copy(alpha = 0.56f),
+            border = if (eInkMode) BorderStroke(1.dp, Color.Black) else null,
+            shape = CircleShape,
+            modifier = Modifier
+                .padding(top = 4.dp, end = 4.dp)
+                .size(28.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    Icons.Default.MoreVert,
+                    contentDescription = contentDescription,
+                    tint = if (eInkMode) Color.Black else Color.White,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
     }
 }
 
@@ -2586,19 +2978,20 @@ private fun BookListRow(
     isSelected: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onMoreClick: () -> Unit
+    onMoreClick: () -> Unit,
 ) {
+    val scheme = MaterialTheme.colorScheme
     val containerColor = when {
-        isSelected && eInkMode -> Color(0xFFEEEEEE)
-        isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+        isSelected && eInkMode -> Color(0xFFEDEDED)
+        isSelected -> scheme.primaryContainer.copy(alpha = 0.45f)
         eInkMode -> Color.White
-        else -> MaterialTheme.colorScheme.surface
+        else -> scheme.surface
     }
     val borderColor = when {
         isSelected && eInkMode -> Color.Black
-        isSelected -> MaterialTheme.colorScheme.primary
+        isSelected -> scheme.primary
         eInkMode -> Color.Black
-        else -> MaterialTheme.colorScheme.outlineVariant
+        else -> scheme.outlineVariant
     }
 
     OutlinedCard(
@@ -2607,14 +3000,14 @@ private fun BookListRow(
             .clip(RoundedCornerShape(12.dp))
             .combinedClickable(
                 onClick = onClick,
-                onLongClick = onLongClick
+                onLongClick = onLongClick,
             ),
         colors = CardDefaults.outlinedCardColors(containerColor = containerColor),
-        border = BorderStroke(if (isSelected) 2.dp else 1.dp, borderColor)
+        border = BorderStroke(if (isSelected) 2.dp else if (eInkMode) 1.25.dp else 1.dp, borderColor),
     ) {
         Row(
             modifier = Modifier.padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             if (isSelectionMode) {
                 Icon(
@@ -2622,60 +3015,32 @@ private fun BookListRow(
                     contentDescription = if (isSelected) "已選取" else "未選取",
                     tint = when {
                         isSelected && eInkMode -> Color.Black
-                        isSelected -> MaterialTheme.colorScheme.primary
-                        else -> Color.Gray
+                        isSelected -> scheme.primary
+                        else -> scheme.onSurfaceVariant
                     },
                     modifier = Modifier
                         .padding(end = 10.dp)
-                        .size(24.dp)
+                        .size(24.dp),
                 )
             }
-            Box(
+            Surface(
                 modifier = Modifier
                     .width(48.dp)
-                    .height(66.dp)
-                    .clip(RoundedCornerShape(4.dp))
+                    .height(68.dp),
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(0.75.dp, if (eInkMode) Color.Black else scheme.outlineVariant),
             ) {
-                BookCoverVisual(book = book, eInkMode = eInkMode)
-                if (book.isMarkedOrFinishedRead) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .clip(RoundedCornerShape(topStart = 4.dp))
-                            .background(if (eInkMode) Color.Black else Color(0xE615803D))
-                            .padding(2.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.CheckCircle,
-                            contentDescription = "已讀",
-                            tint = Color.White,
-                            modifier = Modifier.size(12.dp)
-                        )
-                    }
-                } else if (book.isInProgress) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .clip(RoundedCornerShape(topStart = 4.dp))
-                            .background(if (eInkMode) Color.Black else Color.Black.copy(alpha = 0.78f))
-                            .padding(horizontal = 3.dp, vertical = 1.dp)
-                    ) {
-                        Text(
-                            text = "${book.displayProgressPercent}%",
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelSmall
-                        )
-                    }
-                }
+                BookCoverVisual(book = book, eInkMode = eInkMode, compact = true)
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     text = book.title,
                     style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    color = if (eInkMode) Color.Black else MaterialTheme.colorScheme.onSurface
+                    color = if (eInkMode) Color.Black else scheme.onSurface,
                 )
                 Spacer(Modifier.height(2.dp))
                 val folderPrefix = if (showFolderBadge && book.folderPath.isNotBlank()) "📁 ${book.folderPath} · " else ""
@@ -2683,43 +3048,51 @@ private fun BookListRow(
                 Text(
                     text = "$folderPrefix${book.author.ifBlank { "未知作者" }} · ${book.format.label}$tagsSuffix",
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (eInkMode) Color.DarkGray else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (eInkMode) Color(0xFF222222) else scheme.onSurfaceVariant,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
                 )
+                if (book.isInProgress) {
+                    Spacer(Modifier.height(5.dp))
+                    ReadifyLinearProgress(
+                        progress = book.readingProgress.coerceIn(0.02f, 0.99f),
+                        modifier = Modifier.fillMaxWidth(0.65f),
+                    )
+                }
             }
             if (book.isMarkedOrFinishedRead) {
                 Surface(
-                    color = if (eInkMode) Color.Black else Color(0xFFDCFCE7),
+                    color = if (eInkMode) Color.Black else scheme.primaryContainer,
                     shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.padding(end = 4.dp)
+                    modifier = Modifier.padding(end = 4.dp),
                 ) {
                     Text(
                         text = "已讀",
-                        color = if (eInkMode) Color.White else Color(0xFF166534),
+                        color = if (eInkMode) Color.White else scheme.onPrimaryContainer,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                     )
                 }
             } else if (book.isInProgress) {
                 Surface(
-                    color = if (eInkMode) Color(0xFFEEEEEE) else MaterialTheme.colorScheme.secondaryContainer,
+                    color = if (eInkMode) Color(0xFFEDEDED) else scheme.tertiaryContainer,
+                    border = if (eInkMode) BorderStroke(1.dp, Color.Black) else null,
                     shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.padding(end = 4.dp)
+                    modifier = Modifier.padding(end = 4.dp),
                 ) {
                     Text(
                         text = "${book.displayProgressPercent}%",
-                        color = if (eInkMode) Color.Black else MaterialTheme.colorScheme.onSecondaryContainer,
+                        color = if (eInkMode) Color.Black else scheme.onTertiaryContainer,
                         style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                     )
                 }
             }
             if (!isSelectionMode) {
                 IconButton(onClick = onMoreClick) {
-                    Icon(Icons.Default.MoreVert, contentDescription = "管理")
+                    Icon(Icons.Default.MoreVert, contentDescription = "管理書籍")
                 }
             }
         }
@@ -2727,35 +3100,65 @@ private fun BookListRow(
 }
 
 @Composable
-private fun BookCoverVisual(book: BookItem, eInkMode: Boolean) {
-    val coverBitmap = remember(book.coverPath) {
-        book.coverPath?.takeIf { File(it).exists() }?.let { path ->
-            runCatching { BitmapFactory.decodeFile(path)?.asImageBitmap() }.getOrNull()
+private fun BookCoverVisual(
+    book: BookItem,
+    eInkMode: Boolean,
+    compact: Boolean = false,
+) {
+    val cleanPath = book.coverPath?.takeIf { it.isNotBlank() }
+    var coverBitmap by remember(cleanPath) {
+        mutableStateOf(cleanPath?.let { ShelfCoverMemoryCache.get(it) })
+    }
+
+    LaunchedEffect(cleanPath, compact) {
+        if (cleanPath == null) {
+            coverBitmap = null
+        } else if (coverBitmap == null) {
+            val decoded = withContext(Dispatchers.IO) {
+                decodeDownsampledCover(cleanPath, reqMaxPx = if (compact) 260 else 560)
+            }
+            if (decoded != null) {
+                ShelfCoverMemoryCache.put(cleanPath, decoded)
+                coverBitmap = decoded
+            }
         }
     }
 
-    if (coverBitmap != null) {
-        Image(
-            bitmap = coverBitmap,
-            contentDescription = book.title,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
-    } else {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(if (eInkMode) Color.White else Color(0xFF334155))
-                .padding(8.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = book.title,
-                color = if (eInkMode) Color.Black else Color(0xFFF8FAFC),
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 4,
-                overflow = TextOverflow.Ellipsis
+    val bmp = coverBitmap
+    if (bmp != null) {
+        Box(Modifier.fillMaxSize()) {
+            Image(
+                bitmap = bmp,
+                contentDescription = book.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
             )
+            // Subtle book-spine crease highlight on left edge (omitted in E-Ink mode)
+            if (!eInkMode && !compact) {
+                Row(modifier = Modifier.fillMaxHeight()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .width(3.dp)
+                            .background(Color.Black.copy(alpha = 0.22f))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .width(1.dp)
+                            .background(Color.White.copy(alpha = 0.26f))
+                    )
+                }
+            }
         }
+    } else {
+        ReadifyBookCoverFallback(
+            title = book.title,
+            author = book.author,
+            format = book.format,
+            eInkMode = eInkMode,
+            compact = compact,
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
