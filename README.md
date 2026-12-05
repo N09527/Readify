@@ -21,11 +21,6 @@
 - **三平台互通雲端雙向同步與完整備份**：
   - 支援 **WebDAV**、**Google Drive**、**Microsoft OneDrive** 雙向同步，以及 **本機完整備份匯出／還原 (`.zip`)**（完整包含書架、資料夾、閱讀進度、書籤、閱讀設定、擴充儲存庫、擴充套件 `.apk`、釘選來源與來源偏好設定）。
 
----
-
-## 發佈三平台版本（GitHub Releases 自動產出 `.exe` ＋ `.apk` ＋ `.ipa`）
-
-本專案已設定 [`.github/workflows/release.yml`](.github/workflows/release.yml)，推送 `v*` 標籤或手動執行 `workflow_dispatch` 即可自動建置並掛載三平台安裝檔至 GitHub Releases。
 
 ---
 
