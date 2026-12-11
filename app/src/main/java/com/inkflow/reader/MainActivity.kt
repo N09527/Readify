@@ -478,6 +478,10 @@ class MainActivity : ComponentActivity() {
                                             isOpeningBook = false
                                         }
                                         if (targetBook.format == BookFormat.ONLINE) {
+                                            if (targetBook.isInProgress) {
+                                                repository.markBookOpened(targetBook.id)
+                                                reloadShelfState()
+                                            }
                                             val resolvedOnline = onlineRepository.getWorkByBookId(targetBook.id)
                                                 ?: OnlineKeys.parseWorkKey(targetBook.localPath)?.let { (sid, wUrl) ->
                                                     OnlineWorkRecord(
@@ -497,8 +501,9 @@ class MainActivity : ComponentActivity() {
                                             }
                                         } else {
                                             val resolved = repository.refreshContentTypeIfNeeded(targetBook)
-                                            if (resolved != targetBook) reloadShelfState()
-                                            activeBook = resolved
+                                            val opened = repository.markBookOpened(resolved.id) ?: resolved
+                                            reloadShelfState()
+                                            activeBook = opened
                                         }
                                     }
                                 }

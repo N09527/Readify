@@ -8,17 +8,20 @@ struct SpreadSnapshot: Equatable {
     var firstPage: PageContent?
     var secondPage: PageContent?
     var totalPagesInChapter: Int
+    var overallProgressPercent: Int = 0
 }
 
 final class ReaderTurnController: ObservableObject {
     var triggerNext: (() -> Void)?
     var triggerPrev: (() -> Void)?
+    var performOutsidePanelTap: ((CGPoint, CGSize) -> Void)?
 }
 
 final class ReaderCanvasUIView: UIView {
     var onRequestNextSpread: (() -> Bool)?
     var onRequestPrevSpread: (() -> Bool)?
     var onToggleMenu: (() -> Void)?
+    var onDismissMenu: (() -> Void)?
     var onBoundaryReached: ((Bool) -> Void)?
     var onViewportReady: ((CGFloat, CGFloat) -> Void)?
 
@@ -162,6 +165,7 @@ final class ReaderCanvasUIView: UIView {
         hasher.combine(currentSpread?.firstPage?.startOffset)
         hasher.combine(currentSpread?.secondPage?.pageIndex)
         hasher.combine(currentSpread?.totalPagesInChapter)
+        hasher.combine(currentSpread?.overallProgressPercent)
         hasher.combine(newSettings.writingMode)
         hasher.combine(newSettings.dualPageMode)
         hasher.combine(newSettings.showSpineShadow)
@@ -275,7 +279,8 @@ final class ReaderCanvasUIView: UIView {
             totalChapters: totalChapters,
             font: font,
             needsSyntheticBold: needsSyntheticBold,
-            systemDark: isSystemDark()
+            systemDark: isSystemDark(),
+            overallProgressPercent: spread?.overallProgressPercent ?? 0
         )
     }
 
@@ -423,6 +428,24 @@ final class ReaderCanvasUIView: UIView {
         }
     }
 
+    func performOutsidePanelTap(point: CGPoint, in containerSize: CGSize) {
+        guard containerSize.width > 0 && containerSize.height > 0 else { return }
+        _ = becomeFirstResponder()
+        let col = min(2, max(0, Int((point.x / containerSize.width) * 3.0)))
+        let row = min(2, max(0, Int((point.y / containerSize.height) * 3.0)))
+        let idx = row * 3 + col
+        let action = (idx < settings.tapZones.count) ? settings.tapZones[idx] : .TOGGLE_MENU
+
+        switch action {
+        case .PREV_PAGE:
+            triggerTurnPrevAnimated()
+        case .NEXT_PAGE:
+            triggerTurnNextAnimated()
+        case .TOGGLE_MENU:
+            break
+        }
+    }
+
     private func handleTapZone(x: CGFloat, y: CGFloat) {
         guard bounds.width > 0 && bounds.height > 0 else { return }
         _ = becomeFirstResponder()
@@ -433,8 +456,10 @@ final class ReaderCanvasUIView: UIView {
 
         switch action {
         case .PREV_PAGE:
+            onDismissMenu?()
             triggerTurnPrevAnimated()
         case .NEXT_PAGE:
+            onDismissMenu?()
             triggerTurnNextAnimated()
         case .TOGGLE_MENU:
             onToggleMenu?()
@@ -571,6 +596,7 @@ struct ReaderCanvasRepresentable: UIViewRepresentable {
     var onRequestNextSpread: () -> Bool
     var onRequestPrevSpread: () -> Bool
     var onToggleMenu: () -> Void
+    var onDismissMenu: (() -> Void)? = nil
     var onBoundaryReached: (Bool) -> Void
     var onViewportReady: (CGFloat, CGFloat) -> Void
 
@@ -596,9 +622,11 @@ struct ReaderCanvasRepresentable: UIViewRepresentable {
         view.onRequestNextSpread = onRequestNextSpread
         view.onRequestPrevSpread = onRequestPrevSpread
         view.onToggleMenu = onToggleMenu
+        view.onDismissMenu = onDismissMenu
         view.onBoundaryReached = onBoundaryReached
         view.onViewportReady = onViewportReady
         turnController.triggerNext = { [weak view] in view?.triggerTurnNextAnimated() }
         turnController.triggerPrev = { [weak view] in view?.triggerTurnPrevAnimated() }
+        turnController.performOutsidePanelTap = { [weak view] pt, sz in view?.performOutsidePanelTap(point: pt, in: sz) }
     }
 }

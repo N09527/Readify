@@ -16,7 +16,8 @@ enum SpreadRenderer {
         totalChapters: Int,
         font: UIFont,
         needsSyntheticBold: Bool,
-        systemDark: Bool = false
+        systemDark: Bool = false,
+        overallProgressPercent: Int = 0
     ) -> UIImage? {
         guard size.width > 10 && size.height > 10 else { return nil }
         let format = UIGraphicsImageRendererFormat()
@@ -39,7 +40,8 @@ enum SpreadRenderer {
                 totalChapters: totalChapters,
                 font: font,
                 needsSyntheticBold: needsSyntheticBold,
-                systemDark: systemDark
+                systemDark: systemDark,
+                overallProgressPercent: overallProgressPercent
             )
         }
     }
@@ -57,7 +59,8 @@ enum SpreadRenderer {
         totalChapters: Int,
         font: UIFont,
         needsSyntheticBold: Bool,
-        systemDark: Bool = false
+        systemDark: Bool = false,
+        overallProgressPercent: Int = 0
     ) {
         let theme = settings.resolveReaderTheme(systemDark: systemDark)
         ctx.setFillColor(theme.bgUIColor.cgColor)
@@ -87,6 +90,7 @@ enum SpreadRenderer {
                 chapterTitle: chapterTitle,
                 pageLabel: pageLabel,
                 chapterProgress: "\(chapterIndex + 1)/\(totalChapters) 章",
+                totalProgressLabel: "\(min(100, max(0, overallProgressPercent)))%",
                 headerFont: headerFont,
                 subTextColor: theme.subTextUIColor,
                 isDualPage: false,
@@ -152,6 +156,7 @@ enum SpreadRenderer {
                 chapterTitle: chapterTitle,
                 pageLabel: pageLabel,
                 chapterProgress: "\(chapterIndex + 1)/\(totalChapters) 章",
+                totalProgressLabel: "\(min(100, max(0, overallProgressPercent)))%",
                 headerFont: headerFont,
                 subTextColor: theme.subTextUIColor,
                 isDualPage: true,
@@ -406,6 +411,7 @@ enum SpreadRenderer {
         chapterTitle: String,
         pageLabel: String,
         chapterProgress: String,
+        totalProgressLabel: String,
         headerFont: UIFont,
         subTextColor: UIColor,
         isDualPage: Bool,
@@ -430,6 +436,13 @@ enum SpreadRenderer {
         (rightTop as NSString).draw(at: CGPoint(x: max(marginH, size.width - marginH - rightTopW), y: topY), withAttributes: attrs)
 
         (chapterProgress as NSString).draw(at: CGPoint(x: marginH, y: bottomY), withAttributes: attrs)
+        if !totalProgressLabel.isEmpty {
+            let totalW = (totalProgressLabel as NSString).size(withAttributes: attrs).width
+            (totalProgressLabel as NSString).draw(
+                at: CGPoint(x: max(marginH, (size.width - totalW) / 2.0), y: bottomY),
+                withAttributes: attrs
+            )
+        }
         let pageLabelW = (pageLabel as NSString).size(withAttributes: attrs).width
         (pageLabel as NSString).draw(at: CGPoint(x: max(marginH, size.width - marginH - pageLabelW), y: bottomY), withAttributes: attrs)
     }

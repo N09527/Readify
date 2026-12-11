@@ -533,6 +533,38 @@ class AppRepository(private val context: Context) {
         saveBooks(updated)
     }
 
+    fun markBookOpened(bookId: String): BookItem? = synchronized(ioLock) {
+        val now = System.currentTimeMillis()
+        var openedBook: BookItem? = null
+        var mutated = false
+        val updated = loadBooks().map { book ->
+            if (book.id == bookId) {
+                val shouldUpdate = if (book.format == BookFormat.ONLINE) book.isInProgress else true
+                if (shouldUpdate) {
+                    val nextStarted = if (book.format == BookFormat.ONLINE || book.isMarkedOrFinishedRead) {
+                        book.hasStartedReading
+                    } else {
+                        true
+                    }
+                    val next = book.copy(
+                        hasStartedReading = nextStarted,
+                        lastReadTime = now
+                    )
+                    openedBook = next
+                    mutated = true
+                    next
+                } else {
+                    openedBook = book
+                    book
+                }
+            } else book
+        }
+        if (mutated) {
+            saveBooks(updated)
+        }
+        openedBook
+    }
+
     fun setBookReadStatus(bookId: String, isRead: Boolean) = setBooksReadStatus(setOf(bookId), isRead)
 
     fun setBooksReadStatus(bookIds: Set<String>, isRead: Boolean) {

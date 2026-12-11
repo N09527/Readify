@@ -1,6 +1,7 @@
 package com.inkflow.reader
 
 import com.inkflow.reader.data.AppRepository
+import com.inkflow.reader.desktop.ui.sortDesktopShelfBooks
 import com.inkflow.reader.engine.ReaderLayoutMetrics
 import com.inkflow.reader.extensions.OnlineKeys
 import com.inkflow.reader.model.*
@@ -50,6 +51,64 @@ class DesktopCoreTests {
         // Single page shift +/-1
         assertEquals(1, ComicSpreadMath.shiftSinglePage(2, 20, -1))
         assertEquals(3, ComicSpreadMath.shiftSinglePage(2, 20, +1))
+
+        // "+1" (offsetPlusOne = true) vs "原排列" (offsetPlusOne = false) single toggle behavior
+        assertEquals(1, ComicSpreadMath.toggleOffsetPageIndex(currentIdx = 0, totalPages = 20, newOffsetPlusOne = true))
+        assertEquals(0 to null, ComicSpreadMath.spreadIndices(startIdx = 0, totalPages = 20, isDualPage = true, offsetPlusOne = true))
+        assertEquals(1 to 2, ComicSpreadMath.spreadIndices(startIdx = 1, totalPages = 20, isDualPage = true, offsetPlusOne = true))
+        assertEquals(0, ComicSpreadMath.prevStartIndex(currentIdx = 1, totalPages = 20, isDualPage = true, offsetPlusOne = true))
+        assertEquals(1, ComicSpreadMath.nextStartIndex(currentIdx = 0, totalPages = 20, isDualPage = true, offsetPlusOne = true))
+        assertEquals(2, ComicSpreadMath.toggleOffsetPageIndex(currentIdx = 3, totalPages = 20, newOffsetPlusOne = false))
+    }
+
+    @Test
+    fun `default unfiltered bookshelf sort orders reading by recent open then unread by added time then finished`() {
+        fun sampleBook(
+            id: String,
+            addedTime: Long,
+            lastReadTime: Long,
+            hasStartedReading: Boolean = false,
+            readingProgress: Float = 0f,
+            isRead: Boolean = false
+        ) = BookItem(
+            id = id,
+            title = id,
+            author = "Tester",
+            format = BookFormat.TXT,
+            localPath = "/tmp/$id.txt",
+            addedTime = addedTime,
+            lastReadTime = lastReadTime,
+            hasStartedReading = hasStartedReading,
+            readingProgress = readingProgress,
+            isRead = isRead
+        )
+
+        val finishedRecent = sampleBook("finished_recent", addedTime = 900L, lastReadTime = 9_999L, hasStartedReading = true, readingProgress = 1f, isRead = true)
+        val finishedOlder = sampleBook("finished_older", addedTime = 100L, lastReadTime = 8_000L, hasStartedReading = true, readingProgress = 1f, isRead = true)
+        val unreadNewer = sampleBook("unread_newer", addedTime = 800L, lastReadTime = 800L)
+        val unreadOlder = sampleBook("unread_older", addedTime = 200L, lastReadTime = 200L)
+        val readingOlderOpen = sampleBook("reading_older_open", addedTime = 700L, lastReadTime = 3_000L, hasStartedReading = true, readingProgress = 0.25f)
+        val readingLatestOpen = sampleBook("reading_latest_open", addedTime = 150L, lastReadTime = 6_000L, hasStartedReading = true, readingProgress = 0.10f)
+
+        val sorted = sortDesktopShelfBooks(
+            books = listOf(finishedRecent, unreadOlder, readingOlderOpen, finishedOlder, unreadNewer, readingLatestOpen),
+            sortField = ShelfSortField.ADDED_TIME,
+            sortAscending = false,
+            isDefaultUnfiltered = true,
+            statusFilter = ReadStatusFilter.ALL
+        )
+
+        assertEquals(
+            listOf(
+                "reading_latest_open",
+                "reading_older_open",
+                "unread_newer",
+                "unread_older",
+                "finished_recent",
+                "finished_older"
+            ),
+            sorted.map { it.id }
+        )
     }
 
     @Test

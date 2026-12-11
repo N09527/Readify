@@ -20,7 +20,8 @@ data class SpreadSnapshot(
     val chapterTitle: String,
     val firstPage: PageContent?,
     val secondPage: PageContent?,
-    val totalPagesInChapter: Int
+    val totalPagesInChapter: Int,
+    val overallProgressPercent: Int = 0
 )
 
 class ReaderCanvasView(context: Context) : View(context) {
@@ -29,6 +30,7 @@ class ReaderCanvasView(context: Context) : View(context) {
         fun onRequestNextSpread(): Boolean
         fun onRequestPrevSpread(): Boolean
         fun onToggleMenu()
+        fun onDismissMenu() {}
         fun onBoundaryReached(isEnd: Boolean)
         fun onViewportReady(widthPx: Int, heightPx: Int, density: Float)
     }
@@ -255,7 +257,8 @@ class ReaderCanvasView(context: Context) : View(context) {
             totalChapters = totalChapters,
             textPaint = textPaint,
             headerPaint = headerPaint,
-            systemDark = isSystemDark()
+            systemDark = isSystemDark(),
+            overallProgressPercent = spread?.overallProgressPercent ?: 0
         )
     }
 
@@ -397,6 +400,18 @@ class ReaderCanvasView(context: Context) : View(context) {
         return super.onTouchEvent(event)
     }
 
+    fun performOutsidePanelTap(x: Float, y: Float) {
+        if (width <= 0 || height <= 0) return
+        val col = ((x / width) * 3f).toInt().coerceIn(0, 2)
+        val row = ((y / height) * 3f).toInt().coerceIn(0, 2)
+        val idx = row * 3 + col
+        when (settings.tapZones.getOrElse(idx) { TapAction.TOGGLE_MENU }) {
+            TapAction.PREV_PAGE -> triggerTurnPrevAnimated()
+            TapAction.NEXT_PAGE -> triggerTurnNextAnimated()
+            TapAction.TOGGLE_MENU -> Unit
+        }
+    }
+
     private fun handleTapZone(x: Float, y: Float) {
         if (width <= 0 || height <= 0) return
         val col = ((x / width) * 3f).toInt().coerceIn(0, 2)
@@ -405,8 +420,14 @@ class ReaderCanvasView(context: Context) : View(context) {
         val action = settings.tapZones.getOrElse(idx) { TapAction.TOGGLE_MENU }
 
         when (action) {
-            TapAction.PREV_PAGE -> triggerTurnPrevAnimated()
-            TapAction.NEXT_PAGE -> triggerTurnNextAnimated()
+            TapAction.PREV_PAGE -> {
+                listener?.onDismissMenu()
+                triggerTurnPrevAnimated()
+            }
+            TapAction.NEXT_PAGE -> {
+                listener?.onDismissMenu()
+                triggerTurnNextAnimated()
+            }
             TapAction.TOGGLE_MENU -> listener?.onToggleMenu()
         }
     }

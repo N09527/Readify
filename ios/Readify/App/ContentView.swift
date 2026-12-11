@@ -408,6 +408,9 @@ struct ContentView: View {
             }
 
             if targetBook.format == .ONLINE {
+                if targetBook.isInProgress {
+                    repo.markBookOpened(bookId: targetBook.id)
+                }
                 let onlineWork = OnlineLibraryStore.shared.getWork(targetBook.localPath)
                     ?? OnlineLibraryStore.shared.getWorkByBookId(targetBook.id)
                     ?? {
@@ -426,6 +429,9 @@ struct ContentView: View {
                         )
                     }()
                 await MainActor.run {
+                    if targetBook.isInProgress {
+                        reloadShelfState()
+                    }
                     if let onlineWork {
                         activeOnlineWork = onlineWork
                     } else {
@@ -436,12 +442,11 @@ struct ContentView: View {
             }
 
             let resolved = await repo.refreshContentTypeIfNeeded(book: targetBook)
+            let opened = repo.markBookOpened(bookId: resolved.id) ?? resolved
             await MainActor.run {
-                if resolved != targetBook {
-                    reloadShelfState()
-                }
+                reloadShelfState()
                 isReaderMenuVisible = false
-                activeBook = resolved
+                activeBook = opened
             }
         }
     }

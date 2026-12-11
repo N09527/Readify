@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -86,6 +87,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
@@ -351,6 +353,23 @@ fun ReaderScreen(
         return page.startOffset to progressFraction
     }
 
+    fun computeProgressPercentFor(chIdx: Int, pgIdx: Int, chPageCount: Int): Int {
+        if (rawChapters.isEmpty() || chPageCount <= 0) return 0
+        val totalBookChars = chapterPrefixChars.lastOrNull()?.coerceAtLeast(1L) ?: 1L
+        val step = if (isDualPage) 2 else 1
+        val isAtFinal = chIdx >= rawChapters.lastIndex && (pgIdx + step) >= chPageCount
+        val frac = if (isAtFinal) {
+            1f
+        } else {
+            val prevChars = chapterPrefixChars.getOrElse(chIdx) { 0L }
+            val curChChars = rawChapters.getOrNull(chIdx)?.content?.length?.coerceAtLeast(1) ?: 1
+            val chPageRatio = (pgIdx + step).coerceAtMost(chPageCount).toFloat() /
+                chPageCount.coerceAtLeast(1).toFloat()
+            ((prevChars + curChChars * chPageRatio) / totalBookChars.toFloat()).coerceIn(0f, 1f)
+        }
+        return (frac * 100f).roundToInt().coerceIn(0, 100)
+    }
+
     var hasExited by remember(book.id) { mutableStateOf(false) }
 
     fun exitReaderSafely() {
@@ -368,7 +387,11 @@ fun ReaderScreen(
         when {
             showTapZoneDialog -> showTapZoneDialog = false
             showSearchDialog -> showSearchDialog = false
-            showSettingsSheet -> showSettingsSheet = false
+            showSettingsSheet -> {
+                showSettingsSheet = false
+                showQuickSwitchRow = false
+                showMenu = false
+            }
             showTocAndBookmarks -> showTocAndBookmarks = false
             else -> exitReaderSafely()
         }
@@ -383,23 +406,25 @@ fun ReaderScreen(
         }
     }
 
-    val currentSpread = remember(currentChapterIndex, currentChapterData, currentPageIndex, isDualPage, rawChapters) {
+    val currentSpread = remember(currentChapterIndex, currentChapterData, currentPageIndex, isDualPage, rawChapters, chapterPrefixChars) {
         if (rawChapters.isEmpty()) {
             null
         } else {
             currentChapterData?.let { data ->
+                val totalPgs = data.pages.size.coerceAtLeast(1)
                 SpreadSnapshot(
                     chapterIndex = currentChapterIndex,
                     chapterTitle = data.title,
                     firstPage = data.pages.getOrNull(currentPageIndex),
                     secondPage = if (isDualPage) data.pages.getOrNull(currentPageIndex + 1) else null,
-                    totalPagesInChapter = data.pages.size.coerceAtLeast(1),
+                    totalPagesInChapter = totalPgs,
+                    overallProgressPercent = computeProgressPercentFor(currentChapterIndex, currentPageIndex, totalPgs),
                 )
             }
         }
     }
 
-    val nextSpread = remember(currentChapterIndex, chapterCache, currentPageIndex, isDualPage, rawChapters) {
+    val nextSpread = remember(currentChapterIndex, chapterCache, currentPageIndex, isDualPage, rawChapters, chapterPrefixChars) {
         if (rawChapters.isEmpty()) {
             null
         } else {
@@ -407,22 +432,26 @@ fun ReaderScreen(
             val cur = chapterCache[currentChapterIndex]
             val nextChIdx = currentChapterIndex + 1
             if (cur != null && currentPageIndex + step in cur.pages.indices) {
+                val totalPgs = cur.pages.size.coerceAtLeast(1)
                 SpreadSnapshot(
                     chapterIndex = currentChapterIndex,
                     chapterTitle = cur.title,
                     firstPage = cur.pages.getOrNull(currentPageIndex + step),
                     secondPage = if (isDualPage) cur.pages.getOrNull(currentPageIndex + step + 1) else null,
-                    totalPagesInChapter = cur.pages.size.coerceAtLeast(1),
+                    totalPagesInChapter = totalPgs,
+                    overallProgressPercent = computeProgressPercentFor(currentChapterIndex, currentPageIndex + step, totalPgs),
                 )
             } else if (nextChIdx in rawChapters.indices) {
                 val nxt = chapterCache[nextChIdx]
                 if (nxt != null) {
+                    val totalPgs = nxt.pages.size.coerceAtLeast(1)
                     SpreadSnapshot(
                         chapterIndex = nextChIdx,
                         chapterTitle = nxt.title,
                         firstPage = nxt.pages.getOrNull(0),
                         secondPage = if (isDualPage) nxt.pages.getOrNull(1) else null,
-                        totalPagesInChapter = nxt.pages.size.coerceAtLeast(1),
+                        totalPagesInChapter = totalPgs,
+                        overallProgressPercent = computeProgressPercentFor(nextChIdx, 0, totalPgs),
                     )
                 } else {
                     SpreadSnapshot(
@@ -431,13 +460,14 @@ fun ReaderScreen(
                         firstPage = null,
                         secondPage = null,
                         totalPagesInChapter = 1,
+                        overallProgressPercent = computeProgressPercentFor(nextChIdx, 0, 1),
                     )
                 }
             } else null
         }
     }
 
-    val prevSpread = remember(currentChapterIndex, chapterCache, currentPageIndex, isDualPage, rawChapters) {
+    val prevSpread = remember(currentChapterIndex, chapterCache, currentPageIndex, isDualPage, rawChapters, chapterPrefixChars) {
         if (rawChapters.isEmpty()) {
             null
         } else {
@@ -445,23 +475,27 @@ fun ReaderScreen(
             val cur = chapterCache[currentChapterIndex]
             val prevChIdx = currentChapterIndex - 1
             if (cur != null && currentPageIndex - step in cur.pages.indices) {
+                val totalPgs = cur.pages.size.coerceAtLeast(1)
                 SpreadSnapshot(
                     chapterIndex = currentChapterIndex,
                     chapterTitle = cur.title,
                     firstPage = cur.pages.getOrNull(currentPageIndex - step),
                     secondPage = if (isDualPage) cur.pages.getOrNull(currentPageIndex - step + 1) else null,
-                    totalPagesInChapter = cur.pages.size.coerceAtLeast(1),
+                    totalPagesInChapter = totalPgs,
+                    overallProgressPercent = computeProgressPercentFor(currentChapterIndex, currentPageIndex - step, totalPgs),
                 )
             } else if (prevChIdx in rawChapters.indices) {
                 val prv = chapterCache[prevChIdx]
                 if (prv != null && prv.pages.isNotEmpty()) {
+                    val totalPgs = prv.pages.size.coerceAtLeast(1)
                     val lastStart = if (isDualPage) ((prv.pages.size - 1) / 2) * 2 else prv.pages.size - 1
                     SpreadSnapshot(
                         chapterIndex = prevChIdx,
                         chapterTitle = prv.title,
                         firstPage = prv.pages.getOrNull(lastStart),
                         secondPage = if (isDualPage) prv.pages.getOrNull(lastStart + 1) else null,
-                        totalPagesInChapter = prv.pages.size.coerceAtLeast(1),
+                        totalPagesInChapter = totalPgs,
+                        overallProgressPercent = computeProgressPercentFor(prevChIdx, lastStart, totalPgs),
                     )
                 } else {
                     SpreadSnapshot(
@@ -470,6 +504,7 @@ fun ReaderScreen(
                         firstPage = null,
                         secondPage = null,
                         totalPagesInChapter = 1,
+                        overallProgressPercent = computeProgressPercentFor(prevChIdx, 0, 1),
                     )
                 }
             } else null
@@ -600,6 +635,11 @@ fun ReaderScreen(
                             override fun onRequestNextSpread(): Boolean = onNextSpreadAction()
                             override fun onRequestPrevSpread(): Boolean = onPrevSpreadAction()
                             override fun onToggleMenu() = onToggleMenuAction()
+                            override fun onDismissMenu() {
+                                showSettingsSheet = false
+                                showQuickSwitchRow = false
+                                showMenu = false
+                            }
                             override fun onBoundaryReached(isEnd: Boolean) = onBoundaryAction(isEnd)
                             override fun onViewportReady(w: Int, h: Int, density: Float) {
                                 viewportWidthPx = w
@@ -663,7 +703,7 @@ fun ReaderScreen(
                 }
             }
 
-            if (showMenu) {
+            if (showMenu && !showSettingsSheet) {
                 val barBg = if (eInk) Color.White else scheme.surface.copy(alpha = 0.97f)
                 val barFg = if (eInk) Color.Black else scheme.onSurface
                 val barSubFg = if (eInk) Color(0xFF222222) else scheme.onSurfaceVariant
@@ -854,21 +894,28 @@ fun ReaderScreen(
                             } else {
                                 "${(currentPageIndex + 1).coerceAtMost(totalChPages)}"
                             }
-                            Row(
+                            Box(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = "第 $displayEndPage / $totalChPages 頁 · 全書 $currentProgressPercent%",
+                                    text = "第 $displayEndPage / $totalChPages 頁",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = barSubFg,
+                                    modifier = Modifier.align(Alignment.CenterStart),
+                                )
+                                Text(
+                                    text = "${currentProgressPercent}%",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = barFg,
+                                    modifier = Modifier.align(Alignment.Center),
                                 )
                                 if (isRtlSlider) {
                                     Text(
                                         text = "← 右翻左進度",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = barSubFg,
+                                        modifier = Modifier.align(Alignment.CenterEnd),
                                     )
                                 }
                             }
@@ -976,32 +1023,81 @@ fun ReaderScreen(
                     }
                 }
             }
-        }
 
-        // ---------------- Structured Settings Sheet (3 Clear Sections) ----------------
-        if (showSettingsSheet) {
-            var settingsTab by remember { mutableIntStateOf(0) }
-            ModalBottomSheet(
-                onDismissRequest = { showSettingsSheet = false },
-                containerColor = if (eInk) Color.White else scheme.surfaceContainerLow,
-                contentColor = scheme.onSurface,
-                tonalElevation = 0.dp,
-                scrimColor = if (eInk) Color.Black.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.20f),
-            ) {
-                Column(
+            // ---------------- In-Hierarchy Settings Panel (Outside Tap Collapses & Executes Touch Command) ----------------
+            if (showSettingsSheet) {
+                var settingsTab by remember { mutableIntStateOf(0) }
+                Box(
                     modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(settings.tapZones) {
+                            detectTapGestures { offset ->
+                                showSettingsSheet = false
+                                showQuickSwitchRow = false
+                                showMenu = false
+                                canvasViewRef?.performOutsidePanelTap(offset.x, offset.y)
+                            }
+                        },
+                )
+                Surface(
+                    color = if (eInk) Color.White else scheme.surfaceContainerLow,
+                    contentColor = scheme.onSurface,
+                    tonalElevation = if (eInk) 0.dp else 4.dp,
+                    shadowElevation = if (eInk) 0.dp else 14.dp,
+                    shape = RoundedCornerShape(topStart = if (eInk) 8.dp else 22.dp, topEnd = if (eInk) 8.dp else 22.dp),
+                    border = if (eInk) BorderStroke(1.5.dp, Color.Black) else BorderStroke(1.dp, scheme.outlineVariant),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .heightIn(max = 600.dp)
-                        .navigationBarsPadding(),
+                        .widthIn(max = 640.dp)
+                        .heightIn(max = 480.dp)
+                        .pointerInput(Unit) {
+                            detectTapGestures { /* consume taps inside adjustment panel */ }
+                        },
                 ) {
-                    Text(
-                        text = "版面、字體與閱讀主題",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding(),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp, bottom = 2.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(36.dp)
+                                    .height(4.dp)
+                                    .clip(CircleShape)
+                                    .background(if (eInk) Color.Black else scheme.onSurfaceVariant.copy(alpha = 0.4f))
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 20.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "版面、字體與閱讀主題",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            IconButton(
+                                onClick = {
+                                    showSettingsSheet = false
+                                    showQuickSwitchRow = false
+                                    showMenu = false
+                                }
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "收起設定")
+                            }
+                        }
 
-                    TabRow(
+                        TabRow(
                         selectedTabIndex = settingsTab,
                         containerColor = Color.Transparent,
                         contentColor = scheme.onSurface,
@@ -1319,6 +1415,7 @@ fun ReaderScreen(
                         Spacer(Modifier.height(10.dp))
                     }
                 }
+            }
             }
         }
 

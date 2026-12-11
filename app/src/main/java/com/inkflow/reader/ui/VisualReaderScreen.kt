@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -61,8 +63,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
@@ -114,6 +118,7 @@ fun VisualReaderScreen(
     var viewportW by remember { mutableIntStateOf(0) }
     var viewportH by remember { mutableIntStateOf(0) }
     var isDualPage by remember { mutableStateOf(false) }
+    var isSpreadOffsetPlusOne by remember(book.id) { mutableStateOf(book.lastPageIndex % 2 == 1) }
 
     var bitmapCache by remember(book.id) { mutableStateOf<Map<Int, Bitmap>>(emptyMap()) }
     var cacheEpoch by remember(book.id) { mutableIntStateOf(0) }
@@ -132,8 +137,10 @@ fun VisualReaderScreen(
         if (hasExited) return
         hasExited = true
         if (!isLoading && totalPages > 0) {
-            val step = if (isDualPage) 2 else 1
-            val reachedPageCount = (currentPageIndex + step).coerceAtMost(totalPages)
+            val spreadEnd = ComicSpreadMath.spreadIndices(currentPageIndex, totalPages, isDualPage, isSpreadOffsetPlusOne)
+                ?.let { (it.second ?: it.first) + 1 }
+                ?: (currentPageIndex + 1)
+            val reachedPageCount = spreadEnd.coerceIn(1, totalPages)
             val progressFraction = if (reachedPageCount >= totalPages) {
                 1f
             } else {
@@ -147,7 +154,11 @@ fun VisualReaderScreen(
     BackHandler {
         when {
             showTapZoneDialog -> showTapZoneDialog = false
-            showSettingsSheet -> showSettingsSheet = false
+            showSettingsSheet -> {
+                showSettingsSheet = false
+                showQuickChips = false
+                showMenu = false
+            }
             else -> exitReaderSafely()
         }
     }
@@ -160,7 +171,9 @@ fun VisualReaderScreen(
         val opened = VisualBookSourceFactory.open(context, book)
         source = opened
         totalPages = opened.pageCount
-        currentPageIndex = book.lastPageIndex.coerceIn(0, (opened.pageCount - 1).coerceAtLeast(0))
+        val initialIdx = book.lastPageIndex.coerceIn(0, (opened.pageCount - 1).coerceAtLeast(0))
+        isSpreadOffsetPlusOne = initialIdx % 2 == 1
+        currentPageIndex = initialIdx
         isLoading = false
     }
 
@@ -179,10 +192,12 @@ fun VisualReaderScreen(
         }
     }
 
-    LaunchedEffect(currentPageIndex, totalPages, isDualPage) {
+    LaunchedEffect(currentPageIndex, totalPages, isDualPage, isSpreadOffsetPlusOne) {
         if (totalPages > 0) {
-            val step = if (isDualPage) 2 else 1
-            val reachedPageCount = (currentPageIndex + step).coerceAtMost(totalPages)
+            val spreadEnd = ComicSpreadMath.spreadIndices(currentPageIndex, totalPages, isDualPage, isSpreadOffsetPlusOne)
+                ?.let { (it.second ?: it.first) + 1 }
+                ?: (currentPageIndex + 1)
+            val reachedPageCount = spreadEnd.coerceIn(1, totalPages)
             val progressFraction = if (reachedPageCount >= totalPages) {
                 1f
             } else {
@@ -194,7 +209,7 @@ fun VisualReaderScreen(
         }
     }
 
-    LaunchedEffect(source, currentPageIndex, isDualPage, viewportW, viewportH, cacheEpoch) {
+    LaunchedEffect(source, currentPageIndex, isDualPage, isSpreadOffsetPlusOne, viewportW, viewportH, cacheEpoch) {
         val src = source ?: return@LaunchedEffect
         if (totalPages <= 0 || viewportW <= 0 || viewportH <= 0) return@LaunchedEffect
 
@@ -204,8 +219,8 @@ fun VisualReaderScreen(
             maxOf(viewportW, viewportH).coerceIn(900, 2200)
         }
 
-        val nextStart = ComicSpreadMath.nextStartIndex(currentPageIndex, totalPages, isDualPage)
-        val prevStart = ComicSpreadMath.prevStartIndex(currentPageIndex, totalPages, isDualPage)
+        val nextStart = ComicSpreadMath.nextStartIndex(currentPageIndex, totalPages, isDualPage, isSpreadOffsetPlusOne)
+        val prevStart = ComicSpreadMath.prevStartIndex(currentPageIndex, totalPages, isDualPage, isSpreadOffsetPlusOne)
         val neededIndices = buildList {
             add(currentPageIndex)
             if (isDualPage) add(currentPageIndex + 1)
@@ -247,7 +262,7 @@ fun VisualReaderScreen(
     }
 
     fun buildSpread(startIdx: Int): VisualSpreadBitmaps? {
-        val (firstIdx, secondIdx) = ComicSpreadMath.spreadIndices(startIdx, totalPages, isDualPage) ?: return null
+        val (firstIdx, secondIdx) = ComicSpreadMath.spreadIndices(startIdx, totalPages, isDualPage, isSpreadOffsetPlusOne) ?: return null
         return VisualSpreadBitmaps(
             firstPageIndex = firstIdx,
             secondPageIndex = secondIdx,
@@ -257,14 +272,14 @@ fun VisualReaderScreen(
         )
     }
 
-    val nextStartIdx = ComicSpreadMath.nextStartIndex(currentPageIndex, totalPages, isDualPage)
-    val prevStartIdx = ComicSpreadMath.prevStartIndex(currentPageIndex, totalPages, isDualPage)
+    val nextStartIdx = ComicSpreadMath.nextStartIndex(currentPageIndex, totalPages, isDualPage, isSpreadOffsetPlusOne)
+    val prevStartIdx = ComicSpreadMath.prevStartIndex(currentPageIndex, totalPages, isDualPage, isSpreadOffsetPlusOne)
     val currentSpread = buildSpread(currentPageIndex)
     val nextSpread = nextStartIdx?.let { buildSpread(it) }
     val prevSpread = prevStartIdx?.let { buildSpread(it) }
 
     val onNextAction by rememberUpdatedState {
-        val next = ComicSpreadMath.nextStartIndex(currentPageIndex, totalPages, isDualPage)
+        val next = ComicSpreadMath.nextStartIndex(currentPageIndex, totalPages, isDualPage, isSpreadOffsetPlusOne)
         if (next != null) {
             currentPageIndex = next
             true
@@ -275,7 +290,7 @@ fun VisualReaderScreen(
     }
 
     val onPrevAction by rememberUpdatedState {
-        val prev = ComicSpreadMath.prevStartIndex(currentPageIndex, totalPages, isDualPage)
+        val prev = ComicSpreadMath.prevStartIndex(currentPageIndex, totalPages, isDualPage, isSpreadOffsetPlusOne)
         if (prev != null) {
             currentPageIndex = prev
             true
@@ -331,11 +346,13 @@ fun VisualReaderScreen(
     val loadingBg = Color(resolvedTheme.bgColor)
     val loadingFg = Color(resolvedTheme.textColor)
 
-    val progressPercent = remember(currentPageIndex, totalPages, isDualPage) {
+    val progressPercent = remember(currentPageIndex, totalPages, isDualPage, isSpreadOffsetPlusOne) {
         if (totalPages <= 0) 0
         else {
-            val step = if (isDualPage) 2 else 1
-            val reached = (currentPageIndex + step).coerceAtMost(totalPages)
+            val spreadEnd = ComicSpreadMath.spreadIndices(currentPageIndex, totalPages, isDualPage, isSpreadOffsetPlusOne)
+                ?.let { (it.second ?: it.first) + 1 }
+                ?: (currentPageIndex + 1)
+            val reached = spreadEnd.coerceIn(1, totalPages)
             ((reached.toFloat() / totalPages.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
         }
     }
@@ -357,6 +374,11 @@ fun VisualReaderScreen(
                             override fun onRequestNextSpread(): Boolean = onNextAction()
                             override fun onRequestPrevSpread(): Boolean = onPrevAction()
                             override fun onToggleMenu() = onToggleMenuAction()
+                            override fun onDismissMenu() {
+                                showSettingsSheet = false
+                                showQuickChips = false
+                                showMenu = false
+                            }
                             override fun onBoundaryReached(isEnd: Boolean) = onBoundaryAction(isEnd)
                             override fun onViewportReady(w: Int, h: Int, dual: Boolean) {
                                 viewportW = w
@@ -435,7 +457,7 @@ fun VisualReaderScreen(
                 }
             }
 
-            if (showMenu) {
+            if (showMenu && !showSettingsSheet) {
                 val barBg = if (eInk) Color.White else scheme.surface.copy(alpha = 0.97f)
                 val barFg = if (eInk) Color.Black else scheme.onSurface
                 val barSubFg = if (eInk) Color(0xFF222222) else scheme.onSurfaceVariant
@@ -562,29 +584,21 @@ fun VisualReaderScreen(
                                     }
 
                                     if (isDualPage && totalPages > 1) {
-                                        if (currentPageIndex + 1 < totalPages) {
-                                            item {
-                                                VisualQuickChip(
-                                                    label = "跨頁+1頁",
-                                                    active = false,
-                                                    eInkMode = eInk,
-                                                    onClick = {
-                                                        currentPageIndex = ComicSpreadMath.shiftSinglePage(currentPageIndex, totalPages, 1)
-                                                    },
-                                                )
-                                            }
-                                        }
-                                        if (currentPageIndex > 0) {
-                                            item {
-                                                VisualQuickChip(
-                                                    label = "跨頁-1頁",
-                                                    active = false,
-                                                    eInkMode = eInk,
-                                                    onClick = {
-                                                        currentPageIndex = ComicSpreadMath.shiftSinglePage(currentPageIndex, totalPages, -1)
-                                                    },
-                                                )
-                                            }
+                                        item {
+                                            VisualQuickChip(
+                                                label = if (isSpreadOffsetPlusOne) "原排列" else "加一",
+                                                active = isSpreadOffsetPlusOne,
+                                                eInkMode = eInk,
+                                                onClick = {
+                                                    val nextOffset = !isSpreadOffsetPlusOne
+                                                    isSpreadOffsetPlusOne = nextOffset
+                                                    currentPageIndex = ComicSpreadMath.toggleOffsetPageIndex(
+                                                        currentIdx = currentPageIndex,
+                                                        totalPages = totalPages,
+                                                        newOffsetPlusOne = nextOffset,
+                                                    )
+                                                },
+                                            )
                                         }
                                     }
 
@@ -617,22 +631,30 @@ fun VisualReaderScreen(
                             }
 
                             if (totalPages > 0) {
-                                val secondLbl = if (isDualPage && currentPageIndex + 1 < totalPages) "–${currentPageIndex + 2}" else ""
-                                Row(
+                                val secondIdx = currentSpread?.secondPageIndex
+                                val secondLbl = if (isDualPage && secondIdx != null) "–${secondIdx + 1}" else ""
+                                Box(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        text = "第 ${currentPageIndex + 1}$secondLbl / $totalPages 頁 · $progressPercent%",
+                                        text = "第 ${currentPageIndex + 1}$secondLbl / $totalPages 頁",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = barSubFg,
+                                        modifier = Modifier.align(Alignment.CenterStart),
+                                    )
+                                    Text(
+                                        text = "$progressPercent%",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = barFg,
+                                        modifier = Modifier.align(Alignment.Center),
                                     )
                                     if (isRtlFlow) {
                                         Text(
                                             text = "← 右翻左日漫進度",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = barSubFg,
+                                            modifier = Modifier.align(Alignment.CenterEnd),
                                         )
                                     }
                                 }
@@ -661,7 +683,8 @@ fun VisualReaderScreen(
                                         Slider(
                                             value = currentPageIndex.coerceIn(0, maxPageIdx).toFloat(),
                                             onValueChange = { v ->
-                                                currentPageIndex = v.roundToInt().coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+                                                val raw = v.roundToInt().coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+                                                currentPageIndex = ComicSpreadMath.alignIndex(raw, totalPages, isDualPage, isSpreadOffsetPlusOne)
                                             },
                                             valueRange = 0f..maxPageIdx.toFloat(),
                                             modifier = Modifier
@@ -718,24 +741,35 @@ fun VisualReaderScreen(
                     }
                 }
             }
-        }
 
-        if (showSettingsSheet) {
-            ComicReaderSettingsSheet(
-                isPdf = isPdf,
-                settings = settings,
-                onSettingsChange = onSettingsChange,
-                onSwitchToPdfReflow = onSwitchToPdfReflow?.let { cb ->
-                    {
+            if (showSettingsSheet) {
+                ComicReaderSettingsSheet(
+                    isPdf = isPdf,
+                    settings = settings,
+                    onSettingsChange = onSettingsChange,
+                    onSwitchToPdfReflow = onSwitchToPdfReflow?.let { cb ->
+                        {
+                            showSettingsSheet = false
+                            showQuickChips = false
+                            showMenu = false
+                            cb()
+                        }
+                    },
+                    isVerticalScrollMode = null,
+                    onToggleVerticalScrollMode = null,
+                    onDismiss = {
                         showSettingsSheet = false
+                        showQuickChips = false
                         showMenu = false
-                        cb()
-                    }
-                },
-                isVerticalScrollMode = null,
-                onToggleVerticalScrollMode = null,
-                onDismiss = { showSettingsSheet = false },
-            )
+                    },
+                    onOutsideTap = { offset ->
+                        showSettingsSheet = false
+                        showQuickChips = false
+                        showMenu = false
+                        canvasViewRef?.performOutsidePanelTap(offset.x, offset.y)
+                    },
+                )
+            }
         }
 
         if (showTapZoneDialog) {
@@ -758,6 +792,7 @@ internal fun ComicReaderSettingsSheet(
     isVerticalScrollMode: Boolean?,
     onToggleVerticalScrollMode: ((Boolean) -> Unit)?,
     onDismiss: () -> Unit,
+    onOutsideTap: ((Offset) -> Unit)? = null,
 ) {
     val systemDark = isSystemInDarkTheme()
     ReadifyReaderTheme(
@@ -781,27 +816,70 @@ internal fun ComicReaderSettingsSheet(
             onSettingsChange(settings.copy(eInkMode = enableEInk, theme = nextReaderTheme))
         }
 
-        ModalBottomSheet(
-            onDismissRequest = onDismiss,
-            containerColor = if (eInk) Color.White else scheme.surfaceContainerLow,
-            contentColor = scheme.onSurface,
-            tonalElevation = 0.dp,
-            scrimColor = if (eInk) Color.Black.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.22f),
-        ) {
-            Column(
+        Box(modifier = Modifier.fillMaxSize()) {
+            Box(
                 modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(settings.tapZones, onOutsideTap, onDismiss) {
+                        detectTapGestures { offset ->
+                            if (onOutsideTap != null) {
+                                onOutsideTap(offset)
+                            } else {
+                                onDismiss()
+                            }
+                        }
+                    }
+            )
+            Surface(
+                color = if (eInk) Color.White else scheme.surfaceContainerLow,
+                contentColor = scheme.onSurface,
+                tonalElevation = if (eInk) 0.dp else 4.dp,
+                shadowElevation = if (eInk) 0.dp else 14.dp,
+                shape = RoundedCornerShape(topStart = if (eInk) 8.dp else 22.dp, topEnd = if (eInk) 8.dp else 22.dp),
+                border = if (eInk) BorderStroke(1.5.dp, Color.Black) else BorderStroke(1.dp, scheme.outlineVariant),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .heightIn(max = 600.dp)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 8.dp)
-                    .navigationBarsPadding(),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                    .widthIn(max = 640.dp)
+                    .heightIn(max = 480.dp)
+                    .pointerInput(Unit) {
+                        detectTapGestures { /* consume taps inside adjustment panel */ }
+                    },
             ) {
-                Text(
-                    text = if (isPdf) "PDF 閱讀與外觀設定" else "漫畫閱讀與外觀設定",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 8.dp)
+                        .navigationBarsPadding(),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(36.dp)
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(if (eInk) Color.Black else scheme.onSurfaceVariant.copy(alpha = 0.4f))
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = if (isPdf) "PDF 閱讀與外觀設定" else "漫畫閱讀與外觀設定",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.Default.Close, contentDescription = "收起設定")
+                        }
+                    }
 
                 Text("背景與面板主題", style = MaterialTheme.typography.labelLarge)
                 ReaderThemeSwatchSelector(
@@ -943,6 +1021,7 @@ internal fun ComicReaderSettingsSheet(
                 }
 
                 Spacer(Modifier.height(14.dp))
+                }
             }
         }
     }

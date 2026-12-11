@@ -450,26 +450,82 @@ enum ReaderTheme: String, Codable, CaseIterable, Identifiable {
 }
 
 enum ComicSpreadMath {
-    /// Returns (firstPageIndex, secondPageIndex) without forcing even-index snapping:
-    /// - 1-based Page 3 (startIdx = 2) -> (2, 3) = Pages 3 & 4
-    /// - 1-based Page 6 (startIdx = 5) -> (5, 6) = Pages 6 & 7
-    static func spreadIndices(startIdx: Int, totalPages: Int, isDualPage: Bool) -> (Int, Int?)? {
+    /// Returns (firstPageIndex, secondPageIndex).
+    /// When `offsetPlusOne` is true ("加一" mode), page 0 (cover) is shown solo `(0, nil)`,
+    /// and subsequent spreads pair odd-even indices `(1, 2), (3, 4), ...`.
+    static func spreadIndices(
+        startIdx: Int,
+        totalPages: Int,
+        isDualPage: Bool,
+        offsetPlusOne: Bool = false
+    ) -> (Int, Int?)? {
         guard totalPages > 0 && startIdx >= 0 && startIdx < totalPages else { return nil }
-        let second = (isDualPage && startIdx + 1 < totalPages) ? (startIdx + 1) : nil
+        if !isDualPage { return (startIdx, nil) }
+        if offsetPlusOne && startIdx == 0 { return (0, nil) }
+        let second = (startIdx + 1 < totalPages) ? (startIdx + 1) : nil
         return (startIdx, second)
     }
 
-    static func nextStartIndex(currentIdx: Int, totalPages: Int, isDualPage: Bool) -> Int? {
+    static func nextStartIndex(
+        currentIdx: Int,
+        totalPages: Int,
+        isDualPage: Bool,
+        offsetPlusOne: Bool = false
+    ) -> Int? {
         guard totalPages > 0 else { return nil }
-        let step = isDualPage ? 2 : 1
-        let candidate = currentIdx + step
+        if !isDualPage {
+            let candidate = currentIdx + 1
+            return (candidate >= 0 && candidate < totalPages) ? candidate : nil
+        }
+        if offsetPlusOne && currentIdx == 0 {
+            return totalPages > 1 ? 1 : nil
+        }
+        let candidate = currentIdx + 2
         return (candidate >= 0 && candidate < totalPages) ? candidate : nil
     }
 
-    static func prevStartIndex(currentIdx: Int, totalPages: Int, isDualPage: Bool) -> Int? {
+    static func prevStartIndex(
+        currentIdx: Int,
+        totalPages: Int,
+        isDualPage: Bool,
+        offsetPlusOne: Bool = false
+    ) -> Int? {
         guard totalPages > 0 && currentIdx > 0 else { return nil }
-        let step = isDualPage ? 2 : 1
-        return max(0, currentIdx - step)
+        if !isDualPage { return currentIdx - 1 }
+        if offsetPlusOne && currentIdx == 1 { return 0 }
+        return max(offsetPlusOne ? 1 : 0, currentIdx - 2)
+    }
+
+    static func alignIndex(
+        rawIdx: Int,
+        totalPages: Int,
+        isDualPage: Bool,
+        offsetPlusOne: Bool
+    ) -> Int {
+        guard totalPages > 0 else { return 0 }
+        let idx = min(totalPages - 1, max(0, rawIdx))
+        guard isDualPage && totalPages > 1 else { return idx }
+        if !offsetPlusOne {
+            return (idx / 2) * 2
+        } else {
+            return idx == 0 ? 0 : (idx % 2 == 1 ? idx : max(1, idx - 1))
+        }
+    }
+
+    static func toggleOffsetPageIndex(
+        currentIdx: Int,
+        totalPages: Int,
+        newOffsetPlusOne: Bool
+    ) -> Int {
+        guard totalPages > 1 else { return 0 }
+        let clamped = min(totalPages - 1, max(0, currentIdx))
+        if newOffsetPlusOne {
+            if clamped == 0 { return 1 }
+            return (clamped % 2 == 0) ? min(totalPages - 1, clamped + 1) : clamped
+        } else {
+            if clamped == 0 { return 0 }
+            return (clamped % 2 == 1) ? max(0, clamped - 1) : clamped
+        }
     }
 
     static func shiftSinglePage(currentIdx: Int, totalPages: Int, delta: Int) -> Int {

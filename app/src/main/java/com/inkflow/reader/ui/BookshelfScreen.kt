@@ -13,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -79,6 +80,8 @@ import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
@@ -118,9 +121,11 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.inkflow.reader.model.AppThemeMode
 import com.inkflow.reader.model.BookContentType
@@ -229,7 +234,6 @@ fun BookshelfScreen(
 
     var selectedStatus by remember { mutableStateOf(ReadStatusFilter.ALL) }
     var selectedTags by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var isTagBarExpanded by remember { mutableStateOf(false) }
     var isSearchActive by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var showDisplayAndSortSheet by remember { mutableStateOf(false) }
@@ -258,6 +262,10 @@ fun BookshelfScreen(
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
 
     var showImportSheet by remember { mutableStateOf(false) }
+    var longPressedMenuBookId by remember { mutableStateOf<String?>(null) }
+    var showEmptySpaceMenu by remember { mutableStateOf(false) }
+    var emptySpaceMenuOffset by remember { mutableStateOf(DpOffset.Zero) }
+    val density = LocalDensity.current
 
     val allFolderPaths = remember(books, savedFolders) {
         (
@@ -291,7 +299,6 @@ fun BookshelfScreen(
         val validTags = allAvailableTags.toSet()
         val pruned = selectedTags.intersect(validTags)
         if (pruned != selectedTags) selectedTags = pruned
-        if (allAvailableTags.isEmpty()) isTagBarExpanded = false
     }
 
     LaunchedEffect(books) {
@@ -334,15 +341,46 @@ fun BookshelfScreen(
             statusMatches && tagsMatch && queryMatches
         }
 
+        val isDefaultUnfiltered = selectedStatus == ReadStatusFilter.ALL && selectedTags.isEmpty() && q.isEmpty()
+
         val comparator = Comparator<BookItem> { a, b ->
+            if (isDefaultUnfiltered && sortField == ShelfSortField.ADDED_TIME) {
+                val tierA = when {
+                    a.isInProgress -> 0
+                    a.isUnread -> 1
+                    else -> 2
+                }
+                val tierB = when {
+                    b.isInProgress -> 0
+                    b.isUnread -> 1
+                    else -> 2
+                }
+                if (tierA != tierB) {
+                    return@Comparator tierA.compareTo(tierB)
+                }
+                if (tierA == 0) {
+                    val recentCmp = b.lastReadTime.compareTo(a.lastReadTime)
+                    if (recentCmp != 0) return@Comparator recentCmp
+                }
+                val addedCmp = a.addedTime.compareTo(b.addedTime)
+                val ordered = if (sortAscending) addedCmp else -addedCmp
+                return@Comparator if (ordered != 0) ordered else a.id.compareTo(b.id)
+            }
+
             val aRead = a.isMarkedOrFinishedRead
             val bRead = b.isMarkedOrFinishedRead
-            if (aRead != bRead) {
+            if (selectedStatus == ReadStatusFilter.ALL && aRead != bRead) {
                 return@Comparator if (aRead) 1 else -1
             }
 
             val primary = when (sortField) {
-                ShelfSortField.ADDED_TIME -> a.addedTime.compareTo(b.addedTime)
+                ShelfSortField.ADDED_TIME -> {
+                    if (selectedStatus == ReadStatusFilter.READING) {
+                        a.lastReadTime.compareTo(b.lastReadTime)
+                    } else {
+                        a.addedTime.compareTo(b.addedTime)
+                    }
+                }
                 ShelfSortField.TITLE -> NaturalSort.compareNatural(a.title.lowercase(), b.title.lowercase())
                 ShelfSortField.AUTHOR -> {
                     val c = NaturalSort.compareNatural(a.author.lowercase(), b.author.lowercase())
@@ -674,7 +712,7 @@ fun BookshelfScreen(
                             Icon(Icons.Default.Add, contentDescription = null)
                         }
                     },
-                    text = { Text(if (isImporting) "匯入中…" else "匯入 / 新增") },
+                    text = { Text(if (isImporting) "匯入中…" else "匯入") },
                 )
             }
         },
@@ -805,16 +843,6 @@ fun BookshelfScreen(
                         }
                     }
                     if (!isSelectionMode) {
-                        item(key = "crumb_new_subfolder") {
-                            AssistChip(
-                                onClick = { createFolderParentTarget = normalizedCurrentFolder },
-                                leadingIcon = {
-                                    Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
-                                },
-                                label = { Text("+ 子資料夾") },
-                                border = assistBorder,
-                            )
-                        }
                         item(key = "crumb_manage_current") {
                             IconButton(
                                 onClick = { managingFolderPath = normalizedCurrentFolder },
@@ -827,7 +855,7 @@ fun BookshelfScreen(
                 }
             }
 
-            // ---------------- Unified Compact Filter Strip ----------------
+            // ---------------- Row 1: Reading Status Filter Strip ----------------
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -842,52 +870,28 @@ fun BookshelfScreen(
                         border = chipBorder(selected = selected),
                     )
                 }
-
-                if (allAvailableTags.isNotEmpty()) {
-                    item(key = "toggle_tag_filter_chip") {
-                        val tagChipSelected = isTagBarExpanded || selectedTags.isNotEmpty()
-                        FilterChip(
-                            selected = tagChipSelected,
-                            onClick = { isTagBarExpanded = !isTagBarExpanded },
-                            leadingIcon = {
-                                Icon(Icons.Default.LocalOffer, contentDescription = null, modifier = Modifier.size(15.dp))
-                            },
-                            label = {
-                                Text(
-                                    if (selectedTags.isNotEmpty()) "#標籤 (${selectedTags.size})" else "#標籤"
-                                )
-                            },
-                            border = chipBorder(selected = tagChipSelected),
-                        )
-                    }
-                }
-
-                if (!isSelectionMode && normalizedCurrentFolder.isEmpty()) {
-                    item(key = "root_create_folder_chip") {
-                        AssistChip(
-                            onClick = { createFolderParentTarget = "" },
-                            leadingIcon = {
-                                Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
-                            },
-                            label = { Text("+ 資料夾") },
-                            border = assistBorder,
-                        )
-                    }
-                }
             }
 
-            // ---------------- Expandable Multi-Tag Filter Row ----------------
-            if (allAvailableTags.isNotEmpty() && (isTagBarExpanded || selectedTags.isNotEmpty())) {
+            // ---------------- Row 2: Multi-Tag Filter Row (Directly Below Reading Status) ----------------
+            if (allAvailableTags.isNotEmpty()) {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    item(key = "tag_row_leading_icon") {
+                        Icon(
+                            imageVector = Icons.Default.LocalOffer,
+                            contentDescription = "標籤分類",
+                            tint = subTextColor,
+                            modifier = Modifier.padding(end = 2.dp).size(16.dp),
+                        )
+                    }
                     if (selectedTags.isNotEmpty()) {
                         item(key = "clear_tags_chip") {
                             AssistChip(
                                 onClick = { selectedTags = emptySet() },
-                                label = { Text("清除 (${selectedTags.size})") },
+                                label = { Text("清除標籤 (${selectedTags.size})") },
                                 leadingIcon = {
                                     Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(14.dp))
                                 },
@@ -910,6 +914,43 @@ fun BookshelfScreen(
             }
 
             // ---------------- Folders + Books Grid / List / Empty State ----------------
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .pointerInput(isSelectionMode, normalizedCurrentFolder) {
+                        if (!isSelectionMode) {
+                            detectTapGestures(
+                                onLongPress = { offset ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    emptySpaceMenuOffset = with(density) {
+                                        DpOffset(offset.x.toDp(), offset.y.toDp())
+                                    }
+                                    showEmptySpaceMenu = true
+                                }
+                            )
+                        }
+                    }
+            ) {
+                DropdownMenu(
+                    expanded = showEmptySpaceMenu,
+                    onDismissRequest = { showEmptySpaceMenu = false },
+                    offset = emptySpaceMenuOffset,
+                ) {
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+                        },
+                        text = {
+                            Text(if (normalizedCurrentFolder.isEmpty()) "新增資料夾" else "新增子資料夾")
+                        },
+                        onClick = {
+                            showEmptySpaceMenu = false
+                            createFolderParentTarget = normalizedCurrentFolder
+                        },
+                    )
+                }
+
             if (visibleFolders.isEmpty() && visibleBooks.isEmpty()) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
@@ -941,7 +982,7 @@ fun BookshelfScreen(
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "點擊右下角「匯入 / 新增」開始打造個人書庫，或前往擴充探索線上作品",
+                                text = "點擊右下角「匯入」加入書籍，長按空白處可新增資料夾，或前往擴充探索線上作品",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = subTextColor,
                             )
@@ -954,22 +995,15 @@ fun BookshelfScreen(
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "可直接在此匯入書籍、建立子資料夾，或從外層書架將書籍移入",
+                                text = "可直接在此匯入書籍、長按空白處建立子資料夾，或從外層書架將書籍移入",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = subTextColor,
                             )
                             Spacer(Modifier.height(14.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                OutlinedButton(onClick = { createFolderParentTarget = normalizedCurrentFolder }) {
-                                    Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("新增子資料夾")
-                                }
-                                Button(onClick = { showImportSheet = true }) {
-                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("匯入至此資料夾")
-                                }
+                            Button(onClick = { showImportSheet = true }) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("匯入至此資料夾")
                             }
                         } else {
                             val activeFiltersDesc = buildList {
@@ -1091,27 +1125,45 @@ fun BookshelfScreen(
                             val folderHint = if (trimmedQuery.isNotEmpty() && book.folderPath != normalizedCurrentFolder && book.folderPath.isNotBlank()) {
                                 "📁 ${book.folderPath} · ${book.author.ifBlank { "未知作者" }}"
                             } else null
-                            BookGridCard(
-                                book = book,
-                                subtitleOverride = folderHint,
-                                coverSize = coverSize,
-                                eInkMode = eInkMode,
-                                isSelectionMode = isSelectionMode,
-                                isSelected = isSelected,
-                                onClick = {
-                                    if (isSelectionMode) toggleBookSelection(book.id)
-                                    else onOpenBook(book)
-                                },
-                                onLongClick = {
-                                    if (!isSelectionMode) {
+                            Box {
+                                BookGridCard(
+                                    book = book,
+                                    subtitleOverride = folderHint,
+                                    coverSize = coverSize,
+                                    eInkMode = eInkMode,
+                                    isSelectionMode = isSelectionMode,
+                                    isSelected = isSelected,
+                                    onClick = {
+                                        if (isSelectionMode) toggleBookSelection(book.id)
+                                        else onOpenBook(book)
+                                    },
+                                    onLongClick = {
+                                        if (!isSelectionMode) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            longPressedMenuBookId = book.id
+                                        } else {
+                                            toggleBookSelection(book.id)
+                                        }
+                                    },
+                                    onMoreClick = { editingBook = book },
+                                )
+                                BookLongPressDropdownMenu(
+                                    book = book,
+                                    expanded = longPressedMenuBookId == book.id,
+                                    createFolderLabel = if (normalizedCurrentFolder.isEmpty()) "新增資料夾" else "新增子資料夾",
+                                    onDismiss = { longPressedMenuBookId = null },
+                                    onOpenBook = { onOpenBook(book) },
+                                    onCreateFolder = { createFolderParentTarget = normalizedCurrentFolder },
+                                    onMoveToFolder = { movingBookIdsTarget = setOf(book.id) },
+                                    onToggleReadStatus = { onSetBookReadStatus(book, !book.isMarkedOrFinishedRead) },
+                                    onEditInfoAndTags = { editingBook = book },
+                                    onStartBatchSelect = {
                                         isSelectionMode = true
                                         selectedBookIds = setOf(book.id)
-                                    } else {
-                                        toggleBookSelection(book.id)
-                                    }
-                                },
-                                onMoreClick = { editingBook = book },
-                            )
+                                    },
+                                    onDeleteBook = { onDeleteBook(book) },
+                                )
+                            }
                         }
                     }
 
@@ -1138,6 +1190,7 @@ fun BookshelfScreen(
                 LazyColumn(
                     contentPadding = PaddingValues(14.dp, 8.dp, 14.dp, 92.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxSize(),
                 ) {
                     items(visibleFolders, key = { "folder_row_${it.path}" }) { folder ->
                         FolderListRow(
@@ -1164,28 +1217,47 @@ fun BookshelfScreen(
 
                     items(visibleBooks, key = { it.id }) { book ->
                         val isSelected = book.id in selectedBookIds
-                        BookListRow(
-                            book = book,
-                            showFolderBadge = trimmedQuery.isNotEmpty() && book.folderPath != normalizedCurrentFolder,
-                            eInkMode = eInkMode,
-                            isSelectionMode = isSelectionMode,
-                            isSelected = isSelected,
-                            onClick = {
-                                if (isSelectionMode) toggleBookSelection(book.id)
-                                else onOpenBook(book)
-                            },
-                            onLongClick = {
-                                if (!isSelectionMode) {
+                        Box {
+                            BookListRow(
+                                book = book,
+                                showFolderBadge = trimmedQuery.isNotEmpty() && book.folderPath != normalizedCurrentFolder,
+                                eInkMode = eInkMode,
+                                isSelectionMode = isSelectionMode,
+                                isSelected = isSelected,
+                                onClick = {
+                                    if (isSelectionMode) toggleBookSelection(book.id)
+                                    else onOpenBook(book)
+                                },
+                                onLongClick = {
+                                    if (!isSelectionMode) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        longPressedMenuBookId = book.id
+                                    } else {
+                                        toggleBookSelection(book.id)
+                                    }
+                                },
+                                onMoreClick = { editingBook = book },
+                            )
+                            BookLongPressDropdownMenu(
+                                book = book,
+                                expanded = longPressedMenuBookId == book.id,
+                                createFolderLabel = if (normalizedCurrentFolder.isEmpty()) "新增資料夾" else "新增子資料夾",
+                                onDismiss = { longPressedMenuBookId = null },
+                                onOpenBook = { onOpenBook(book) },
+                                onCreateFolder = { createFolderParentTarget = normalizedCurrentFolder },
+                                onMoveToFolder = { movingBookIdsTarget = setOf(book.id) },
+                                onToggleReadStatus = { onSetBookReadStatus(book, !book.isMarkedOrFinishedRead) },
+                                onEditInfoAndTags = { editingBook = book },
+                                onStartBatchSelect = {
                                     isSelectionMode = true
                                     selectedBookIds = setOf(book.id)
-                                } else {
-                                    toggleBookSelection(book.id)
-                                }
-                            },
-                            onMoreClick = { editingBook = book },
-                        )
+                                },
+                                onDeleteBook = { onDeleteBook(book) },
+                            )
+                        }
                     }
                 }
+            }
             }
         }
     }
@@ -1416,26 +1488,15 @@ fun BookshelfScreen(
                     .navigationBarsPadding(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("匯入電子書 / 管理資料夾", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("匯入電子書與漫畫", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
                     text = if (normalizedCurrentFolder.isEmpty()) {
                         "支援 TXT、EPUB（文字與漫畫）、PDF、CBZ、CBR、ZIP、MOBI、AZW3"
                     } else {
-                        "目前位於「📁 $normalizedCurrentFolder」，匯入或建立的子資料夾將自動歸入此處"
+                        "目前位於「📁 $normalizedCurrentFolder」，匯入的書籍將自動歸入此處"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = subTextColor,
-                )
-
-                ImportSheetActionCard(
-                    icon = Icons.Default.CreateNewFolder,
-                    title = if (normalizedCurrentFolder.isEmpty()) "建立新資料夾" else "在此建立新子資料夾",
-                    subtitle = "支援多層巢狀子資料夾整理書籍與漫畫系列",
-                    eInkMode = eInkMode,
-                    onClick = {
-                        showImportSheet = false
-                        createFolderParentTarget = normalizedCurrentFolder
-                    },
                 )
 
                 ImportSheetActionCard(
@@ -2014,6 +2075,18 @@ fun BookshelfScreen(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            editingBook = null
+                            createFolderParentTarget = normalizedCurrentFolder
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("新資料夾")
+                    }
+                    Spacer(Modifier.width(6.dp))
                     FilledTonalButton(onClick = { movingBookIdsTarget = setOf(book.id) }) {
                         Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -2931,6 +3004,87 @@ private fun BookGridCard(
             color = if (eInkMode) Color(0xFF222222) else scheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun BookLongPressDropdownMenu(
+    book: BookItem,
+    expanded: Boolean,
+    createFolderLabel: String,
+    onDismiss: () -> Unit,
+    onOpenBook: () -> Unit,
+    onCreateFolder: () -> Unit,
+    onMoveToFolder: () -> Unit,
+    onToggleReadStatus: () -> Unit,
+    onEditInfoAndTags: () -> Unit,
+    onStartBatchSelect: () -> Unit,
+    onDeleteBook: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+    ) {
+        DropdownMenuItem(
+            leadingIcon = { Icon(Icons.Default.Book, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            text = { Text("開啟閱讀") },
+            onClick = {
+                onDismiss()
+                onOpenBook()
+            },
+        )
+        DropdownMenuItem(
+            leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            text = { Text(createFolderLabel) },
+            onClick = {
+                onDismiss()
+                onCreateFolder()
+            },
+        )
+        DropdownMenuItem(
+            leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            text = { Text("移至資料夾…") },
+            onClick = {
+                onDismiss()
+                onMoveToFolder()
+            },
+        )
+        DropdownMenuItem(
+            leadingIcon = { Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            text = { Text(if (book.isMarkedOrFinishedRead) "設為未讀" else "標記已讀") },
+            onClick = {
+                onDismiss()
+                onToggleReadStatus()
+            },
+        )
+        DropdownMenuItem(
+            leadingIcon = { Icon(Icons.Default.LocalOffer, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            text = { Text("書籍資訊與標籤…") },
+            onClick = {
+                onDismiss()
+                onEditInfoAndTags()
+            },
+        )
+        DropdownMenuItem(
+            leadingIcon = { Icon(Icons.Default.CheckBox, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            text = { Text("批次多選") },
+            onClick = {
+                onDismiss()
+                onStartBatchSelect()
+            },
+        )
+        HorizontalDivider()
+        DropdownMenuItem(
+            leadingIcon = {
+                Icon(Icons.Default.Delete, contentDescription = null, tint = scheme.error, modifier = Modifier.size(18.dp))
+            },
+            text = { Text("刪除書籍", color = scheme.error) },
+            onClick = {
+                onDismiss()
+                onDeleteBook()
+            },
         )
     }
 }

@@ -30,7 +30,8 @@ object SpreadRenderer {
         totalChapters: Int,
         textPaint: Paint,
         headerPaint: Paint,
-        systemDark: Boolean = false
+        systemDark: Boolean = false,
+        overallProgressPercent: Int = 0
     ) {
         val theme = settings.resolveReaderTheme(systemDark)
         canvas.drawColor(theme.bgColor)
@@ -52,6 +53,7 @@ object SpreadRenderer {
                 chapterTitle = chapterTitle,
                 pageLabel = if (firstPage != null) "${firstPage.pageIndex + 1} / $totalPagesInChapter" else "",
                 chapterProgress = "${chapterIndex + 1}/$totalChapters 章",
+                totalProgressLabel = "${overallProgressPercent.coerceIn(0, 100)}%",
                 headerPaint = headerPaint,
                 isDualPage = false,
                 writingMode = settings.writingMode
@@ -98,6 +100,7 @@ object SpreadRenderer {
                 chapterTitle = chapterTitle,
                 pageLabel = pageLabel,
                 chapterProgress = "${chapterIndex + 1}/$totalChapters 章",
+                totalProgressLabel = "${overallProgressPercent.coerceIn(0, 100)}%",
                 headerPaint = headerPaint,
                 isDualPage = true,
                 writingMode = settings.writingMode
@@ -298,6 +301,7 @@ object SpreadRenderer {
         chapterTitle: String,
         pageLabel: String,
         chapterProgress: String,
+        totalProgressLabel: String,
         headerPaint: Paint,
         isDualPage: Boolean,
         writingMode: WritingMode
@@ -321,6 +325,10 @@ object SpreadRenderer {
 
         headerPaint.textAlign = Paint.Align.LEFT
         canvas.drawText(chapterProgress, marginH, bottomY, headerPaint)
+        if (totalProgressLabel.isNotEmpty()) {
+            headerPaint.textAlign = Paint.Align.CENTER
+            canvas.drawText(totalProgressLabel, width / 2f, bottomY, headerPaint)
+        }
         headerPaint.textAlign = Paint.Align.RIGHT
         canvas.drawText(pageLabel, width - marginH, bottomY, headerPaint)
     }

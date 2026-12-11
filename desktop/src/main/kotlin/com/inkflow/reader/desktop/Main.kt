@@ -202,6 +202,10 @@ fun main(args: Array<String>) {
 
         fun openShelfBook(target: BookItem) {
             if (target.format == BookFormat.ONLINE) {
+                if (target.isInProgress) {
+                    repository.markBookOpened(target.id)
+                    reloadShelfState()
+                }
                 val existingWork = onlineRepository.getWork(target.localPath)
                     ?: onlineRepository.getWorkByBookId(target.id)
                 if (existingWork != null) {
@@ -237,6 +241,7 @@ fun main(args: Array<String>) {
                     statusBanner = null
                 }
                 refreshedBook = repository.refreshContentTypeIfNeeded(refreshedBook)
+                refreshedBook = repository.markBookOpened(refreshedBook.id) ?: refreshedBook
                 reloadShelfState()
                 activeBook = refreshedBook
             }

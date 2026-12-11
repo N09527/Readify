@@ -97,6 +97,7 @@ fun UnifiedComicReaderScreen(
         is ComicFeedInput.OnlineChapter -> input.initialPage.coerceAtLeast(0)
     }
     var currentPageIdx by remember(input) { mutableIntStateOf(initialIdx) }
+    var isSpreadOffsetPlusOne by remember(input) { mutableStateOf(initialIdx % 2 == 1) }
     var isWebtoonStripMode by remember { mutableStateOf(false) }
 
     var zoomScale by remember { mutableFloatStateOf(1f) }
@@ -133,7 +134,9 @@ fun UnifiedComicReaderScreen(
                     val src = VisualBookSourceFactory.open(input.book)
                     localVisualSource = src
                     totalPages = src.pageCount
-                    currentPageIdx = input.book.lastPageIndex.coerceIn(0, (src.pageCount - 1).coerceAtLeast(0))
+                    val startIdx = input.book.lastPageIndex.coerceIn(0, (src.pageCount - 1).coerceAtLeast(0))
+                    isSpreadOffsetPlusOne = startIdx % 2 == 1
+                    currentPageIdx = startIdx
                 }.onFailure {
                     loadError = "開啟檔案失敗：${it.message}"
                 }
@@ -143,7 +146,9 @@ fun UnifiedComicReaderScreen(
                 res.onSuccess { list ->
                     onlinePages = list
                     totalPages = list.size
-                    currentPageIdx = input.initialPage.coerceIn(0, (list.size - 1).coerceAtLeast(0))
+                    val startIdx = input.initialPage.coerceIn(0, (list.size - 1).coerceAtLeast(0))
+                    isSpreadOffsetPlusOne = startIdx % 2 == 1
+                    currentPageIdx = startIdx
                 }.onFailure {
                     loadError = "載入章節頁面失敗：${it.message}"
                 }
@@ -160,7 +165,14 @@ fun UnifiedComicReaderScreen(
     fun reportProgress(newIdx: Int) {
         if (totalPages <= 0) return
         val clamped = newIdx.coerceIn(0, totalPages - 1)
-        val viewedEnd = if (isDualPage) (clamped + 2).coerceAtMost(totalPages) else (clamped + 1).coerceAtMost(totalPages)
+        val viewedEnd = if (isDualPage) {
+            ComicSpreadMath.spreadIndices(clamped, totalPages, true, isSpreadOffsetPlusOne)
+                ?.let { (it.second ?: it.first) + 1 }
+                ?.coerceIn(1, totalPages)
+                ?: (clamped + 1).coerceAtMost(totalPages)
+        } else {
+            (clamped + 1).coerceAtMost(totalPages)
+        }
         val frac = (viewedEnd.toFloat() / totalPages.toFloat()).coerceIn(0f, 1f)
         when (input) {
             is ComicFeedInput.LocalBook -> onSaveLocalProgress(clamped, frac)
@@ -168,7 +180,7 @@ fun UnifiedComicReaderScreen(
         }
     }
 
-    LaunchedEffect(currentPageIdx, totalPages, isDualPage) {
+    LaunchedEffect(currentPageIdx, totalPages, isDualPage, isSpreadOffsetPlusOne) {
         if (!isLoading && totalPages > 0) {
             reportProgress(currentPageIdx)
         }
@@ -189,7 +201,7 @@ fun UnifiedComicReaderScreen(
     }
 
     fun goNext() {
-        val next = ComicSpreadMath.nextStartIndex(currentPageIdx, totalPages, isDualPage)
+        val next = ComicSpreadMath.nextStartIndex(currentPageIdx, totalPages, isDualPage, isSpreadOffsetPlusOne)
         if (next != null) {
             zoomScale = 1f
             panOffset = Offset.Zero
@@ -202,7 +214,7 @@ fun UnifiedComicReaderScreen(
     }
 
     fun goPrev() {
-        val prev = ComicSpreadMath.prevStartIndex(currentPageIdx, totalPages, isDualPage)
+        val prev = ComicSpreadMath.prevStartIndex(currentPageIdx, totalPages, isDualPage, isSpreadOffsetPlusOne)
         if (prev != null) {
             zoomScale = 1f
             panOffset = Offset.Zero
@@ -214,9 +226,26 @@ fun UnifiedComicReaderScreen(
         }
     }
 
-    fun shiftSingle(delta: Int) {
-        if (totalPages <= 0) return
-        currentPageIdx = ComicSpreadMath.shiftSinglePage(currentPageIdx, totalPages, delta)
+    fun toggleSpreadOffset() {
+        if (totalPages <= 1) return
+        val nextOffset = !isSpreadOffsetPlusOne
+        isSpreadOffsetPlusOne = nextOffset
+        currentPageIdx = ComicSpreadMath.toggleOffsetPageIndex(currentPageIdx, totalPages, nextOffset)
+    }
+
+    val totalProgressPercent = remember(currentPageIdx, totalPages, isDualPage, isSpreadOffsetPlusOne, isWebtoonStripMode) {
+        if (totalPages <= 0) 0
+        else {
+            val end = if (!isWebtoonStripMode && isDualPage) {
+                ComicSpreadMath.spreadIndices(currentPageIdx, totalPages, true, isSpreadOffsetPlusOne)
+                    ?.let { (it.second ?: it.first) + 1 }
+                    ?.coerceIn(1, totalPages)
+                    ?: (currentPageIdx + 1).coerceIn(1, totalPages)
+            } else {
+                (currentPageIdx + 1).coerceIn(1, totalPages)
+            }
+            ((end.toFloat() / totalPages.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
+        }
     }
 
     suspend fun loadPageBitmap(pageIndex: Int): ImageBitmap? {
@@ -467,6 +496,10 @@ fun UnifiedComicReaderScreen(
 
                         if (!showMenuOverlay) {
                             ComicCornerPagePill(
+                                label = "${totalProgressPercent}%",
+                                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp)
+                            )
+                            ComicCornerPagePill(
                                 label = "${currentPageIdx + 1} / $totalPages" +
                                     if (zoomScale > 1.03f) " · ${(zoomScale * 100).roundToInt()}%" else "",
                                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 6.dp)
@@ -475,7 +508,7 @@ fun UnifiedComicReaderScreen(
                     }
                 }
                 else -> {
-                    val spread = ComicSpreadMath.spreadIndices(currentPageIdx, totalPages, isDualPage)
+                    val spread = ComicSpreadMath.spreadIndices(currentPageIdx, totalPages, isDualPage, isSpreadOffsetPlusOne)
                     val firstIdx = spread?.first ?: currentPageIdx
                     val secondIdx = spread?.second
 
@@ -580,6 +613,10 @@ fun UnifiedComicReaderScreen(
 
                         // Hide corner page pill when showMenuOverlay is open!
                         if (!showMenuOverlay) {
+                            ComicCornerPagePill(
+                                label = "${totalProgressPercent}%",
+                                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)
+                            )
                             val pageBadge = if (isDualPage && secondIdx != null) {
                                 "${firstIdx + 1}-${secondIdx + 1} / $totalPages"
                             } else {
@@ -639,21 +676,40 @@ fun UnifiedComicReaderScreen(
             // ---------------- Theme-Harmonized HUD & Live Inspector Overlay ----------------
             if (showMenuOverlay) {
                 val isRtlSlider = effectiveRtl && !isWebtoonStripMode
+                val isZoomedOverlay = zoomScale > 1.02f
 
-                Column(
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { showMenuOverlay = false }
+                        .pointerInput(activeTapZones, isWebtoonStripMode, isZoomedOverlay) {
+                            detectTapGestures { pos ->
+                                showMenuOverlay = false
+                                if (!isWebtoonStripMode && !isZoomedOverlay) {
+                                    val w = size.width.coerceAtLeast(1)
+                                    val h = size.height.coerceAtLeast(1)
+                                    val col = ((pos.x / w) * 3f).toInt().coerceIn(0, 2)
+                                    val row = ((pos.y / h) * 3f).toInt().coerceIn(0, 2)
+                                    when (activeTapZones.getOrElse(row * 3 + col) { TapAction.TOGGLE_MENU }) {
+                                        TapAction.PREV_PAGE -> goPrev()
+                                        TapAction.NEXT_PAGE -> goNext()
+                                        TapAction.TOGGLE_MENU -> Unit
+                                    }
+                                }
+                            }
+                        }
+                )
+
+                Column(
+                    modifier = Modifier.fillMaxSize()
                 ) {
                     // Top HUD Header
                     Surface(
                         color = if (eInk) Color.White else cs.surface.copy(alpha = 0.97f),
                         tonalElevation = if (eInk) 0.dp else 3.dp,
                         shadowElevation = if (eInk) 0.dp else 4.dp,
-                        modifier = Modifier.fillMaxWidth().clickable(enabled = false) {}
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .pointerInput(Unit) { detectTapGestures { /* consume taps inside top HUD */ } }
                     ) {
                         Column {
                             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -799,19 +855,27 @@ fun UnifiedComicReaderScreen(
                                         .padding(16.dp)
                                         .widthIn(max = 660.dp)
                                         .fillMaxWidth()
-                                        .clickable(enabled = false) {}
+                                        .pointerInput(Unit) { detectTapGestures { /* consume taps inside dock */ } }
                                 ) {
                                     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
                                         ComicProgressScrubberContent(
                                             currentPageIdx = currentPageIdx,
                                             totalPages = totalPages.coerceAtLeast(1),
+                                            totalProgressPercent = totalProgressPercent,
                                             isDualPage = isDualPage,
+                                            isSpreadOffsetPlusOne = isSpreadOffsetPlusOne,
                                             isRtlSlider = isRtlSlider,
                                             prevOnlineChapter = prevOnlineChapter,
                                             nextOnlineChapter = nextOnlineChapter,
                                             onSwitchOnlineChapter = onSwitchOnlineChapter,
-                                            onScrubPage = { currentPageIdx = it },
-                                            onShiftSingle = ::shiftSingle
+                                            onScrubPage = { raw ->
+                                                currentPageIdx = if (isWebtoonStripMode) {
+                                                    raw
+                                                } else {
+                                                    ComicSpreadMath.alignIndex(raw, totalPages.coerceAtLeast(1), isDualPage, isSpreadOffsetPlusOne)
+                                                }
+                                            },
+                                            onToggleSpreadOffset = ::toggleSpreadOffset
                                         )
                                     }
                                 }
@@ -825,7 +889,7 @@ fun UnifiedComicReaderScreen(
                                     modifier = Modifier
                                         .width(340.dp)
                                         .fillMaxHeight()
-                                        .clickable(enabled = false) {}
+                                        .pointerInput(Unit) { detectTapGestures { /* consume taps inside inspector */ } }
                                 ) {
                                     Row(modifier = Modifier.fillMaxSize()) {
                                         VerticalDivider(
@@ -882,7 +946,7 @@ fun UnifiedComicReaderScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(max = (winHeight * 0.62f).coerceAtLeast(210.dp))
-                                .clickable(enabled = false) {}
+                                .pointerInput(Unit) { detectTapGestures { /* consume taps inside sheet */ } }
                         ) {
                             Column(
                                 modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
@@ -892,13 +956,21 @@ fun UnifiedComicReaderScreen(
                                     ComicProgressScrubberContent(
                                         currentPageIdx = currentPageIdx,
                                         totalPages = totalPages.coerceAtLeast(1),
+                                        totalProgressPercent = totalProgressPercent,
                                         isDualPage = isDualPage,
+                                        isSpreadOffsetPlusOne = isSpreadOffsetPlusOne,
                                         isRtlSlider = isRtlSlider,
                                         prevOnlineChapter = prevOnlineChapter,
                                         nextOnlineChapter = nextOnlineChapter,
                                         onSwitchOnlineChapter = onSwitchOnlineChapter,
-                                        onScrubPage = { currentPageIdx = it },
-                                        onShiftSingle = ::shiftSingle
+                                        onScrubPage = { raw ->
+                                            currentPageIdx = if (isWebtoonStripMode) {
+                                                raw
+                                            } else {
+                                                ComicSpreadMath.alignIndex(raw, totalPages.coerceAtLeast(1), isDualPage, isSpreadOffsetPlusOne)
+                                            }
+                                        },
+                                        onToggleSpreadOffset = ::toggleSpreadOffset
                                     )
                                 }
                                 HorizontalDivider(color = if (eInk) Color.Black else cs.outlineVariant)
@@ -1105,13 +1177,15 @@ private fun ComicCornerPagePill(
 private fun ComicProgressScrubberContent(
     currentPageIdx: Int,
     totalPages: Int,
+    totalProgressPercent: Int,
     isDualPage: Boolean,
+    isSpreadOffsetPlusOne: Boolean,
     isRtlSlider: Boolean,
     prevOnlineChapter: OnlineChapterRecord?,
     nextOnlineChapter: OnlineChapterRecord?,
     onSwitchOnlineChapter: ((OnlineChapterRecord) -> Unit)?,
     onScrubPage: (Int) -> Unit,
-    onShiftSingle: (Int) -> Unit
+    onToggleSpreadOffset: () -> Unit
 ) {
     val eInk = LocalEInkMode.current
     val cs = MaterialTheme.colorScheme
@@ -1151,11 +1225,11 @@ private fun ComicProgressScrubberContent(
             }
         }
 
-        if (onSwitchOnlineChapter != null || isDualPage) {
-            FlowRow(
+        Box(modifier = Modifier.fillMaxWidth().heightIn(min = 28.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.align(Alignment.CenterStart)
             ) {
                 if (onSwitchOnlineChapter != null) {
                     OutlinedButton(
@@ -1166,21 +1240,28 @@ private fun ComicProgressScrubberContent(
                         modifier = Modifier.height(30.dp)
                     ) { Text("上一話", fontSize = 12.sp) }
                 }
-                if (isDualPage) {
-                    OutlinedButton(
-                        enabled = currentPageIdx > 0,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 3.dp),
-                        border = BorderStroke(1.dp, if (eInk) Color.Black else cs.outlineVariant),
-                        onClick = { onShiftSingle(-1) },
+            }
+
+            Text(
+                text = "${totalProgressPercent}%",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = cs.onSurface,
+                modifier = Modifier.align(Alignment.Center)
+            )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.align(Alignment.CenterEnd)
+            ) {
+                if (isDualPage && totalPages > 1) {
+                    FilterChip(
+                        selected = isSpreadOffsetPlusOne,
+                        onClick = onToggleSpreadOffset,
+                        label = { Text(if (isSpreadOffsetPlusOne) "原排列" else "加一", fontSize = 12.sp) },
                         modifier = Modifier.height(30.dp)
-                    ) { Text("跨頁 -1頁", fontSize = 12.sp) }
-                    OutlinedButton(
-                        enabled = currentPageIdx + 1 < totalPages,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 3.dp),
-                        border = BorderStroke(1.dp, if (eInk) Color.Black else cs.outlineVariant),
-                        onClick = { onShiftSingle(+1) },
-                        modifier = Modifier.height(30.dp)
-                    ) { Text("跨頁 +1頁", fontSize = 12.sp) }
+                    )
                 }
                 if (onSwitchOnlineChapter != null) {
                     OutlinedButton(

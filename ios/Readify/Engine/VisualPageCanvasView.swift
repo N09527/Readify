@@ -23,6 +23,7 @@ final class VisualPageCanvasUIView: UIView, UIGestureRecognizerDelegate {
     var onRequestNextSpread: (() -> Bool)?
     var onRequestPrevSpread: (() -> Bool)?
     var onToggleMenu: (() -> Void)?
+    var onDismissMenu: (() -> Void)?
     var onBoundaryReached: ((Bool) -> Void)?
     var onViewportReady: ((CGFloat, CGFloat, Bool) -> Void)?
 
@@ -455,6 +456,15 @@ final class VisualPageCanvasUIView: UIView, UIGestureRecognizerDelegate {
                     ? UIColor.darkGray
                     : (darkCanvas ? UIColor(hex: 0x9AA4B2) : UIColor(hex: 0x57606A))
             ]
+            let endPage = min(max(1, spread.totalPages), max(1, (isDualPage ? (spread.secondPageIndex ?? spread.firstPageIndex) : spread.firstPageIndex) + 1))
+            let pct = min(100, max(0, Int((Double(endPage) / Double(max(1, spread.totalPages))) * 100.0 + 0.5)))
+            let nsPct = "\(pct)%" as NSString
+            let pctSz = nsPct.size(withAttributes: footerAttrs)
+            nsPct.draw(
+                at: CGPoint(x: (size.width - pctSz.width) / 2.0, y: size.height - pctSz.height - 3),
+                withAttributes: footerAttrs
+            )
+
             let nsLabel = pageLabel as NSString
             let lSz = nsLabel.size(withAttributes: footerAttrs)
             nsLabel.draw(
@@ -672,6 +682,23 @@ final class VisualPageCanvasUIView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
+    func performOutsidePanelTap(point: CGPoint, in containerSize: CGSize) {
+        guard containerSize.width > 0 && containerSize.height > 0 && zoomScale <= 1.05 else { return }
+        _ = becomeFirstResponder()
+        let col = min(2, max(0, Int((point.x / containerSize.width) * 3.0)))
+        let row = min(2, max(0, Int((point.y / containerSize.height) * 3.0)))
+        let idx = row * 3 + col
+        let action = (idx < settings.tapZones.count) ? settings.tapZones[idx] : .TOGGLE_MENU
+        switch action {
+        case .PREV_PAGE:
+            triggerTurnPrevAnimated()
+        case .NEXT_PAGE:
+            triggerTurnNextAnimated()
+        case .TOGGLE_MENU:
+            break
+        }
+    }
+
     private func handleTapZone(x: CGFloat, y: CGFloat) {
         guard bounds.width > 0 && bounds.height > 0 else { return }
         _ = becomeFirstResponder()
@@ -681,8 +708,10 @@ final class VisualPageCanvasUIView: UIView, UIGestureRecognizerDelegate {
         let action = (idx < settings.tapZones.count) ? settings.tapZones[idx] : .TOGGLE_MENU
         switch action {
         case .PREV_PAGE:
+            onDismissMenu?()
             triggerTurnPrevAnimated()
         case .NEXT_PAGE:
+            onDismissMenu?()
             triggerTurnNextAnimated()
         case .TOGGLE_MENU:
             onToggleMenu?()
@@ -835,6 +864,7 @@ struct VisualPageCanvasRepresentable: UIViewRepresentable {
     var onRequestNextSpread: () -> Bool
     var onRequestPrevSpread: () -> Bool
     var onToggleMenu: () -> Void
+    var onDismissMenu: (() -> Void)? = nil
     var onBoundaryReached: (Bool) -> Void
     var onViewportReady: (CGFloat, CGFloat, Bool) -> Void
 
@@ -860,9 +890,11 @@ struct VisualPageCanvasRepresentable: UIViewRepresentable {
         view.onRequestNextSpread = onRequestNextSpread
         view.onRequestPrevSpread = onRequestPrevSpread
         view.onToggleMenu = onToggleMenu
+        view.onDismissMenu = onDismissMenu
         view.onBoundaryReached = onBoundaryReached
         view.onViewportReady = onViewportReady
         turnController.triggerNext = { [weak view] in view?.triggerTurnNextAnimated() }
         turnController.triggerPrev = { [weak view] in view?.triggerTurnPrevAnimated() }
+        turnController.performOutsidePanelTap = { [weak view] pt, sz in view?.performOutsidePanelTap(point: pt, in: sz) }
     }
 }

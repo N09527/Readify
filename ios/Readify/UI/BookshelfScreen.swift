@@ -77,9 +77,9 @@ struct BookshelfScreen: View {
     @State private var isGridView = true
     @State private var selectedStatus: ReadStatusFilter = .ALL
     @State private var selectedTags: Set<String> = []
-    @State private var isTagDrawerOpen = false
     @State private var isSearchActive = false
     @State private var searchQuery = ""
+    @State private var showEmptySpaceMenu = false
 
     @State private var editingBook: BookItem?
     @State private var contextDeleteBookTarget: BookItem?
@@ -147,16 +147,37 @@ struct BookshelfScreen: View {
             return statusMatches && tagsMatch && queryMatches
         }
 
+        let isDefaultUnfiltered = (selectedStatus == .ALL && selectedTags.isEmpty && q.isEmpty)
+
         return filtered.sorted { a, b in
+            if isDefaultUnfiltered && sortField == .ADDED_TIME {
+                let tierA = a.isInProgress ? 0 : (a.isUnread ? 1 : 2)
+                let tierB = b.isInProgress ? 0 : (b.isUnread ? 1 : 2)
+                if tierA != tierB {
+                    return tierA < tierB
+                }
+                if tierA == 0 && a.lastReadTime != b.lastReadTime {
+                    return a.lastReadTime > b.lastReadTime
+                }
+                if a.addedTime != b.addedTime {
+                    return sortAscending ? (a.addedTime < b.addedTime) : (a.addedTime > b.addedTime)
+                }
+                return a.id < b.id
+            }
+
             let aRead = a.isMarkedOrFinishedRead
             let bRead = b.isMarkedOrFinishedRead
-            if aRead != bRead {
+            if selectedStatus == .ALL && aRead != bRead {
                 return !aRead
             }
 
             let cmp: Int = {
                 switch sortField {
                 case .ADDED_TIME:
+                    if selectedStatus == .READING {
+                        if a.lastReadTime == b.lastReadTime { return 0 }
+                        return a.lastReadTime < b.lastReadTime ? -1 : 1
+                    }
                     if a.addedTime == b.addedTime { return 0 }
                     return a.addedTime < b.addedTime ? -1 : 1
                 case .TITLE:
@@ -280,14 +301,23 @@ struct BookshelfScreen: View {
 
                 consolidatedFilterStrip
 
-                if !allAvailableTags.isEmpty && (isTagDrawerOpen || !selectedTags.isEmpty) {
+                if !allAvailableTags.isEmpty {
                     tagFilterDrawerBar
                 }
 
                 if visibleFolders.isEmpty && visibleBooks.isEmpty {
-                    Spacer()
-                    emptyShelfView
-                    Spacer()
+                    ZStack {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onLongPressGesture(minimumDuration: 0.45) {
+                                if !isSelectionMode {
+                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                    showEmptySpaceMenu = true
+                                }
+                            }
+                        emptyShelfView
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if isGridView {
                     gridShelfContent
                 } else {
@@ -306,7 +336,16 @@ struct BookshelfScreen: View {
         }
         .onChange(of: allAvailableTags) { valid in
             selectedTags = selectedTags.intersection(Set(valid))
-            if valid.isEmpty { isTagDrawerOpen = false }
+        }
+        .confirmationDialog(
+            "書櫃操作",
+            isPresented: $showEmptySpaceMenu,
+            titleVisibility: .hidden
+        ) {
+            Button(normalizedCurrentFolder.isEmpty ? "新增資料夾…" : "新增子資料夾…") {
+                createFolderTarget = FolderPathSheetItem(path: normalizedCurrentFolder)
+            }
+            Button("取消", role: .cancel) {}
         }
         .onChange(of: allFolderPaths) { known in
             let knownSet = Set(known)
@@ -894,16 +933,6 @@ struct BookshelfScreen: View {
                 }
 
                 if !isSelectionMode {
-                    SelectableChip(
-                        label: "子資料夾",
-                        systemImage: "folder.badge.plus",
-                        selected: false,
-                        eInkMode: eInkMode,
-                        palette: p
-                    ) {
-                        createFolderTarget = FolderPathSheetItem(path: normalizedCurrentFolder)
-                    }
-
                     HeaderIconButton(
                         systemImage: "ellipsis",
                         accessibilityTitle: "管理目前資料夾",
@@ -934,31 +963,6 @@ struct BookshelfScreen: View {
                         selectedStatus = status
                     }
                 }
-
-                if !allAvailableTags.isEmpty {
-                    let tagPillLabel = selectedTags.isEmpty ? "#標籤" : "#標籤 (\(selectedTags.count))"
-                    SelectableChip(
-                        label: tagPillLabel,
-                        systemImage: "tag",
-                        selected: isTagDrawerOpen || !selectedTags.isEmpty,
-                        eInkMode: eInkMode,
-                        palette: p
-                    ) {
-                        isTagDrawerOpen.toggle()
-                    }
-                }
-
-                if !isSelectionMode && normalizedCurrentFolder.isEmpty {
-                    SelectableChip(
-                        label: "資料夾",
-                        systemImage: "folder.badge.plus",
-                        selected: false,
-                        eInkMode: eInkMode,
-                        palette: p
-                    ) {
-                        createFolderTarget = FolderPathSheetItem(path: "")
-                    }
-                }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 2)
@@ -969,9 +973,13 @@ struct BookshelfScreen: View {
         let p = palette
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
+                Image(systemName: "tag")
+                    .font(.caption)
+                    .foregroundStyle(p.textSecondary)
+
                 if !selectedTags.isEmpty {
                     SelectableChip(
-                        label: "清除 (\(selectedTags.count))",
+                        label: "清除標籤 (\(selectedTags.count))",
                         systemImage: "xmark",
                         selected: false,
                         eInkMode: eInkMode,
@@ -1002,80 +1010,94 @@ struct BookshelfScreen: View {
     // MARK: - Grid & List Content
 
     private var gridShelfContent: some View {
-        ZStack(alignment: .top) {
-            ScrollView {
-                LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: coverSize.minWidth), spacing: coverSize.gridSpacing)],
-                    spacing: coverSize.gridSpacing + 4
-                ) {
-                    ForEach(visibleFolders) { folder in
-                        FolderGridCardView(
-                            folder: folder,
-                            repository: repository,
-                            coverSize: coverSize,
-                            eInkMode: eInkMode,
-                            palette: palette,
-                            showMenuButton: !isSelectionMode,
-                            onTap: { openFolderCard(folder) },
-                            onMoreTap: { managingFolderItem = FolderPathSheetItem(path: folder.path) }
-                        )
-                        .contextMenu {
-                            if !isSelectionMode {
-                                folderContextMenuItems(for: folder.path)
+        GeometryReader { geo in
+            ZStack(alignment: .top) {
+                ScrollView {
+                    ZStack(alignment: .top) {
+                        Color.clear
+                            .frame(maxWidth: .infinity, minHeight: max(1, geo.size.height))
+                            .contentShape(Rectangle())
+                            .onLongPressGesture(minimumDuration: 0.45) {
+                                if !isSelectionMode {
+                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                    showEmptySpaceMenu = true
+                                }
+                            }
+
+                        LazyVGrid(
+                            columns: [GridItem(.adaptive(minimum: coverSize.minWidth), spacing: coverSize.gridSpacing)],
+                            spacing: coverSize.gridSpacing + 4
+                        ) {
+                            ForEach(visibleFolders) { folder in
+                                FolderGridCardView(
+                                    folder: folder,
+                                    repository: repository,
+                                    coverSize: coverSize,
+                                    eInkMode: eInkMode,
+                                    palette: palette,
+                                    showMenuButton: !isSelectionMode,
+                                    onTap: { openFolderCard(folder) },
+                                    onMoreTap: { managingFolderItem = FolderPathSheetItem(path: folder.path) }
+                                )
+                                .contextMenu {
+                                    if !isSelectionMode {
+                                        folderContextMenuItems(for: folder.path)
+                                    }
+                                }
+                            }
+
+                            ForEach(visibleBooks) { book in
+                                let selected = selectedBookIds.contains(book.id)
+                                let folderHint: String? = (!trimmedQuery.isEmpty && book.folderPath != normalizedCurrentFolder && !book.folderPath.isEmpty)
+                                    ? "📁 \(book.folderPath) · \(book.author.isEmpty ? "未知作者" : book.author)"
+                                    : nil
+                                BookGridCardView(
+                                    book: book,
+                                    subtitleOverride: folderHint,
+                                    coverURL: repository.resolveCoverFileURL(book),
+                                    coverSize: coverSize,
+                                    eInkMode: eInkMode,
+                                    palette: palette,
+                                    isSelectionMode: isSelectionMode,
+                                    isSelected: selected,
+                                    onTap: {
+                                        if isSelectionMode { toggleSelection(book.id) }
+                                        else { onOpenBook(book) }
+                                    },
+                                    onMoreTap: { editingBook = book }
+                                )
+                                .contextMenu {
+                                    bookContextMenuItems(for: book)
+                                }
                             }
                         }
-                    }
-
-                    ForEach(visibleBooks) { book in
-                        let selected = selectedBookIds.contains(book.id)
-                        let folderHint: String? = (!trimmedQuery.isEmpty && book.folderPath != normalizedCurrentFolder && !book.folderPath.isEmpty)
-                            ? "📁 \(book.folderPath) · \(book.author.isEmpty ? "未知作者" : book.author)"
-                            : nil
-                        BookGridCardView(
-                            book: book,
-                            subtitleOverride: folderHint,
-                            coverURL: repository.resolveCoverFileURL(book),
-                            coverSize: coverSize,
-                            eInkMode: eInkMode,
-                            palette: palette,
-                            isSelectionMode: isSelectionMode,
-                            isSelected: selected,
-                            onTap: {
-                                if isSelectionMode { toggleSelection(book.id) }
-                                else { onOpenBook(book) }
-                            },
-                            onMoreTap: { editingBook = book }
-                        )
-                        .contextMenu {
-                            bookContextMenuItems(for: book)
-                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 6)
+                        .padding(.bottom, 96)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 6)
-                .padding(.bottom, 96)
-            }
-            .background(
-                BookshelfPinchDetector(
-                    isEnabled: isGridView && !isAnyModalActive,
-                    onStepLarger: {
-                        let next = coverSize.stepLarger()
-                        if next != coverSize {
-                            applyCoverSize(next, withHaptic: true)
+                .background(
+                    BookshelfPinchDetector(
+                        isEnabled: isGridView && !isAnyModalActive,
+                        onStepLarger: {
+                            let next = coverSize.stepLarger()
+                            if next != coverSize {
+                                applyCoverSize(next, withHaptic: true)
+                            }
+                        },
+                        onStepSmaller: {
+                            let prev = coverSize.stepSmaller()
+                            if prev != coverSize {
+                                applyCoverSize(prev, withHaptic: true)
+                            }
                         }
-                    },
-                    onStepSmaller: {
-                        let prev = coverSize.stepSmaller()
-                        if prev != coverSize {
-                            applyCoverSize(prev, withHaptic: true)
-                        }
-                    }
+                    )
                 )
-            )
 
-            if let toast = zoomToastText {
-                ToastBannerView(message: toast, eInkMode: eInkMode)
-                    .padding(.top, 10)
+                if let toast = zoomToastText {
+                    ToastBannerView(message: toast, eInkMode: eInkMode)
+                        .padding(.top, 10)
+                }
             }
         }
     }
@@ -1085,49 +1107,63 @@ struct BookshelfScreen: View {
             ? [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
             : [GridItem(.flexible(), spacing: 10)]
 
-        return ScrollView {
-            LazyVGrid(columns: columns, spacing: 11) {
-                ForEach(visibleFolders) { folder in
-                    FolderListRowView(
-                        folder: folder,
-                        repository: repository,
-                        eInkMode: eInkMode,
-                        palette: palette,
-                        showMenuButton: !isSelectionMode,
-                        onTap: { openFolderCard(folder) },
-                        onMoreTap: { managingFolderItem = FolderPathSheetItem(path: folder.path) }
-                    )
-                    .contextMenu {
-                        if !isSelectionMode {
-                            folderContextMenuItems(for: folder.path)
+        return GeometryReader { geo in
+            ScrollView {
+                ZStack(alignment: .top) {
+                    Color.clear
+                        .frame(maxWidth: .infinity, minHeight: max(1, geo.size.height))
+                        .contentShape(Rectangle())
+                        .onLongPressGesture(minimumDuration: 0.45) {
+                            if !isSelectionMode {
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                showEmptySpaceMenu = true
+                            }
+                        }
+
+                    LazyVGrid(columns: columns, spacing: 11) {
+                        ForEach(visibleFolders) { folder in
+                            FolderListRowView(
+                                folder: folder,
+                                repository: repository,
+                                eInkMode: eInkMode,
+                                palette: palette,
+                                showMenuButton: !isSelectionMode,
+                                onTap: { openFolderCard(folder) },
+                                onMoreTap: { managingFolderItem = FolderPathSheetItem(path: folder.path) }
+                            )
+                            .contextMenu {
+                                if !isSelectionMode {
+                                    folderContextMenuItems(for: folder.path)
+                                }
+                            }
+                        }
+
+                        ForEach(visibleBooks) { book in
+                            let selected = selectedBookIds.contains(book.id)
+                            BookListRowView(
+                                book: book,
+                                showFolderBadge: !trimmedQuery.isEmpty && book.folderPath != normalizedCurrentFolder,
+                                coverURL: repository.resolveCoverFileURL(book),
+                                eInkMode: eInkMode,
+                                palette: palette,
+                                isSelectionMode: isSelectionMode,
+                                isSelected: selected,
+                                onTap: {
+                                    if isSelectionMode { toggleSelection(book.id) }
+                                    else { onOpenBook(book) }
+                                },
+                                onMoreTap: { editingBook = book }
+                            )
+                            .contextMenu {
+                                bookContextMenuItems(for: book)
+                            }
                         }
                     }
-                }
-
-                ForEach(visibleBooks) { book in
-                    let selected = selectedBookIds.contains(book.id)
-                    BookListRowView(
-                        book: book,
-                        showFolderBadge: !trimmedQuery.isEmpty && book.folderPath != normalizedCurrentFolder,
-                        coverURL: repository.resolveCoverFileURL(book),
-                        eInkMode: eInkMode,
-                        palette: palette,
-                        isSelectionMode: isSelectionMode,
-                        isSelected: selected,
-                        onTap: {
-                            if isSelectionMode { toggleSelection(book.id) }
-                            else { onOpenBook(book) }
-                        },
-                        onMoreTap: { editingBook = book }
-                    )
-                    .contextMenu {
-                        bookContextMenuItems(for: book)
-                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
+                    .padding(.bottom, 96)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 6)
-            .padding(.bottom, 96)
         }
     }
 
@@ -1149,7 +1185,7 @@ struct BookshelfScreen: View {
                     Image(systemName: "plus")
                         .font(.headline.weight(.bold))
                 }
-                Text(isImporting ? "匯入中…" : "匯入 / 新增")
+                Text(isImporting ? "匯入中…" : "匯入")
                     .font(.subheadline.weight(.semibold))
             }
             .foregroundStyle(p.onControlTint)
@@ -1205,6 +1241,12 @@ struct BookshelfScreen: View {
             } else {
                 Label("標記為已讀", systemImage: "checkmark.circle")
             }
+        }
+
+        Button {
+            createFolderTarget = FolderPathSheetItem(path: normalizedCurrentFolder)
+        } label: {
+            Label(normalizedCurrentFolder.isEmpty ? "新增資料夾…" : "新增子資料夾…", systemImage: "folder.badge.plus")
         }
 
         Button {
@@ -1368,26 +1410,17 @@ struct BookshelfScreen: View {
             ReadifyEmptyStateView(
                 systemImage: "folder",
                 title: "資料夾「\(FolderPaths.nameOf(normalizedCurrentFolder))」是空的",
-                subtitle: "可直接在此匯入書籍、建立子資料夾，或從外層書架將書籍移入",
+                subtitle: "可直接在此匯入書籍、長按空白處建立子資料夾，或從外層書架將書籍移入",
                 eInkMode: eInkMode,
                 palette: p
             ) {
-                HStack(spacing: 10) {
-                    Button {
-                        createFolderTarget = FolderPathSheetItem(path: normalizedCurrentFolder)
-                    } label: {
-                        Label("新增子資料夾", systemImage: "folder.badge.plus")
-                    }
-                    .buttonStyle(.bordered)
-
-                    Button {
-                        showImportSheet = true
-                    } label: {
-                        Label("匯入至此資料夾", systemImage: "plus")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(p.controlTint)
+                Button {
+                    showImportSheet = true
+                } label: {
+                    Label("匯入至此資料夾", systemImage: "plus")
                 }
+                .buttonStyle(.borderedProminent)
+                .tint(p.controlTint)
             }
         } else {
             ReadifyEmptyStateView(
@@ -1483,22 +1516,10 @@ struct BookshelfScreen: View {
                     Text(
                         normalizedCurrentFolder.isEmpty
                             ? "支援 TXT、EPUB（文字與漫畫）、PDF、CBZ、CBR（RAR4/RAR5）、ZIP、MOBI、AZW3，以及 Tachiyomi / Mihon 相容擴充來源"
-                            : "目前位於「📁 \(normalizedCurrentFolder)」，匯入或建立的子資料夾將自動歸入此處"
+                            : "目前位於「📁 \(normalizedCurrentFolder)」，匯入的書籍將自動歸入此處"
                     )
                     .font(.footnote)
                     .foregroundStyle(p.textSecondary)
-
-                    importOptionRow(
-                        icon: "folder.fill.badge.plus",
-                        title: normalizedCurrentFolder.isEmpty ? "建立新資料夾" : "在此建立新子資料夾",
-                        subtitle: "支援多層巢狀子資料夾整理書籍與漫畫系列",
-                        palette: p
-                    ) {
-                        showImportSheet = false
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                            createFolderTarget = FolderPathSheetItem(path: normalizedCurrentFolder)
-                        }
-                    }
 
                     importOptionRow(
                         icon: "puzzlepiece.extension.fill",
@@ -1551,7 +1572,7 @@ struct BookshelfScreen: View {
                 .padding(20)
             }
             .background(p.background.ignoresSafeArea())
-            .navigationTitle("匯入電子書 / 管理資料夾")
+            .navigationTitle("匯入電子書與漫畫")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

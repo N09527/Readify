@@ -295,27 +295,79 @@ enum class ReaderTheme(
 object ComicSpreadMath {
     /**
      * Returns (firstPageIndex, secondPageIndex) for [startIdx] (0-based).
-     * Does NOT force even-number snapping:
-     *  - Page 3 (startIdx = 2) in dual mode -> (2, 3) = pages 3 & 4
-     *  - Page 6 (startIdx = 5) in dual mode -> (5, 6) = pages 6 & 7
+     * When [offsetPlusOne] is true ("加一" mode), page 0 (cover) is shown solo (0 to null),
+     * and subsequent spreads pair odd-even indices (1 to 2, 3 to 4, ...).
      */
-    fun spreadIndices(startIdx: Int, totalPages: Int, isDualPage: Boolean): Pair<Int, Int?>? {
+    fun spreadIndices(
+        startIdx: Int,
+        totalPages: Int,
+        isDualPage: Boolean,
+        offsetPlusOne: Boolean = false
+    ): Pair<Int, Int?>? {
         if (totalPages <= 0 || startIdx !in 0 until totalPages) return null
-        val second = if (isDualPage && startIdx + 1 < totalPages) startIdx + 1 else null
+        if (!isDualPage) return startIdx to null
+        if (offsetPlusOne && startIdx == 0) return 0 to null
+        val second = if (startIdx + 1 < totalPages) startIdx + 1 else null
         return startIdx to second
     }
 
-    fun nextStartIndex(currentIdx: Int, totalPages: Int, isDualPage: Boolean): Int? {
+    fun nextStartIndex(
+        currentIdx: Int,
+        totalPages: Int,
+        isDualPage: Boolean,
+        offsetPlusOne: Boolean = false
+    ): Int? {
         if (totalPages <= 0) return null
-        val step = if (isDualPage) 2 else 1
-        val candidate = currentIdx + step
+        if (!isDualPage) return (currentIdx + 1).takeIf { it in 0 until totalPages }
+        if (offsetPlusOne && currentIdx == 0) return 1.takeIf { it < totalPages }
+        val candidate = currentIdx + 2
         return candidate.takeIf { it in 0 until totalPages }
     }
 
-    fun prevStartIndex(currentIdx: Int, totalPages: Int, isDualPage: Boolean): Int? {
+    fun prevStartIndex(
+        currentIdx: Int,
+        totalPages: Int,
+        isDualPage: Boolean,
+        offsetPlusOne: Boolean = false
+    ): Int? {
         if (totalPages <= 0 || currentIdx <= 0) return null
-        val step = if (isDualPage) 2 else 1
-        return (currentIdx - step).coerceAtLeast(0)
+        if (!isDualPage) return currentIdx - 1
+        if (offsetPlusOne && currentIdx == 1) return 0
+        return (currentIdx - 2).coerceAtLeast(if (offsetPlusOne) 1 else 0)
+    }
+
+    fun alignIndex(
+        rawIdx: Int,
+        totalPages: Int,
+        isDualPage: Boolean,
+        offsetPlusOne: Boolean
+    ): Int {
+        if (totalPages <= 0) return 0
+        val idx = rawIdx.coerceIn(0, totalPages - 1)
+        if (!isDualPage || totalPages <= 1) return idx
+        return if (!offsetPlusOne) {
+            (idx / 2) * 2
+        } else {
+            if (idx == 0) 0 else if (idx % 2 == 1) idx else (idx - 1).coerceAtLeast(1)
+        }
+    }
+
+    fun toggleOffsetPageIndex(
+        currentIdx: Int,
+        totalPages: Int,
+        newOffsetPlusOne: Boolean
+    ): Int {
+        if (totalPages <= 1) return 0
+        val clamped = currentIdx.coerceIn(0, totalPages - 1)
+        return if (newOffsetPlusOne) {
+            if (clamped == 0) 1
+            else if (clamped % 2 == 0) (clamped + 1).coerceAtMost(totalPages - 1)
+            else clamped
+        } else {
+            if (clamped == 0) 0
+            else if (clamped % 2 == 1) (clamped - 1).coerceAtLeast(0)
+            else clamped
+        }
     }
 
     fun shiftSinglePage(currentIdx: Int, totalPages: Int, delta: Int): Int {

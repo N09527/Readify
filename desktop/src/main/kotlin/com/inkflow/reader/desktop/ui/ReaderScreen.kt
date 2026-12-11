@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -55,6 +56,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import kotlin.math.roundToInt
 
 private enum class ReaderPanelTab(val label: String) {
     APPEARANCE("主題與翻頁"),
@@ -343,6 +345,18 @@ fun ReaderScreen(
                     ChineseConverter.convert(activeChapter?.title.orEmpty(), settings.chineseConvertMode)
                 }
 
+                val totalProgressPercent = remember(chapterIndex, pageStartIndex, pages.size, chapters.size, isDualPage) {
+                    if (chapters.isEmpty()) 0
+                    else {
+                        val chCount = chapters.size.coerceAtLeast(1)
+                        val withinCh = if (pages.size <= 1) 1f else {
+                            (pageStartIndex + (if (isDualPage) 2 else 1)).coerceAtMost(pages.size).toFloat() / pages.size.toFloat()
+                        }
+                        val overall = ((chapterIndex.toFloat() + withinCh) / chCount.toFloat()).coerceIn(0f, 1f)
+                        (overall * 100f).roundToInt().coerceIn(0, 100)
+                    }
+                }
+
                 InteractivePageTurnBox(
                     stateKey = "$chapterIndex:$pageStartIndex:${settings.writingMode}:${isDualPage}",
                     animationMode = settings.effectiveAnimation,
@@ -364,7 +378,8 @@ fun ReaderScreen(
                         secondPage = secondPage,
                         totalPagesInChapter = pages.size.coerceAtLeast(1),
                         chapterIndex = chapterIndex,
-                        totalChapters = chapters.size.coerceAtLeast(1)
+                        totalChapters = chapters.size.coerceAtLeast(1),
+                        overallProgressPercent = totalProgressPercent
                     )
                 }
             }
@@ -413,20 +428,44 @@ fun ReaderScreen(
 
             // ---------------- Theme-Harmonized HUD & Live Inspector Overlay ----------------
             if (showMenuOverlay) {
-                Column(
+                val overlayProgressPercent = if (chapters.isEmpty()) 0 else {
+                    val chCount = chapters.size.coerceAtLeast(1)
+                    val withinCh = if (pages.size <= 1) 1f else {
+                        (pageStartIndex + (if (isDualPage) 2 else 1)).coerceAtMost(pages.size).toFloat() / pages.size.toFloat()
+                    }
+                    (((chapterIndex.toFloat() + withinCh) / chCount.toFloat()).coerceIn(0f, 1f) * 100f).roundToInt().coerceIn(0, 100)
+                }
+
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { showMenuOverlay = false }
+                        .pointerInput(settings.tapZones) {
+                            detectTapGestures { pos ->
+                                showMenuOverlay = false
+                                val w = size.width.coerceAtLeast(1)
+                                val h = size.height.coerceAtLeast(1)
+                                val col = ((pos.x / w) * 3f).toInt().coerceIn(0, 2)
+                                val row = ((pos.y / h) * 3f).toInt().coerceIn(0, 2)
+                                when (settings.tapZones.getOrElse(row * 3 + col) { TapAction.TOGGLE_MENU }) {
+                                    TapAction.PREV_PAGE -> goPrevSpread()
+                                    TapAction.NEXT_PAGE -> goNextSpread()
+                                    TapAction.TOGGLE_MENU -> Unit
+                                }
+                            }
+                        }
+                )
+
+                Column(
+                    modifier = Modifier.fillMaxSize()
                 ) {
                     // Top HUD Header Bar
                     Surface(
                         color = if (eInk) Color.White else cs.surface.copy(alpha = 0.97f),
                         tonalElevation = if (eInk) 0.dp else 3.dp,
                         shadowElevation = if (eInk) 0.dp else 4.dp,
-                        modifier = Modifier.fillMaxWidth().clickable(enabled = false) {}
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .pointerInput(Unit) { detectTapGestures { /* consume taps inside top HUD */ } }
                     ) {
                         Column {
                             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -580,6 +619,7 @@ fun ReaderScreen(
                                     totalPages = pages.size.coerceAtLeast(1),
                                     chapterIndex = chapterIndex,
                                     totalChapters = chapters.size.coerceAtLeast(1),
+                                    totalProgressPercent = overlayProgressPercent,
                                     isRtlSlider = isRtlTurn,
                                     onScrubPage = { idx ->
                                         pageStartIndex = idx
@@ -600,7 +640,7 @@ fun ReaderScreen(
                                         .padding(horizontal = 16.dp, vertical = 16.dp)
                                         .widthIn(max = 660.dp)
                                         .fillMaxWidth()
-                                        .clickable(enabled = false) {}
+                                        .pointerInput(Unit) { detectTapGestures { /* consume taps inside dock */ } }
                                 )
                             }
 
@@ -613,7 +653,7 @@ fun ReaderScreen(
                                     modifier = Modifier
                                         .width(340.dp)
                                         .fillMaxHeight()
-                                        .clickable(enabled = false) {}
+                                        .pointerInput(Unit) { detectTapGestures { /* consume taps inside inspector */ } }
                                 ) {
                                     Row(modifier = Modifier.fillMaxSize()) {
                                         VerticalDivider(
@@ -663,7 +703,7 @@ fun ReaderScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(max = (winHeight * 0.64f).coerceAtLeast(220.dp))
-                                .clickable(enabled = false) {}
+                                .pointerInput(Unit) { detectTapGestures { /* consume taps inside sheet */ } }
                         ) {
                             Column(
                                 modifier = Modifier
@@ -677,6 +717,7 @@ fun ReaderScreen(
                                         totalPages = pages.size.coerceAtLeast(1),
                                         chapterIndex = chapterIndex,
                                         totalChapters = chapters.size.coerceAtLeast(1),
+                                        totalProgressPercent = overlayProgressPercent,
                                         isRtlSlider = isRtlTurn,
                                         onScrubPage = { idx ->
                                             pageStartIndex = idx
@@ -1206,6 +1247,7 @@ private fun FloatingReaderProgressDock(
     totalPages: Int,
     chapterIndex: Int,
     totalChapters: Int,
+    totalProgressPercent: Int,
     isRtlSlider: Boolean,
     onScrubPage: (Int) -> Unit,
     onPrevChapter: () -> Unit,
@@ -1232,6 +1274,7 @@ private fun FloatingReaderProgressDock(
                 totalPages = totalPages,
                 chapterIndex = chapterIndex,
                 totalChapters = totalChapters,
+                totalProgressPercent = totalProgressPercent,
                 isRtlSlider = isRtlSlider,
                 onScrubPage = onScrubPage,
                 onPrevChapter = onPrevChapter,
@@ -1248,6 +1291,7 @@ private fun ReaderProgressRowContent(
     totalPages: Int,
     chapterIndex: Int,
     totalChapters: Int,
+    totalProgressPercent: Int,
     isRtlSlider: Boolean,
     onScrubPage: (Int) -> Unit,
     onPrevChapter: () -> Unit,
@@ -1296,25 +1340,22 @@ private fun ReaderProgressRowContent(
             }
         }
 
-        FlowRow(
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        Box(modifier = Modifier.fillMaxWidth().heightIn(min = 30.dp)) {
             OutlinedButton(
                 enabled = chapterIndex > 0,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 3.dp),
                 border = BorderStroke(1.dp, if (eInk) Color.Black else cs.outlineVariant),
                 onClick = onPrevChapter,
-                modifier = Modifier.height(30.dp)
+                modifier = Modifier.height(30.dp).align(Alignment.CenterStart)
             ) { Text("上一章", fontSize = 12.sp) }
 
             Text(
-                text = "第 ${chapterIndex + 1} / $totalChapters 章" +
+                text = "第 ${chapterIndex + 1} / $totalChapters 章 · ${totalProgressPercent}%" +
                     if (isRtlSlider) " · 直排右翻左" else "",
-                style = MaterialTheme.typography.labelSmall,
-                color = cs.onSurfaceVariant,
-                modifier = Modifier.align(Alignment.CenterVertically)
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = cs.onSurface,
+                modifier = Modifier.align(Alignment.Center)
             )
 
             OutlinedButton(
@@ -1322,7 +1363,7 @@ private fun ReaderProgressRowContent(
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 3.dp),
                 border = BorderStroke(1.dp, if (eInk) Color.Black else cs.outlineVariant),
                 onClick = onNextChapter,
-                modifier = Modifier.height(30.dp)
+                modifier = Modifier.height(30.dp).align(Alignment.CenterEnd)
             ) { Text("下一章", fontSize = 12.sp) }
         }
     }

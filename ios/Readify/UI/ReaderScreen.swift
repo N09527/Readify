@@ -83,19 +83,23 @@ struct ReaderScreen: View {
         return prefix
     }
 
-    private var overallProgressPercent: Int {
-        guard !rawChapters.isEmpty, !pages.isEmpty else { return 0 }
+    private func computeProgressPercent(chapterIdx: Int, pageIdx: Int, pageCount: Int) -> Int {
+        guard !rawChapters.isEmpty, pageCount > 0 else { return 0 }
         let prefix = chapterPrefixChars
         let totalBookChars = max(1, prefix.last ?? 1)
         let step = isDualPage ? 2 : 1
-        if currentChapterIndex >= rawChapters.count - 1 && (currentPageIndex + step) >= pages.count {
+        if chapterIdx >= rawChapters.count - 1 && (pageIdx + step) >= pageCount {
             return 100
         }
-        let prevChars = (currentChapterIndex >= 0 && currentChapterIndex < prefix.count) ? prefix[currentChapterIndex] : 0
-        let curChChars = max(1, rawChapters[currentChapterIndex].content.count)
-        let chPageRatio = Float(min(pages.count, currentPageIndex + step)) / Float(max(1, pages.count))
+        let prevChars = (chapterIdx >= 0 && chapterIdx < prefix.count) ? prefix[chapterIdx] : 0
+        let curChChars = (chapterIdx >= 0 && chapterIdx < rawChapters.count) ? max(1, rawChapters[chapterIdx].content.count) : 1
+        let chPageRatio = Float(min(pageCount, pageIdx + step)) / Float(max(1, pageCount))
         let frac = min(1.0, max(0.0, (Float(prevChars) + Float(curChChars) * chPageRatio) / Float(totalBookChars)))
         return min(99, max(0, Int((frac * 100.0).rounded())))
+    }
+
+    private var overallProgressPercent: Int {
+        computeProgressPercent(chapterIdx: currentChapterIndex, pageIdx: currentPageIndex, pageCount: pages.count)
     }
 
     private var currentSpreadBookmarks: [BookmarkItem] {
@@ -157,12 +161,14 @@ struct ReaderScreen: View {
         guard !rawChapters.isEmpty, let data = currentChapterData else { return nil }
         let p1 = (currentPageIndex >= 0 && currentPageIndex < data.pages.count) ? data.pages[currentPageIndex] : nil
         let p2 = (isDualPage && currentPageIndex + 1 >= 0 && currentPageIndex + 1 < data.pages.count) ? data.pages[currentPageIndex + 1] : nil
+        let totalPgs = max(1, data.pages.count)
         return SpreadSnapshot(
             chapterIndex: currentChapterIndex,
             chapterTitle: data.title,
             firstPage: p1,
             secondPage: p2,
-            totalPagesInChapter: max(1, data.pages.count)
+            totalPagesInChapter: totalPgs,
+            overallProgressPercent: computeProgressPercent(chapterIdx: currentChapterIndex, pageIdx: currentPageIndex, pageCount: totalPgs)
         )
     }
 
@@ -174,23 +180,27 @@ struct ReaderScreen: View {
         if let cur = chapterCache[currentChapterIndex], idx1 >= 0 && idx1 < cur.pages.count {
             let p1 = cur.pages[idx1]
             let p2 = (isDualPage && idx1 + 1 < cur.pages.count) ? cur.pages[idx1 + 1] : nil
+            let totalPgs = max(1, cur.pages.count)
             return SpreadSnapshot(
                 chapterIndex: currentChapterIndex,
                 chapterTitle: cur.title,
                 firstPage: p1,
                 secondPage: p2,
-                totalPagesInChapter: max(1, cur.pages.count)
+                totalPagesInChapter: totalPgs,
+                overallProgressPercent: computeProgressPercent(chapterIdx: currentChapterIndex, pageIdx: idx1, pageCount: totalPgs)
             )
         } else if nextChIdx >= 0 && nextChIdx < rawChapters.count {
             if let nxt = chapterCache[nextChIdx] {
                 let p1 = nxt.pages.first
                 let p2 = (isDualPage && nxt.pages.count > 1) ? nxt.pages[1] : nil
+                let totalPgs = max(1, nxt.pages.count)
                 return SpreadSnapshot(
                     chapterIndex: nextChIdx,
                     chapterTitle: nxt.title,
                     firstPage: p1,
                     secondPage: p2,
-                    totalPagesInChapter: max(1, nxt.pages.count)
+                    totalPagesInChapter: totalPgs,
+                    overallProgressPercent: computeProgressPercent(chapterIdx: nextChIdx, pageIdx: 0, pageCount: totalPgs)
                 )
             } else {
                 return SpreadSnapshot(
@@ -198,7 +208,8 @@ struct ReaderScreen: View {
                     chapterTitle: rawChapters[nextChIdx].title,
                     firstPage: nil,
                     secondPage: nil,
-                    totalPagesInChapter: 1
+                    totalPagesInChapter: 1,
+                    overallProgressPercent: computeProgressPercent(chapterIdx: nextChIdx, pageIdx: 0, pageCount: 1)
                 )
             }
         }
@@ -213,24 +224,28 @@ struct ReaderScreen: View {
         if let cur = chapterCache[currentChapterIndex], idx1 >= 0 && idx1 < cur.pages.count {
             let p1 = cur.pages[idx1]
             let p2 = (isDualPage && idx1 + 1 < cur.pages.count) ? cur.pages[idx1 + 1] : nil
+            let totalPgs = max(1, cur.pages.count)
             return SpreadSnapshot(
                 chapterIndex: currentChapterIndex,
                 chapterTitle: cur.title,
                 firstPage: p1,
                 secondPage: p2,
-                totalPagesInChapter: max(1, cur.pages.count)
+                totalPagesInChapter: totalPgs,
+                overallProgressPercent: computeProgressPercent(chapterIdx: currentChapterIndex, pageIdx: idx1, pageCount: totalPgs)
             )
         } else if prevChIdx >= 0 && prevChIdx < rawChapters.count {
             if let prv = chapterCache[prevChIdx], !prv.pages.isEmpty {
                 let lastStart = isDualPage ? (((prv.pages.count - 1) / 2) * 2) : (prv.pages.count - 1)
                 let p1 = (lastStart >= 0 && lastStart < prv.pages.count) ? prv.pages[lastStart] : nil
                 let p2 = (isDualPage && lastStart + 1 >= 0 && lastStart + 1 < prv.pages.count) ? prv.pages[lastStart + 1] : nil
+                let totalPgs = max(1, prv.pages.count)
                 return SpreadSnapshot(
                     chapterIndex: prevChIdx,
                     chapterTitle: prv.title,
                     firstPage: p1,
                     secondPage: p2,
-                    totalPagesInChapter: max(1, prv.pages.count)
+                    totalPagesInChapter: totalPgs,
+                    overallProgressPercent: computeProgressPercent(chapterIdx: prevChIdx, pageIdx: lastStart, pageCount: totalPgs)
                 )
             } else {
                 return SpreadSnapshot(
@@ -238,7 +253,8 @@ struct ReaderScreen: View {
                     chapterTitle: rawChapters[prevChIdx].title,
                     firstPage: nil,
                     secondPage: nil,
-                    totalPagesInChapter: 1
+                    totalPagesInChapter: 1,
+                    overallProgressPercent: computeProgressPercent(chapterIdx: prevChIdx, pageIdx: 0, pageCount: 1)
                 )
             }
         }
@@ -260,6 +276,10 @@ struct ReaderScreen: View {
                 onRequestPrevSpread: handlePrevSpread,
                 onToggleMenu: {
                     setMenuVisible(!showMenu)
+                },
+                onDismissMenu: {
+                    showSettingsSheet = false
+                    setMenuVisible(false)
                 },
                 onBoundaryReached: { isEnd in
                     if isEnd {
@@ -312,9 +332,64 @@ struct ReaderScreen: View {
                 .transition(.opacity)
             }
 
-            if showMenu {
+            if showMenu && !showSettingsSheet {
                 menuOverlay
                     .transition(.opacity)
+            }
+
+            if showSettingsSheet {
+                GeometryReader { geo in
+                    ZStack(alignment: .bottom) {
+                        Color.black.opacity(0.001)
+                            .contentShape(Rectangle())
+                            .gesture(
+                                SpatialTapGesture(coordinateSpace: .local)
+                                    .onEnded { value in
+                                        showSettingsSheet = false
+                                        setMenuVisible(false)
+                                        turnController.performOutsidePanelTap?(value.location, geo.size)
+                                    }
+                            )
+
+                        ReaderTypographySheet(
+                            settings: settings,
+                            resolvedTheme: resolvedTheme,
+                            availableFonts: availableFonts,
+                            isScanningFonts: isScanningFonts,
+                            onSettingsChange: onSettingsChange,
+                            onRescanFonts: rescanFonts,
+                            onImportFontFiles: {
+                                showSettingsSheet = false
+                                setMenuVisible(false)
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                    onImportFontFiles()
+                                }
+                            },
+                            onPickFontsFolder: {
+                                showSettingsSheet = false
+                                setMenuVisible(false)
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                    onPickFontsFolder()
+                                }
+                            },
+                            onClose: {
+                                showSettingsSheet = false
+                                setMenuVisible(false)
+                            }
+                        )
+                        .frame(maxWidth: 640)
+                        .frame(maxHeight: min(geo.size.height * 0.62, 480))
+                        .clipShape(RoundedRectangle(cornerRadius: settings.eInkMode ? 8 : 20, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: settings.eInkMode ? 8 : 20, style: .continuous)
+                                .strokeBorder(p.border, lineWidth: p.borderWidth)
+                        )
+                        .shadow(color: settings.eInkMode ? .clear : .black.opacity(0.24), radius: 16, y: -4)
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height)
+                }
+                .ignoresSafeArea(edges: .bottom)
+                .transition(.opacity)
             }
         }
         .background(resolvedTheme.bgSwiftUIColor.ignoresSafeArea())
@@ -342,28 +417,6 @@ struct ReaderScreen: View {
         }
         .onChange(of: currentChapterIndex) { _ in
             persistReadingProgress()
-        }
-        .sheet(isPresented: $showSettingsSheet) {
-            ReaderTypographySheet(
-                settings: settings,
-                resolvedTheme: resolvedTheme,
-                availableFonts: availableFonts,
-                isScanningFonts: isScanningFonts,
-                onSettingsChange: onSettingsChange,
-                onRescanFonts: rescanFonts,
-                onImportFontFiles: {
-                    showSettingsSheet = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                        onImportFontFiles()
-                    }
-                },
-                onPickFontsFolder: {
-                    showSettingsSheet = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                        onPickFontsFolder()
-                    }
-                }
-            )
         }
         .sheet(isPresented: $showTocAndBookmarks) {
             TocAndBookmarksSheet(
@@ -637,19 +690,24 @@ struct ReaderScreen: View {
 
     private func bottomHudContent(palette p: ReadifyPalette, spreadText: String) -> some View {
         VStack(spacing: 8) {
-            HStack {
-                Text("第 \(spreadText) / \(max(1, pages.count)) 頁")
-                    .font(.caption.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(p.textPrimary)
-                if rawChapters.count > 1 {
-                    Text("· 第 \(currentChapterIndex + 1)/\(rawChapters.count) 章")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(p.textSecondary)
+            ZStack {
+                HStack {
+                    Text("第 \(spreadText) / \(max(1, pages.count)) 頁")
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(p.textPrimary)
+                    Spacer()
                 }
-                Spacer()
-                Text("全書 \(overallProgressPercent)%")
-                    .font(.caption.monospacedDigit().weight(.medium))
+                Text("\(overallProgressPercent)%")
+                    .font(.caption.monospacedDigit().weight(.semibold))
                     .foregroundStyle(p.isEInk ? p.textPrimary : p.primary)
+                if rawChapters.count > 1 {
+                    HStack {
+                        Spacer()
+                        Text("第 \(currentChapterIndex + 1)/\(rawChapters.count) 章")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(p.textSecondary)
+                    }
+                }
             }
             .padding(.horizontal, 16)
 
@@ -1027,6 +1085,7 @@ private struct ReaderTypographySheet: View {
     let onRescanFonts: () -> Void
     let onImportFontFiles: () -> Void
     let onPickFontsFolder: () -> Void
+    var onClose: (() -> Void)? = nil
 
     @State private var selectedSection = 0
     @Environment(\.dismiss) private var dismiss
@@ -1073,8 +1132,10 @@ private struct ReaderTypographySheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                        .fontWeight(.semibold)
+                    Button("完成") {
+                        if let onClose { onClose() } else { dismiss() }
+                    }
+                    .fontWeight(.semibold)
                 }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()

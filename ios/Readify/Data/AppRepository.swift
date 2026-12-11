@@ -717,6 +717,33 @@ final class AppRepository: @unchecked Sendable {
         saveBooks(updated)
     }
 
+    @discardableResult
+    func markBookOpened(bookId: String) -> BookItem? {
+        let now = BookItem.nowMs()
+        var openedBook: BookItem?
+        var mutated = false
+        let updated = loadBooks().map { book -> BookItem in
+            guard book.id == bookId else { return book }
+            let shouldUpdate = (book.format == .ONLINE) ? book.isInProgress : true
+            guard shouldUpdate else {
+                openedBook = book
+                return book
+            }
+            var copy = book
+            if book.format != .ONLINE && !book.isMarkedOrFinishedRead {
+                copy.hasStartedReading = true
+            }
+            copy.lastReadTime = now
+            openedBook = copy
+            mutated = true
+            return copy
+        }
+        if mutated {
+            saveBooks(updated)
+        }
+        return openedBook
+    }
+
     func setBookReadStatus(bookId: String, isRead: Bool) {
         setBooksReadStatus([bookId], isRead: isRead)
     }

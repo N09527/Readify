@@ -30,6 +30,7 @@ class VisualPageCanvasView(context: Context) : View(context) {
         fun onRequestNextSpread(): Boolean
         fun onRequestPrevSpread(): Boolean
         fun onToggleMenu()
+        fun onDismissMenu() {}
         fun onBoundaryReached(isEnd: Boolean)
         fun onViewportReady(widthPx: Int, heightPx: Int, isDualPage: Boolean)
     }
@@ -383,12 +384,22 @@ class VisualPageCanvasView(context: Context) : View(context) {
             textSize = 11f * resources.displayMetrics.scaledDensity
             textAlign = Paint.Align.RIGHT
         }
+        val endPage = ((if (isDualPage && spread.secondPageIndex != null) spread.secondPageIndex else spread.firstPageIndex) + 1)
+            .coerceIn(1, spread.totalPages.coerceAtLeast(1))
+        val progressPercent = ((endPage.toFloat() / spread.totalPages.coerceAtLeast(1).toFloat()) * 100f)
+            .roundToInt()
+            .coerceIn(0, 100)
+        val footerY = height - 5f * density
+        footerPaint.textAlign = Paint.Align.CENTER
+        canvas.drawText("${progressPercent}%", width / 2f, footerY, footerPaint)
+
         val pageLabel = if (isDualPage && spread.secondPageIndex != null) {
             "${spread.firstPageIndex + 1}-${spread.secondPageIndex + 1} / ${spread.totalPages}"
         } else {
             "${spread.firstPageIndex + 1} / ${spread.totalPages}"
         }
-        canvas.drawText(pageLabel, width - 12f * density, height - 5f * density, footerPaint)
+        footerPaint.textAlign = Paint.Align.RIGHT
+        canvas.drawText(pageLabel, width - 12f * density, footerY, footerPaint)
     }
 
     private fun drawBitmapFitCenter(
@@ -607,6 +618,18 @@ class VisualPageCanvasView(context: Context) : View(context) {
         return super.onTouchEvent(event)
     }
 
+    fun performOutsidePanelTap(x: Float, y: Float) {
+        if (width <= 0 || height <= 0 || zoomScale > 1.05f) return
+        val col = ((x / width) * 3f).toInt().coerceIn(0, 2)
+        val row = ((y / height) * 3f).toInt().coerceIn(0, 2)
+        val idx = row * 3 + col
+        when (settings.tapZones.getOrElse(idx) { TapAction.TOGGLE_MENU }) {
+            TapAction.PREV_PAGE -> triggerTurnPrevAnimated()
+            TapAction.NEXT_PAGE -> triggerTurnNextAnimated()
+            TapAction.TOGGLE_MENU -> Unit
+        }
+    }
+
     private fun handleTapZone(x: Float, y: Float) {
         if (width <= 0 || height <= 0) return
         val col = ((x / width) * 3f).toInt().coerceIn(0, 2)
@@ -614,8 +637,14 @@ class VisualPageCanvasView(context: Context) : View(context) {
         val idx = row * 3 + col
         val action = settings.tapZones.getOrElse(idx) { TapAction.TOGGLE_MENU }
         when (action) {
-            TapAction.PREV_PAGE -> triggerTurnPrevAnimated()
-            TapAction.NEXT_PAGE -> triggerTurnNextAnimated()
+            TapAction.PREV_PAGE -> {
+                listener?.onDismissMenu()
+                triggerTurnPrevAnimated()
+            }
+            TapAction.NEXT_PAGE -> {
+                listener?.onDismissMenu()
+                triggerTurnNextAnimated()
+            }
             TapAction.TOGGLE_MENU -> listener?.onToggleMenu()
         }
     }

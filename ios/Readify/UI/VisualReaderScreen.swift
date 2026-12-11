@@ -29,6 +29,7 @@ struct VisualReaderScreen: View {
     @State private var showMenu = false
     @State private var showSettingsSheet = false
     @State private var showTapZoneSheet = false
+    @State private var isSpreadOffsetPlusOne = false
     @State private var toastMessage: String?
     @State private var hasExited = false
 
@@ -44,14 +45,19 @@ struct VisualReaderScreen: View {
 
     private var progressPercent: Int {
         guard totalPages > 0 else { return 0 }
-        let step = isDualPage ? 2 : 1
-        let reached = min(totalPages, currentPageIndex + step)
+        let spreadEnd = ComicSpreadMath.spreadIndices(
+            startIdx: currentPageIndex,
+            totalPages: totalPages,
+            isDualPage: isDualPage,
+            offsetPlusOne: isSpreadOffsetPlusOne
+        ).map { ($0.1 ?? $0.0) + 1 } ?? (currentPageIndex + 1)
+        let reached = min(totalPages, max(1, spreadEnd))
         if reached >= totalPages { return 100 }
         return min(99, max(1, Int((Float(reached) / Float(totalPages) * 100.0).rounded())))
     }
 
     private var prefetchKey: String {
-        "\(source != nil)|\(currentPageIndex)|\(isDualPage)|\(Int(viewportW))x\(Int(viewportH))|\(cacheEpoch)"
+        "\(source != nil)|\(currentPageIndex)|\(isDualPage)|\(isSpreadOffsetPlusOne)|\(Int(viewportW))x\(Int(viewportH))|\(cacheEpoch)"
     }
 
     private func setMenuVisible(_ visible: Bool) {
@@ -73,7 +79,8 @@ struct VisualReaderScreen: View {
               let (firstIdx, secondIdx) = ComicSpreadMath.spreadIndices(
                   startIdx: idx,
                   totalPages: totalPages,
-                  isDualPage: isDualPage
+                  isDualPage: isDualPage,
+                  offsetPlusOne: isSpreadOffsetPlusOne
               ) else {
             return nil
         }
@@ -107,19 +114,22 @@ struct VisualReaderScreen: View {
                 nextSpread: buildSpread(startIdx: ComicSpreadMath.nextStartIndex(
                     currentIdx: currentPageIndex,
                     totalPages: totalPages,
-                    isDualPage: isDualPage
+                    isDualPage: isDualPage,
+                    offsetPlusOne: isSpreadOffsetPlusOne
                 )),
                 prevSpread: buildSpread(startIdx: ComicSpreadMath.prevStartIndex(
                     currentIdx: currentPageIndex,
                     totalPages: totalPages,
-                    isDualPage: isDualPage
+                    isDualPage: isDualPage,
+                    offsetPlusOne: isSpreadOffsetPlusOne
                 )),
                 turnController: turnController,
                 onRequestNextSpread: {
                     if let nextIdx = ComicSpreadMath.nextStartIndex(
                         currentIdx: currentPageIndex,
                         totalPages: totalPages,
-                        isDualPage: isDualPage
+                        isDualPage: isDualPage,
+                        offsetPlusOne: isSpreadOffsetPlusOne
                     ) {
                         currentPageIndex = nextIdx
                         return true
@@ -132,7 +142,8 @@ struct VisualReaderScreen: View {
                     if let prevIdx = ComicSpreadMath.prevStartIndex(
                         currentIdx: currentPageIndex,
                         totalPages: totalPages,
-                        isDualPage: isDualPage
+                        isDualPage: isDualPage,
+                        offsetPlusOne: isSpreadOffsetPlusOne
                     ) {
                         currentPageIndex = prevIdx
                         return true
@@ -143,6 +154,10 @@ struct VisualReaderScreen: View {
                 },
                 onToggleMenu: {
                     setMenuVisible(!showMenu)
+                },
+                onDismissMenu: {
+                    showSettingsSheet = false
+                    setMenuVisible(false)
                 },
                 onBoundaryReached: { isEnd in
                     if isEnd {
@@ -209,9 +224,57 @@ struct VisualReaderScreen: View {
                 .transition(.opacity)
             }
 
-            if showMenu {
+            if showMenu && !showSettingsSheet {
                 menuOverlay
                     .transition(.opacity)
+            }
+
+            if showSettingsSheet {
+                let p = hudPalette
+                GeometryReader { geo in
+                    ZStack(alignment: .bottom) {
+                        Color.black.opacity(0.001)
+                            .contentShape(Rectangle())
+                            .gesture(
+                                SpatialTapGesture(coordinateSpace: .local)
+                                    .onEnded { value in
+                                        showSettingsSheet = false
+                                        setMenuVisible(false)
+                                        turnController.performOutsidePanelTap?(value.location, geo.size)
+                                    }
+                            )
+
+                        VisualSettingsSheet(
+                            isPdf: isPdf,
+                            settings: settings,
+                            onSettingsChange: onSettingsChange,
+                            onSwitchToPdfReflow: onSwitchToPdfReflow.map { cb in
+                                {
+                                    showSettingsSheet = false
+                                    setMenuVisible(false)
+                                    cb()
+                                }
+                            },
+                            isVerticalScrollMode: nil,
+                            onToggleVerticalScrollMode: nil,
+                            onClose: {
+                                showSettingsSheet = false
+                                setMenuVisible(false)
+                            }
+                        )
+                        .frame(maxWidth: 640)
+                        .frame(maxHeight: min(geo.size.height * 0.62, 480))
+                        .clipShape(RoundedRectangle(cornerRadius: settings.eInkMode ? 8 : 20, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: settings.eInkMode ? 8 : 20, style: .continuous)
+                                .strokeBorder(p.border, lineWidth: p.borderWidth)
+                        )
+                        .shadow(color: settings.eInkMode ? .clear : .black.opacity(0.24), radius: 16, y: -4)
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height)
+                }
+                .ignoresSafeArea(edges: .bottom)
+                .transition(.opacity)
             }
         }
         .background(canvasBgColor.ignoresSafeArea())
@@ -242,22 +305,6 @@ struct VisualReaderScreen: View {
         .task(id: prefetchKey) {
             await prefetchNeededPages()
         }
-        .sheet(isPresented: $showSettingsSheet) {
-            VisualSettingsSheet(
-                isPdf: isPdf,
-                settings: settings,
-                onSettingsChange: onSettingsChange,
-                onSwitchToPdfReflow: onSwitchToPdfReflow.map { cb in
-                    {
-                        showSettingsSheet = false
-                        setMenuVisible(false)
-                        cb()
-                    }
-                },
-                isVerticalScrollMode: nil,
-                onToggleVerticalScrollMode: nil
-            )
-        }
         .sheet(isPresented: $showTapZoneSheet) {
             TapZoneEditorSheet(
                 tapZones: settings.tapZones,
@@ -277,8 +324,13 @@ struct VisualReaderScreen: View {
         let p = hudPalette
         let barBg: Color = settings.eInkMode ? Color.white : p.surface.opacity(0.95)
         let spreadText: String = {
-            if isDualPage, currentPageIndex + 1 < totalPages {
-                return "\(currentPageIndex + 1)-\(currentPageIndex + 2)"
+            if let second = ComicSpreadMath.spreadIndices(
+                startIdx: currentPageIndex,
+                totalPages: totalPages,
+                isDualPage: isDualPage,
+                offsetPlusOne: isSpreadOffsetPlusOne
+            )?.1 {
+                return "\(currentPageIndex + 1)-\(second + 1)"
             }
             return "\(min(currentPageIndex + 1, max(1, totalPages)))"
         }()
@@ -385,27 +437,17 @@ struct VisualReaderScreen: View {
 
                         if isDualPage && totalPages > 1 {
                             SelectableChip(
-                                label: "跨頁 -1 頁",
-                                selected: false,
+                                label: isSpreadOffsetPlusOne ? "原排列" : "加一",
+                                selected: isSpreadOffsetPlusOne,
                                 eInkMode: settings.eInkMode,
                                 palette: p
                             ) {
-                                currentPageIndex = ComicSpreadMath.shiftSinglePage(
+                                let nextOffset = !isSpreadOffsetPlusOne
+                                isSpreadOffsetPlusOne = nextOffset
+                                currentPageIndex = ComicSpreadMath.toggleOffsetPageIndex(
                                     currentIdx: currentPageIndex,
                                     totalPages: totalPages,
-                                    delta: -1
-                                )
-                            }
-                            SelectableChip(
-                                label: "跨頁 +1 頁",
-                                selected: false,
-                                eInkMode: settings.eInkMode,
-                                palette: p
-                            ) {
-                                currentPageIndex = ComicSpreadMath.shiftSinglePage(
-                                    currentIdx: currentPageIndex,
-                                    totalPages: totalPages,
-                                    delta: 1
+                                    newOffsetPlusOne: nextOffset
                                 )
                             }
                         }
@@ -480,19 +522,24 @@ struct VisualReaderScreen: View {
 
     private func bottomHudContent(palette p: ReadifyPalette, spreadText: String) -> some View {
         VStack(spacing: 8) {
-            HStack {
-                Text("第 \(spreadText) / \(max(1, totalPages)) 頁")
-                    .font(.caption.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(p.textPrimary)
-                if isRtlFlow {
-                    Text("· 右翻左")
-                        .font(.caption2)
-                        .foregroundStyle(p.textSecondary)
+            ZStack {
+                HStack {
+                    Text("第 \(spreadText) / \(max(1, totalPages)) 頁")
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(p.textPrimary)
+                    Spacer()
                 }
-                Spacer()
                 Text("\(progressPercent)%")
                     .font(.caption.monospacedDigit().weight(.semibold))
                     .foregroundStyle(p.isEInk ? p.textPrimary : p.primary)
+                if isRtlFlow {
+                    HStack {
+                        Spacer()
+                        Text("右翻左")
+                            .font(.caption2)
+                            .foregroundStyle(p.textSecondary)
+                    }
+                }
             }
             .padding(.horizontal, 16)
 
@@ -507,8 +554,13 @@ struct VisualReaderScreen: View {
                         value: Binding(
                             get: { Double(min(max(0, currentPageIndex), max(1, totalPages - 1))) },
                             set: { v in
-                                let raw = Int(v.rounded())
-                                currentPageIndex = min(max(0, raw), max(0, totalPages - 1))
+                                let raw = min(max(0, Int(v.rounded())), max(0, totalPages - 1))
+                                currentPageIndex = ComicSpreadMath.alignIndex(
+                                    rawIdx: raw,
+                                    totalPages: totalPages,
+                                    isDualPage: isDualPage,
+                                    offsetPlusOne: isSpreadOffsetPlusOne
+                                )
                             }
                         ),
                         in: 0...Double(max(1, totalPages - 1))
@@ -552,7 +604,9 @@ struct VisualReaderScreen: View {
             await MainActor.run {
                 self.source = opened
                 self.totalPages = opened.pageCount
-                self.currentPageIndex = min(max(0, book.lastPageIndex), max(0, opened.pageCount - 1))
+                let startIdx = min(max(0, book.lastPageIndex), max(0, opened.pageCount - 1))
+                self.isSpreadOffsetPlusOne = (startIdx % 2 == 1)
+                self.currentPageIndex = startIdx
                 self.isLoading = false
                 self.persistVisualProgress()
             }
@@ -571,11 +625,11 @@ struct VisualReaderScreen: View {
 
         var candidates: [Int] = [currentPageIndex]
         if isDualPage { candidates.append(currentPageIndex + 1) }
-        if let nxt = ComicSpreadMath.nextStartIndex(currentIdx: currentPageIndex, totalPages: totalPages, isDualPage: isDualPage) {
+        if let nxt = ComicSpreadMath.nextStartIndex(currentIdx: currentPageIndex, totalPages: totalPages, isDualPage: isDualPage, offsetPlusOne: isSpreadOffsetPlusOne) {
             candidates.append(nxt)
             if isDualPage { candidates.append(nxt + 1) }
         }
-        if let prv = ComicSpreadMath.prevStartIndex(currentIdx: currentPageIndex, totalPages: totalPages, isDualPage: isDualPage) {
+        if let prv = ComicSpreadMath.prevStartIndex(currentIdx: currentPageIndex, totalPages: totalPages, isDualPage: isDualPage, offsetPlusOne: isSpreadOffsetPlusOne) {
             candidates.append(prv)
             if isDualPage { candidates.append(prv + 1) }
         }
@@ -616,8 +670,13 @@ struct VisualReaderScreen: View {
 
     private func persistVisualProgress(synchronous: Bool = false) {
         guard totalPages > 0 else { return }
-        let step = isDualPage ? 2 : 1
-        let reached = min(totalPages, currentPageIndex + step)
+        let spreadEnd = ComicSpreadMath.spreadIndices(
+            startIdx: currentPageIndex,
+            totalPages: totalPages,
+            isDualPage: isDualPage,
+            offsetPlusOne: isSpreadOffsetPlusOne
+        ).map { ($0.1 ?? $0.0) + 1 } ?? (currentPageIndex + 1)
+        let reached = min(totalPages, max(1, spreadEnd))
         let fraction: Float = (reached >= totalPages)
             ? 1.0
             : min(1.0, max(0.0, Float(reached) / Float(totalPages)))
@@ -651,6 +710,7 @@ struct VisualSettingsSheet: View {
     let onSwitchToPdfReflow: (() -> Void)?
     let isVerticalScrollMode: Bool?
     let onToggleVerticalScrollMode: ((Bool) -> Void)?
+    var onClose: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
@@ -764,8 +824,10 @@ struct VisualSettingsSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                        .fontWeight(.semibold)
+                    Button("完成") {
+                        if let onClose { onClose() } else { dismiss() }
+                    }
+                    .fontWeight(.semibold)
                 }
             }
         }

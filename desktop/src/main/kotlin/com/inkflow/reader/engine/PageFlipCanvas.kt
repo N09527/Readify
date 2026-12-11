@@ -377,6 +377,7 @@ fun TextSpreadCanvas(
     totalPagesInChapter: Int,
     chapterIndex: Int,
     totalChapters: Int,
+    overallProgressPercent: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val textMeasurer = rememberTextMeasurer(cacheSize = 2048)
@@ -456,6 +457,7 @@ fun TextSpreadCanvas(
                 chapterTitle = chapterTitle,
                 pageLabel = pageLabel,
                 chapterProgress = "${chapterIndex + 1}/$totalChapters 章",
+                totalProgressLabel = "${overallProgressPercent.coerceIn(0, 100)}%",
                 isDualPage = false,
                 writingMode = settings.writingMode
             )
@@ -510,6 +512,7 @@ fun TextSpreadCanvas(
                 chapterTitle = chapterTitle,
                 pageLabel = pageLabel,
                 chapterProgress = "${chapterIndex + 1}/$totalChapters 章",
+                totalProgressLabel = "${overallProgressPercent.coerceIn(0, 100)}%",
                 isDualPage = true,
                 writingMode = settings.writingMode
             )
@@ -654,6 +657,7 @@ private fun DrawScope.drawSpreadHeaderFooter(
     chapterTitle: String,
     pageLabel: String,
     chapterProgress: String,
+    totalProgressLabel: String,
     isDualPage: Boolean,
     writingMode: WritingMode
 ) {
@@ -669,10 +673,14 @@ private fun DrawScope.drawSpreadHeaderFooter(
             val m = textMeasurer.measure(compactTop, style = headerStyle, maxLines = 1)
             drawText(m, topLeft = Offset(marginH, topY))
         }
-        val compactBottom = if (pageLabel.isNotBlank()) "$chapterProgress · $pageLabel" else chapterProgress
+        val compactBottom = buildList {
+            if (chapterProgress.isNotBlank()) add(chapterProgress)
+            if (totalProgressLabel.isNotBlank()) add(totalProgressLabel)
+            if (pageLabel.isNotBlank()) add(pageLabel)
+        }.joinToString(" · ")
         if (compactBottom.isNotBlank()) {
             val m = textMeasurer.measure(compactBottom, style = headerStyle, maxLines = 1)
-            drawText(m, topLeft = Offset((width - marginH - m.size.width).coerceAtLeast(marginH), bottomY))
+            drawText(m, topLeft = Offset(((width - m.size.width) / 2f).coerceAtLeast(marginH), bottomY))
         }
         return
     }
@@ -695,6 +703,10 @@ private fun DrawScope.drawSpreadHeaderFooter(
     if (chapterProgress.isNotBlank()) {
         val m = textMeasurer.measure(chapterProgress, style = headerStyle, maxLines = 1)
         drawText(m, topLeft = Offset(marginH, bottomY))
+    }
+    if (totalProgressLabel.isNotBlank()) {
+        val m = textMeasurer.measure(totalProgressLabel, style = headerStyle, maxLines = 1)
+        drawText(m, topLeft = Offset(((width - m.size.width) / 2f).coerceAtLeast(marginH), bottomY))
     }
     if (pageLabel.isNotBlank()) {
         val m = textMeasurer.measure(pageLabel, style = headerStyle, maxLines = 1)
