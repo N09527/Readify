@@ -307,7 +307,7 @@ fun main(args: Array<String>) {
                 exitApplication()
             },
             state = windowState,
-            title = "Readify v1.5.0 — 跨平台電子書與漫畫閱讀器",
+            title = "Readify v1.5.1 — 跨平台電子書與漫畫閱讀器",
             icon = appIconPainter,
             onKeyEvent = { evt ->
                 if (evt.type == KeyEventType.KeyDown && evt.key == Key.DirectionLeft && evt.isAltPressed) {

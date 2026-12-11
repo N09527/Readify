@@ -20,9 +20,9 @@ on:
         required: false
         default: ""
       exe_version:
-        description: "（選填）安裝檔版本號標籤（例如 v1.5.0，將輸出 Readify-v1.5.0-windows-x64-setup.exe）"
+        description: "（選填）安裝檔版本號標籤（例如 v1.5.1，將輸出 Readify-v1.5.1-windows-x64-setup.exe）"
         required: false
-        default: "v1.5.0"
+        default: "v1.5.1"
 
 permissions:
   contents: write
@@ -149,7 +149,7 @@ jobs:
             exit 1
           fi
 
-          VERSION_LABEL="${EXE_VERSION:-v1.5.0}"
+          VERSION_LABEL="${EXE_VERSION:-v1.5.1}"
           VER_NUM="${VERSION_LABEL#v}"
           OUT_DIR="$(cygpath -w "$GITHUB_WORKSPACE/dist")"
           SRC_WIN="$(cygpath -w "$GITHUB_WORKSPACE/$APP_DIR")"
