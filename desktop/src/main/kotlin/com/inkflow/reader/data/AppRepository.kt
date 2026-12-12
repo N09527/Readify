@@ -20,8 +20,23 @@ import java.util.UUID
 
 class AppRepository(
     private val dataRootDir: File = DesktopPaths.appDataDir,
-    private val cacheRootDir: File = DesktopPaths.cacheDir
+    private val cacheRootDir: File = DesktopPaths.cacheDir,
+    private val deviceIdentityOverride: DeviceSettingsIdentity? = null,
 ) {
+
+    data class DeviceSettingsIdentity(
+        val deviceId: String,
+        val platform: String,
+        val formFactor: String,
+        val deviceModel: String,
+    )
+
+    data class DeviceSettingsMergeResult(
+        val effectiveSettings: ReaderSettings,
+        val effectiveUpdatedAtMs: Long,
+        val appliedFromRemote: Boolean,
+        val mergedProfilesJson: JSONObject,
+    )
 
     companion object {
         private val ioLock = Any()
@@ -35,6 +50,8 @@ class AppRepository(
     private val settingsJsonFile = File(dataRootDir, "reader_settings.json")
     private val cloudSyncConfigFile = File(dataRootDir, "cloud_sync_config.json")
     private val syncMetaFile = File(dataRootDir, "sync_meta.json")
+    private val deviceIdentityFile = File(dataRootDir, "device_identity.json")
+    private val deviceProfilesCacheFile = File(dataRootDir, "device_settings_profiles.json")
 
     fun getBooksDir(): File = booksDir
     fun getCoversDir(): File = coversDir
@@ -972,6 +989,7 @@ class AppRepository(
             put("pdfNightInvert", settings.pdfNightInvert)
             put("shelfSortField", settings.shelfSortField.name)
             put("shelfSortAscending", settings.shelfSortAscending)
+            put("shelfCoverSize", settings.shelfCoverSize.name)
             put("tapZones", JSONArray().apply {
                 settings.tapZones.forEach { put(it.name) }
             })
@@ -1010,8 +1028,205 @@ class AppRepository(
                 pdfNightInvert = obj.optBoolean("pdfNightInvert", local.pdfNightInvert),
                 shelfSortField = runCatching { ShelfSortField.valueOf(obj.optString("shelfSortField")) }.getOrDefault(local.shelfSortField),
                 shelfSortAscending = obj.optBoolean("shelfSortAscending", local.shelfSortAscending),
+                shelfCoverSize = runCatching { ShelfCoverSize.valueOf(obj.optString("shelfCoverSize")) }.getOrDefault(local.shelfCoverSize),
                 tapZones = tapZones
             )
         }.getOrDefault(local)
+    }
+
+    fun getDeviceSettingsIdentity(): DeviceSettingsIdentity = synchronized(ioLock) {
+        deviceIdentityOverride?.let { return it }
+
+        val osName = System.getProperty("os.name")?.trim().orEmpty()
+        val osLower = osName.lowercase()
+        val platform = when {
+            osLower.contains("win") -> "windows"
+            osLower.contains("mac") -> "macos"
+            else -> "desktop"
+        }
+        val hostname = System.getenv("COMPUTERNAME")?.trim()?.takeIf { it.isNotBlank() }
+            ?: System.getenv("HOSTNAME")?.trim()?.takeIf { it.isNotBlank() }
+            ?: runCatching { java.net.InetAddress.getLocalHost().hostName?.trim().orEmpty() }.getOrDefault("")
+        val userName = System.getProperty("user.name")?.trim().orEmpty()
+
+        val persistedRawId = if (deviceIdentityFile.exists()) {
+            runCatching { JSONObject(deviceIdentityFile.readText(Charsets.UTF_8)).optString("rawId").trim() }.getOrDefault("")
+        } else ""
+
+        val rawId = persistedRawId.ifBlank {
+            val seed = if (hostname.isNotBlank() || userName.isNotBlank()) {
+                val md = MessageDigest.getInstance("SHA-256")
+                md.digest("$platform|${hostname.lowercase()}|${userName.lowercase()}".toByteArray(Charsets.UTF_8))
+                    .joinToString("") { "%02x".format(it) }
+                    .take(20)
+            } else {
+                UUID.randomUUID().toString().lowercase()
+            }
+            runCatching {
+                deviceIdentityFile.writeText(JSONObject().put("rawId", seed).toString(2), Charsets.UTF_8)
+            }
+            seed
+        }
+
+        val deviceModel = when {
+            osName.isNotBlank() && hostname.isNotBlank() -> "$osName ($hostname)"
+            osName.isNotBlank() -> osName
+            else -> "Desktop PC"
+        }
+
+        DeviceSettingsIdentity(
+            deviceId = "${platform}_$rawId",
+            platform = platform,
+            formFactor = "desktop",
+            deviceModel = deviceModel,
+        )
+    }
+
+    fun loadCachedDeviceSettingsProfilesJson(): JSONObject = synchronized(ioLock) {
+        if (!deviceProfilesCacheFile.exists()) return JSONObject()
+        return runCatching { JSONObject(deviceProfilesCacheFile.readText(Charsets.UTF_8)) }.getOrDefault(JSONObject())
+    }
+
+    fun saveCachedDeviceSettingsProfilesJson(profilesObj: JSONObject) = synchronized(ioLock) {
+        runCatching { deviceProfilesCacheFile.writeText(profilesObj.toString(2), Charsets.UTF_8) }
+    }
+
+    fun buildLocalBackupDeviceProfilesJson(): JSONObject = synchronized(ioLock) {
+        val merged = JSONObject(loadCachedDeviceSettingsProfilesJson().toString())
+        val me = getDeviceSettingsIdentity()
+        val nowTs = loadSettingsUpdatedAtMs().takeIf { it > 0L } ?: System.currentTimeMillis()
+        merged.put(
+            me.deviceId,
+            JSONObject().apply {
+                put("deviceId", me.deviceId)
+                put("platform", me.platform)
+                put("formFactor", me.formFactor)
+                put("deviceModel", me.deviceModel)
+                put("updatedAtMs", nowTs)
+                put("settings", serializePortableSettings(loadSettings()))
+            }
+        )
+        saveCachedDeviceSettingsProfilesJson(merged)
+        merged
+    }
+
+    fun resolveAndMergeDeviceSettingsProfiles(
+        remoteRootJson: JSONObject?,
+        syncEnabled: Boolean,
+        allowLegacyFallback: Boolean = false,
+    ): DeviceSettingsMergeResult = synchronized(ioLock) {
+        val localCached = loadCachedDeviceSettingsProfilesJson()
+        val remoteProfiles = remoteRootJson?.optJSONObject("deviceSettingsProfiles") ?: JSONObject()
+
+        val mergedMap = LinkedHashMap<String, JSONObject>()
+        val allKeys = LinkedHashSet<String>().apply {
+            localCached.keys().forEach { add(it) }
+            remoteProfiles.keys().forEach { add(it) }
+        }
+        for (key in allKeys) {
+            if (key.isBlank()) continue
+            val lObj = localCached.optJSONObject(key)
+            val rObj = remoteProfiles.optJSONObject(key)
+            val chosen = when {
+                lObj != null && rObj != null -> {
+                    if (rObj.optLong("updatedAtMs", 0L) >= lObj.optLong("updatedAtMs", 0L)) rObj else lObj
+                }
+                rObj != null -> rObj
+                else -> lObj
+            }
+            if (chosen != null && chosen.optJSONObject("settings") != null) {
+                mergedMap[key] = JSONObject(chosen.toString())
+            }
+        }
+
+        val currentLocalSettings = loadSettings()
+        val currentLocalUpdatedAt = loadSettingsUpdatedAtMs()
+        if (!syncEnabled) {
+            val outObj = JSONObject().apply {
+                mergedMap.forEach { (k, v) -> put(k, v) }
+            }
+            saveCachedDeviceSettingsProfilesJson(outObj)
+            return DeviceSettingsMergeResult(
+                effectiveSettings = currentLocalSettings,
+                effectiveUpdatedAtMs = currentLocalUpdatedAt,
+                appliedFromRemote = false,
+                mergedProfilesJson = outObj,
+            )
+        }
+
+        val me = getDeviceSettingsIdentity()
+        val exactRemote = remoteProfiles.optJSONObject(me.deviceId)
+        var effectiveSettings = currentLocalSettings
+        var effectiveUpdatedAt = currentLocalUpdatedAt
+        var appliedFromRemote = false
+
+        if (exactRemote != null && exactRemote.optJSONObject("settings") != null) {
+            val remoteTs = exactRemote.optLong("updatedAtMs", 0L)
+            val remoteSettingsObj = exactRemote.getJSONObject("settings")
+            if (remoteTs > currentLocalUpdatedAt) {
+                effectiveSettings = applySyncedSettingsJson(currentLocalSettings, remoteSettingsObj)
+                effectiveUpdatedAt = remoteTs
+                saveSettingsWithTimestamp(effectiveSettings, effectiveUpdatedAt)
+                appliedFromRemote = true
+            } else if (effectiveUpdatedAt <= 0L) {
+                effectiveUpdatedAt = maxOf(remoteTs, System.currentTimeMillis())
+            }
+        } else if (currentLocalUpdatedAt == 0L) {
+            val candidates = mutableListOf<JSONObject>()
+            remoteProfiles.keys().forEach { k ->
+                remoteProfiles.optJSONObject(k)?.let { obj ->
+                    if (obj.optJSONObject("settings") != null &&
+                        obj.optString("platform").equals(me.platform, ignoreCase = true) &&
+                        obj.optString("formFactor").equals(me.formFactor, ignoreCase = true)
+                    ) {
+                        candidates.add(obj)
+                    }
+                }
+            }
+            val exactModelCandidate = candidates
+                .filter { it.optString("deviceModel").equals(me.deviceModel, ignoreCase = true) }
+                .maxByOrNull { it.optLong("updatedAtMs", 0L) }
+            val fallbackCandidate = exactModelCandidate
+                ?: candidates.maxByOrNull { it.optLong("updatedAtMs", 0L) }
+
+            if (fallbackCandidate != null) {
+                val remoteTs = fallbackCandidate.optLong("updatedAtMs", 0L).takeIf { it > 0L } ?: System.currentTimeMillis()
+                effectiveSettings = applySyncedSettingsJson(currentLocalSettings, fallbackCandidate.getJSONObject("settings"))
+                effectiveUpdatedAt = remoteTs
+                saveSettingsWithTimestamp(effectiveSettings, effectiveUpdatedAt)
+                appliedFromRemote = true
+            } else if (allowLegacyFallback && remoteProfiles.length() == 0 && remoteRootJson?.optJSONObject("settings") != null) {
+                val legacyObj = remoteRootJson.getJSONObject("settings")
+                val legacyTs = remoteRootJson.optLong("settingsUpdatedAtMs", 0L).takeIf { it > 0L } ?: System.currentTimeMillis()
+                effectiveSettings = applySyncedSettingsJson(currentLocalSettings, legacyObj)
+                effectiveUpdatedAt = legacyTs
+                saveSettingsWithTimestamp(effectiveSettings, effectiveUpdatedAt)
+                appliedFromRemote = true
+            } else {
+                effectiveUpdatedAt = System.currentTimeMillis()
+            }
+        }
+
+        val myTimestamp = if (effectiveUpdatedAt > 0L) effectiveUpdatedAt else System.currentTimeMillis()
+        mergedMap[me.deviceId] = JSONObject().apply {
+            put("deviceId", me.deviceId)
+            put("platform", me.platform)
+            put("formFactor", me.formFactor)
+            put("deviceModel", me.deviceModel)
+            put("updatedAtMs", myTimestamp)
+            put("settings", serializePortableSettings(effectiveSettings))
+        }
+
+        val outObj = JSONObject().apply {
+            mergedMap.forEach { (k, v) -> put(k, v) }
+        }
+        saveCachedDeviceSettingsProfilesJson(outObj)
+
+        DeviceSettingsMergeResult(
+            effectiveSettings = effectiveSettings,
+            effectiveUpdatedAtMs = myTimestamp,
+            appliedFromRemote = appliedFromRemote,
+            mergedProfilesJson = outObj,
+        )
     }
 }

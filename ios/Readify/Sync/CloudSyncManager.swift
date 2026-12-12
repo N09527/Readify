@@ -183,6 +183,7 @@ final class CloudSyncManager {
         var matchedRemoteIds: Set<String> = []
 
         // Step A: Reconcile local books against remote records
+        var pendingBookUploads: [(book: BookItem, localURL: URL, remoteFileName: String)] = []
         for local in localBooks {
             if let remoteMatch = findMatchingRemoteBook(local: local, remoteBooks: remoteBooks, alreadyMatchedIds: matchedRemoteIds) {
                 matchedRemoteIds.insert(remoteMatch.id)
@@ -211,17 +212,7 @@ final class CloudSyncManager {
                     if !remoteBookFileSet.contains(remoteFileName) {
                         let localURL = repository.resolveBookFileURL(local)
                         if fm.fileExists(atPath: localURL.path) {
-                            await onProgress("正在上傳書檔：\(merged.title)…")
-                            do {
-                                try await client.uploadFile(
-                                    remotePath: "\(Self.booksSubfolder)/\(remoteFileName)",
-                                    sourceURL: localURL,
-                                    contentType: "application/octet-stream"
-                                )
-                                uploadedBooks += 1
-                            } catch {
-                                errors.append("上傳「\(merged.title)」失敗：\(error.localizedDescription)")
-                            }
+                            pendingBookUploads.append((merged, localURL, remoteFileName))
                         }
                     }
                 }
@@ -232,35 +223,41 @@ final class CloudSyncManager {
                     if !remoteBookFileSet.contains(remoteFileName) {
                         let localURL = repository.resolveBookFileURL(local)
                         if fm.fileExists(atPath: localURL.path) {
-                            await onProgress("正在上傳書檔：\(local.title)…")
-                            do {
-                                try await client.uploadFile(
-                                    remotePath: "\(Self.booksSubfolder)/\(remoteFileName)",
-                                    sourceURL: localURL,
-                                    contentType: "application/octet-stream"
-                                )
-                                uploadedBooks += 1
-                            } catch {
-                                errors.append("上傳「\(local.title)」失敗：\(error.localizedDescription)")
-                            }
+                            pendingBookUploads.append((local, localURL, remoteFileName))
                         }
                     }
                 }
             }
         }
 
+        let totalUploads = pendingBookUploads.count
+        for (idx, item) in pendingBookUploads.enumerated() {
+            await onProgress("正在上傳書檔 (\(idx + 1) / \(totalUploads))：\(item.book.title)…")
+            do {
+                try await client.uploadFile(
+                    remotePath: "\(Self.booksSubfolder)/\(item.remoteFileName)",
+                    sourceURL: item.localURL,
+                    contentType: "application/octet-stream"
+                )
+                uploadedBooks += 1
+            } catch {
+                errors.append("上傳「\(item.book.title)」失敗：\(error.localizedDescription)")
+            }
+        }
+
         // Step B: Download remote-only books (if effectiveSyncBookFiles is enabled)
         let unmatchedRemoteBooks = remoteBooks.filter { !matchedRemoteIds.contains($0.id) }
         var preservedRemoteOnlyRecords: [RemoteBookRecord] = []
+        let totalDownloads = unmatchedRemoteBooks.count
 
-        for remote in unmatchedRemoteBooks {
+        for (dlIdx, remote) in unmatchedRemoteBooks.enumerated() {
             if effectiveSyncBookFiles {
                 let safeExt = remote.ext.isEmpty ? remote.format.rawValue.lowercased() : remote.ext
                 let remoteFileName = remote.remoteFileName.isEmpty ? "\(remote.id).\(safeExt)" : remote.remoteFileName
                 let relBookPath = "Books/\(remote.id).\(safeExt)"
                 let destURL = repository.booksDir.appendingPathComponent("\(remote.id).\(safeExt)")
 
-                await onProgress("正在從雲端下載：\(remote.title)…")
+                await onProgress("正在從雲端下載 (\(dlIdx + 1) / \(totalDownloads))：\(remote.title)…")
                 do {
                     let downloaded = try await client.downloadFile(
                         remotePath: "\(Self.booksSubfolder)/\(remoteFileName)",
@@ -335,16 +332,14 @@ final class CloudSyncManager {
         }
         let mergedBookmarks = bookmarkMap.values.sorted { $0.createdAt > $1.createdAt }
 
-        // Step D: Optionally merge ReaderSettings (preserving device-local font paths & shelfCoverSize)
-        var effectiveSettings = localSettings
-        var effectiveSettingsUpdatedAt = localSettingsUpdatedAt
-        var settingsSynced = false
-        if config.syncReaderSettings, let remoteSettingsObj, remoteSettingsUpdatedAt > localSettingsUpdatedAt {
-            effectiveSettings = repository.applySyncedSettingsJson(local: localSettings, obj: remoteSettingsObj)
-            effectiveSettingsUpdatedAt = remoteSettingsUpdatedAt
-            repository.saveSettingsWithTimestamp(effectiveSettings, timestampMs: effectiveSettingsUpdatedAt)
-            settingsSynced = true
-        }
+        // Step D: Per-device / per-platform ReaderSettings sync (auto-identifies this device without sharing settings across distinct devices)
+        let deviceSettingsMerge = repository.resolveAndMergeDeviceSettingsProfiles(
+            remoteRootJson: remoteJson,
+            syncEnabled: config.syncReaderSettings,
+            allowLegacyFallback: false
+        )
+        let effectiveSettingsUpdatedAt = deviceSettingsMerge.effectiveUpdatedAtMs
+        let settingsSynced = deviceSettingsMerge.appliedFromRemote
 
         // Step E: Merge Online Extension Works & Per-Chapter Progress
         let (mergedOnlineWorks, mergedDeletedOnlineKeys) = mergeOnlineWorks(
@@ -459,7 +454,7 @@ final class CloudSyncManager {
             deletedOnlineWorkKeys: mergedDeletedOnlineKeys,
             folderTimestamps: mergedSavedFolders,
             deletedFolderTimestamps: mergedDeletedFolders,
-            settings: config.syncReaderSettings ? effectiveSettings : nil,
+            deviceSettingsProfiles: deviceSettingsMerge.mergedProfilesDict,
             settingsUpdatedAtMs: effectiveSettingsUpdatedAt,
             extensionsBackup: mergedExtensionsObj
         )
@@ -917,7 +912,7 @@ final class CloudSyncManager {
         deletedOnlineWorkKeys: Set<String>,
         folderTimestamps: [String: Int64],
         deletedFolderTimestamps: [String: Int64],
-        settings: ReaderSettings?,
+        deviceSettingsProfiles: [String: [String: Any]]? = nil,
         settingsUpdatedAtMs: Int64,
         extensionsBackup: [String: Any]? = nil
     ) -> [String: Any] {
@@ -1037,8 +1032,8 @@ final class CloudSyncManager {
             "deletedFolderTimestamps": cleanDelFolderTs,
             "settingsUpdatedAtMs": settingsUpdatedAtMs
         ]
-        if let settings {
-            root["settings"] = repository.serializePortableSettings(settings)
+        if let deviceSettingsProfiles, !deviceSettingsProfiles.isEmpty {
+            root["deviceSettingsProfiles"] = deviceSettingsProfiles
         }
         if let extensionsBackup {
             root["extensionsBackup"] = extensionsBackup
@@ -1111,7 +1106,7 @@ final class CloudSyncManager {
             deletedOnlineWorkKeys: OnlineLibraryStore.shared.getDeletedWorkKeys(),
             folderTimestamps: repository.loadSavedFolderTimestamps(),
             deletedFolderTimestamps: repository.loadDeletedFolderTimestamps(),
-            settings: repository.loadSettings(),
+            deviceSettingsProfiles: repository.buildLocalBackupDeviceProfilesDict(),
             settingsUpdatedAtMs: max(repository.loadSettingsUpdatedAtMs(), BookItem.nowMs()),
             extensionsBackup: extDict
         )
@@ -1358,11 +1353,12 @@ final class CloudSyncManager {
             bmMap[copy.id] = copy
         }
 
-        // Merge Settings
-        if let sObj = backupJson["settings"] as? [String: Any] {
-            let updatedSettings = repository.applySyncedSettingsJson(local: repository.loadSettings(), obj: sObj)
-            repository.saveSettings(updatedSettings)
-        }
+        // Merge Per-Device / Per-Platform Settings Profile (auto-matches this device; falls back to legacy backup settings only when no device profiles exist)
+        _ = repository.resolveAndMergeDeviceSettingsProfiles(
+            remoteRootJson: backupJson,
+            syncEnabled: true,
+            allowLegacyFallback: true
+        )
 
         // Merge Online Works & Folders
         let (mergedOnline, mergedDeletedOnline) = mergeOnlineWorks(

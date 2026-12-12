@@ -703,8 +703,8 @@ struct CloudSyncScreen: View {
             Divider().overlay(p.border)
 
             syncToggleRow(
-                title: "同步排版與閱讀設定",
-                subtitle: "同步字級、行距、邊界、主題與點擊區域（保留各裝置本機字體與書封大小）",
+                title: "依裝置獨立備份排版與閱讀設定",
+                subtitle: "自動辨識不同裝置與平台並各自記憶專屬字級、邊界、主題與排版，變更設定後自動於背景同步",
                 isOn: Binding(
                     get: { config.syncReaderSettings },
                     set: { val in var c = config; c.syncReaderSettings = val; updateConfig(c) }

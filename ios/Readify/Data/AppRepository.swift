@@ -1,5 +1,21 @@
 import CryptoKit
 import Foundation
+import Security
+import UIKit
+
+struct DeviceSettingsIdentity: Equatable {
+    let deviceId: String
+    let platform: String
+    let formFactor: String
+    let deviceModel: String
+}
+
+struct DeviceSettingsMergeResult {
+    let effectiveSettings: ReaderSettings
+    let effectiveUpdatedAtMs: Int64
+    let appliedFromRemote: Bool
+    let mergedProfilesDict: [String: [String: Any]]
+}
 
 final class AppRepository: @unchecked Sendable {
     static let shared = AppRepository()
@@ -14,6 +30,8 @@ final class AppRepository: @unchecked Sendable {
     private let settingsJsonURL: URL
     private let cloudSyncConfigURL: URL
     private let syncMetaURL: URL
+    private let deviceIdentityURL: URL
+    private let deviceProfilesCacheURL: URL
     private let ioLock = NSRecursiveLock()
 
     private struct FolderFileCandidate {
@@ -42,6 +60,8 @@ final class AppRepository: @unchecked Sendable {
         self.settingsJsonURL = appSupportDir.appendingPathComponent("reader_settings.json")
         self.cloudSyncConfigURL = appSupportDir.appendingPathComponent("cloud_sync_config.json")
         self.syncMetaURL = appSupportDir.appendingPathComponent("sync_meta.json")
+        self.deviceIdentityURL = appSupportDir.appendingPathComponent("device_identity.json")
+        self.deviceProfilesCacheURL = appSupportDir.appendingPathComponent("device_settings_profiles.json")
     }
 
     // MARK: - Container-Resilient Path Resolution
@@ -1370,6 +1390,7 @@ final class AppRepository: @unchecked Sendable {
             "pdfNightInvert": settings.pdfNightInvert,
             "shelfSortField": settings.shelfSortField.rawValue,
             "shelfSortAscending": settings.shelfSortAscending,
+            "shelfCoverSize": settings.shelfCoverSize.rawValue,
             "tapZones": settings.tapZones.map { $0.rawValue }
         ]
     }
@@ -1408,7 +1429,260 @@ final class AppRepository: @unchecked Sendable {
         if let v = obj["pdfNightInvert"] as? Bool { copy.pdfNightInvert = v }
         if let s = obj["shelfSortField"] as? String, let v = ShelfSortField(rawValue: s) { copy.shelfSortField = v }
         if let v = obj["shelfSortAscending"] as? Bool { copy.shelfSortAscending = v }
+        if let s = obj["shelfCoverSize"] as? String, let v = ShelfCoverSize(rawValue: s) { copy.shelfCoverSize = v }
         copy.tapZones = tapZones
         return copy
+    }
+
+    // MARK: - Per-Device / Per-Platform Layout & Reader Settings Profiles
+
+    private static func hardwareMachineIdentifier() -> String {
+        var sysinfo = utsname()
+        uname(&sysinfo)
+        let machine = withUnsafePointer(to: &sysinfo.machine) { ptr in
+            ptr.withMemoryRebound(to: CChar.self, capacity: 1) {
+                String(validatingUTF8: $0)
+            }
+        }
+        let trimmed = (machine ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "iOS_Device" : trimmed
+    }
+
+    private func loadOrCreatePersistentDeviceRawId() -> String {
+        let service = "com.inkflow.reader.device"
+        let account = "device_profile_id"
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecSuccess,
+           let data = item as? Data,
+           let existing = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !existing.isEmpty {
+            return existing
+        }
+
+        if let data = try? Data(contentsOf: deviceIdentityURL),
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let fileId = (obj["rawId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !fileId.isEmpty {
+            saveRawIdToKeychain(fileId, service: service, account: account)
+            return fileId
+        }
+
+        let generated = UUID().uuidString.lowercased()
+        saveRawIdToKeychain(generated, service: service, account: account)
+        if let fileData = try? JSONSerialization.data(withJSONObject: ["rawId": generated], options: [.prettyPrinted]) {
+            try? fileData.write(to: deviceIdentityURL, options: .atomic)
+        }
+        return generated
+    }
+
+    private func saveRawIdToKeychain(_ value: String, service: String, account: String) {
+        guard let data = value.data(using: .utf8) else { return }
+        let addQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecValueData as String: data
+        ]
+        _ = SecItemAdd(addQuery as CFDictionary, nil)
+    }
+
+    func getDeviceSettingsIdentity() -> DeviceSettingsIdentity {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+
+        let rawId = loadOrCreatePersistentDeviceRawId()
+        let hwMachine = Self.hardwareMachineIdentifier()
+        let isMacApp = ProcessInfo.processInfo.isiOSAppOnMac
+        let isPadHardware = hwMachine.lowercased().hasPrefix("ipad")
+
+        let platform: String
+        let formFactor: String
+        if isMacApp {
+            platform = "macos"
+            formFactor = "desktop"
+        } else if isPadHardware {
+            platform = "ipados"
+            formFactor = "ipad"
+        } else {
+            platform = "ios"
+            formFactor = "iphone"
+        }
+
+        return DeviceSettingsIdentity(
+            deviceId: "\(platform)_\(rawId)",
+            platform: platform,
+            formFactor: formFactor,
+            deviceModel: hwMachine
+        )
+    }
+
+    func loadCachedDeviceSettingsProfiles() -> [String: [String: Any]] {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        guard let data = try? Data(contentsOf: deviceProfilesCacheURL),
+              let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return [:]
+        }
+        var out: [String: [String: Any]] = [:]
+        for (k, v) in raw {
+            if let dict = v as? [String: Any], dict["settings"] is [String: Any] {
+                out[k] = dict
+            }
+        }
+        return out
+    }
+
+    func saveCachedDeviceSettingsProfiles(_ profiles: [String: [String: Any]]) {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        if let data = try? JSONSerialization.data(withJSONObject: profiles, options: [.prettyPrinted]) {
+            try? data.write(to: deviceProfilesCacheURL, options: .atomic)
+        }
+    }
+
+    func buildLocalBackupDeviceProfilesDict() -> [String: [String: Any]] {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        var merged = loadCachedDeviceSettingsProfiles()
+        let me = getDeviceSettingsIdentity()
+        let localTs = loadSettingsUpdatedAtMs()
+        let nowTs = localTs > 0 ? localTs : BookItem.nowMs()
+        merged[me.deviceId] = [
+            "deviceId": me.deviceId,
+            "platform": me.platform,
+            "formFactor": me.formFactor,
+            "deviceModel": me.deviceModel,
+            "updatedAtMs": nowTs,
+            "settings": serializePortableSettings(loadSettings())
+        ]
+        saveCachedDeviceSettingsProfiles(merged)
+        return merged
+    }
+
+    func resolveAndMergeDeviceSettingsProfiles(
+        remoteRootJson: [String: Any]?,
+        syncEnabled: Bool,
+        allowLegacyFallback: Bool = false
+    ) -> DeviceSettingsMergeResult {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+
+        let localCached = loadCachedDeviceSettingsProfiles()
+        var remoteProfiles: [String: [String: Any]] = [:]
+        if let rawRemote = remoteRootJson?["deviceSettingsProfiles"] as? [String: Any] {
+            for (k, v) in rawRemote {
+                if let dict = v as? [String: Any], dict["settings"] is [String: Any] {
+                    remoteProfiles[k] = dict
+                }
+            }
+        }
+
+        var mergedMap: [String: [String: Any]] = [:]
+        let allKeys = Set(localCached.keys).union(remoteProfiles.keys)
+        for key in allKeys where !key.isEmpty {
+            let lObj = localCached[key]
+            let rObj = remoteProfiles[key]
+            if let lObj, let rObj {
+                let lTs = (lObj["updatedAtMs"] as? NSNumber)?.int64Value ?? 0
+                let rTs = (rObj["updatedAtMs"] as? NSNumber)?.int64Value ?? 0
+                mergedMap[key] = (rTs >= lTs) ? rObj : lObj
+            } else if let rObj {
+                mergedMap[key] = rObj
+            } else if let lObj {
+                mergedMap[key] = lObj
+            }
+        }
+
+        let currentLocalSettings = loadSettings()
+        let currentLocalUpdatedAt = loadSettingsUpdatedAtMs()
+        guard syncEnabled else {
+            saveCachedDeviceSettingsProfiles(mergedMap)
+            return DeviceSettingsMergeResult(
+                effectiveSettings: currentLocalSettings,
+                effectiveUpdatedAtMs: currentLocalUpdatedAt,
+                appliedFromRemote: false,
+                mergedProfilesDict: mergedMap
+            )
+        }
+
+        let me = getDeviceSettingsIdentity()
+        var effectiveSettings = currentLocalSettings
+        var effectiveUpdatedAt = currentLocalUpdatedAt
+        var appliedFromRemote = false
+
+        if let exactRemote = remoteProfiles[me.deviceId],
+           let remoteSettingsObj = exactRemote["settings"] as? [String: Any] {
+            let remoteTs = (exactRemote["updatedAtMs"] as? NSNumber)?.int64Value ?? 0
+            if remoteTs > currentLocalUpdatedAt {
+                effectiveSettings = applySyncedSettingsJson(local: currentLocalSettings, obj: remoteSettingsObj)
+                effectiveUpdatedAt = remoteTs
+                saveSettingsWithTimestamp(effectiveSettings, timestampMs: effectiveUpdatedAt)
+                appliedFromRemote = true
+            } else if effectiveUpdatedAt <= 0 {
+                effectiveUpdatedAt = max(remoteTs, BookItem.nowMs())
+            }
+        } else if currentLocalUpdatedAt == 0 {
+            let candidates = remoteProfiles.values.filter { obj in
+                guard obj["settings"] is [String: Any],
+                      let plat = obj["platform"] as? String,
+                      let ff = obj["formFactor"] as? String else { return false }
+                return plat.caseInsensitiveCompare(me.platform) == .orderedSame &&
+                    ff.caseInsensitiveCompare(me.formFactor) == .orderedSame
+            }
+            let exactModelCandidate = candidates
+                .filter { (($0["deviceModel"] as? String) ?? "").caseInsensitiveCompare(me.deviceModel) == .orderedSame }
+                .max { (($0["updatedAtMs"] as? NSNumber)?.int64Value ?? 0) < (($1["updatedAtMs"] as? NSNumber)?.int64Value ?? 0) }
+            let fallbackCandidate = exactModelCandidate ?? candidates.max {
+                (($0["updatedAtMs"] as? NSNumber)?.int64Value ?? 0) < (($1["updatedAtMs"] as? NSNumber)?.int64Value ?? 0)
+            }
+
+            if let fallbackCandidate,
+               let fallbackSettings = fallbackCandidate["settings"] as? [String: Any] {
+                let rawTs = (fallbackCandidate["updatedAtMs"] as? NSNumber)?.int64Value ?? 0
+                let remoteTs = rawTs > 0 ? rawTs : BookItem.nowMs()
+                effectiveSettings = applySyncedSettingsJson(local: currentLocalSettings, obj: fallbackSettings)
+                effectiveUpdatedAt = remoteTs
+                saveSettingsWithTimestamp(effectiveSettings, timestampMs: effectiveUpdatedAt)
+                appliedFromRemote = true
+            } else if allowLegacyFallback,
+                      remoteProfiles.isEmpty,
+                      let legacyObj = remoteRootJson?["settings"] as? [String: Any] {
+                let rawTs = (remoteRootJson?["settingsUpdatedAtMs"] as? NSNumber)?.int64Value ?? 0
+                let legacyTs = rawTs > 0 ? rawTs : BookItem.nowMs()
+                effectiveSettings = applySyncedSettingsJson(local: currentLocalSettings, obj: legacyObj)
+                effectiveUpdatedAt = legacyTs
+                saveSettingsWithTimestamp(effectiveSettings, timestampMs: effectiveUpdatedAt)
+                appliedFromRemote = true
+            } else {
+                effectiveUpdatedAt = BookItem.nowMs()
+            }
+        }
+
+        let myTimestamp = effectiveUpdatedAt > 0 ? effectiveUpdatedAt : BookItem.nowMs()
+        mergedMap[me.deviceId] = [
+            "deviceId": me.deviceId,
+            "platform": me.platform,
+            "formFactor": me.formFactor,
+            "deviceModel": me.deviceModel,
+            "updatedAtMs": myTimestamp,
+            "settings": serializePortableSettings(effectiveSettings)
+        ]
+
+        saveCachedDeviceSettingsProfiles(mergedMap)
+        return DeviceSettingsMergeResult(
+            effectiveSettings: effectiveSettings,
+            effectiveUpdatedAtMs: myTimestamp,
+            appliedFromRemote: appliedFromRemote,
+            mergedProfilesDict: mergedMap
+        )
     }
 }

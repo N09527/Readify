@@ -3,7 +3,9 @@ package com.inkflow.reader.sync
 import com.inkflow.reader.data.AppRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,6 +25,8 @@ class CloudSyncCoordinator private constructor(private val repository: AppReposi
         val lastCompletedVersion: Int = 0,
         val lastCompletedSummary: String? = null,
         val lastTriggerWasManual: Boolean = false,
+        val lastSettingsUpdatedFromRemote: Boolean = false,
+        val lastTriggerWasSilentSettings: Boolean = false,
     )
 
     val syncManager = CloudSyncManager(repository)
@@ -36,6 +40,8 @@ class CloudSyncCoordinator private constructor(private val repository: AppReposi
     private var pendingRun = false
     private var pendingFullBookFiles = false
     private var pendingManual = false
+    private var pendingNonSettingsSync = false
+    private var settingsDebounceJob: Job? = null
 
     fun clearStatusMessage() {
         _state.update { cur ->
@@ -44,27 +50,52 @@ class CloudSyncCoordinator private constructor(private val repository: AppReposi
     }
 
     fun startManualSync(config: CloudSyncConfig) {
+        settingsDebounceJob?.cancel()
         repository.saveCloudSyncConfig(config)
-        enqueueInternal(isManual = true, fullBookFiles = true)
+        enqueueInternal(isManual = true, fullBookFiles = true, isSettingsOnly = false)
     }
 
     fun enqueueAutoSyncIfConfigured(fullBookFiles: Boolean = true): Boolean {
         val cfg = repository.loadCloudSyncConfig()
         if (!cfg.shouldAutoSync) return false
-        enqueueInternal(isManual = false, fullBookFiles = fullBookFiles)
+        enqueueInternal(isManual = false, fullBookFiles = fullBookFiles, isSettingsOnly = false)
         return true
     }
 
-    private fun enqueueInternal(isManual: Boolean, fullBookFiles: Boolean) {
+    /**
+     * Debounces layout & reader setting adjustments and automatically backs up this device's
+     * settings profile in the background.
+     */
+    fun scheduleSettingsAutoSync(debounceMs: Long = 1_600L) {
+        val cfg = repository.loadCloudSyncConfig()
+        if (!cfg.isActiveProviderConfigured || !cfg.syncReaderSettings) return
+        settingsDebounceJob?.cancel()
+        settingsDebounceJob = scope.launch {
+            delay(debounceMs)
+            val latestCfg = repository.loadCloudSyncConfig()
+            if (latestCfg.isActiveProviderConfigured && latestCfg.syncReaderSettings) {
+                enqueueInternal(isManual = false, fullBookFiles = false, isSettingsOnly = true)
+            }
+        }
+    }
+
+    private fun enqueueInternal(isManual: Boolean, fullBookFiles: Boolean, isSettingsOnly: Boolean) {
         var shouldLaunchWorker = false
         synchronized(queueLock) {
             pendingRun = true
             if (fullBookFiles) pendingFullBookFiles = true
             if (isManual) pendingManual = true
+            if (!isSettingsOnly) pendingNonSettingsSync = true
             if (!workerRunning) {
                 workerRunning = true
                 shouldLaunchWorker = true
             }
+        }
+
+        val initialMsg = when {
+            isManual -> "正在開始雲端雙向同步…"
+            isSettingsOnly -> "正在自動備份此裝置的排版與閱讀設定…"
+            else -> "正在背景自動雙向同步…"
         }
 
         _state.update { cur ->
@@ -73,10 +104,8 @@ class CloudSyncCoordinator private constructor(private val repository: AppReposi
                 isError = false,
                 statusMessage = if (cur.isSyncing && !cur.statusMessage.isNullOrBlank()) {
                     cur.statusMessage
-                } else if (isManual) {
-                    "正在開始雲端雙向同步…"
                 } else {
-                    "正在背景自動雙向同步…"
+                    initialMsg
                 }
             )
         }
@@ -92,6 +121,7 @@ class CloudSyncCoordinator private constructor(private val repository: AppReposi
         while (true) {
             val runFullBooks: Boolean
             val runManual: Boolean
+            val runNonSettings: Boolean
             synchronized(queueLock) {
                 if (!pendingRun) {
                     workerRunning = false
@@ -99,9 +129,11 @@ class CloudSyncCoordinator private constructor(private val repository: AppReposi
                 }
                 runFullBooks = pendingFullBookFiles
                 runManual = pendingManual
+                runNonSettings = pendingNonSettingsSync
                 pendingRun = false
                 pendingFullBookFiles = false
                 pendingManual = false
+                pendingNonSettingsSync = false
             }
 
             val currentConfig = repository.loadCloudSyncConfig()
@@ -116,6 +148,7 @@ class CloudSyncCoordinator private constructor(private val repository: AppReposi
                 continue
             }
 
+            val beforeLocalSettingsTs = repository.loadSettingsUpdatedAtMs()
             val syncOverride: Boolean? = if (runFullBooks) null else false
             val result = syncManager.syncNow(
                 config = currentConfig,
@@ -127,10 +160,15 @@ class CloudSyncCoordinator private constructor(private val repository: AppReposi
                     }
                 }
             )
+            val afterLocalSettingsTs = repository.loadSettingsUpdatedAtMs()
+            val remoteUpdatedLocalSettings = afterLocalSettingsTs > beforeLocalSettingsTs
 
             val hasMoreQueued = synchronized(queueLock) { pendingRun }
+            val wasSilentSettingsOnly = !runManual && !runNonSettings && !runFullBooks
+
             result.onSuccess { report ->
                 val hasWarnings = report.errors.isNotEmpty()
+                val transferredFiles = report.uploadedBooks > 0 || report.downloadedBooks > 0
                 val errNote = if (hasWarnings) "\n注意：${report.errors.joinToString("；")}" else ""
                 val msg = "同步完成！${report.toDisplaySummary()}$errNote"
                 _state.update { cur ->
@@ -141,6 +179,8 @@ class CloudSyncCoordinator private constructor(private val repository: AppReposi
                         lastCompletedVersion = cur.lastCompletedVersion + 1,
                         lastCompletedSummary = msg,
                         lastTriggerWasManual = runManual,
+                        lastSettingsUpdatedFromRemote = remoteUpdatedLocalSettings,
+                        lastTriggerWasSilentSettings = wasSilentSettingsOnly && !transferredFiles && !hasWarnings,
                     )
                 }
             }.onFailure { err ->
@@ -153,6 +193,8 @@ class CloudSyncCoordinator private constructor(private val repository: AppReposi
                         lastCompletedVersion = cur.lastCompletedVersion + 1,
                         lastCompletedSummary = errMsg,
                         lastTriggerWasManual = runManual,
+                        lastSettingsUpdatedFromRemote = false,
+                        lastTriggerWasSilentSettings = wasSilentSettingsOnly,
                     )
                 }
             }

@@ -104,7 +104,10 @@ fun main(args: Array<String>) {
         var settings by remember {
             val loaded = repository.loadSettings()
             val normalized = if (loaded.dualPageMode != DualPageMode.AUTO) {
-                loaded.copy(dualPageMode = DualPageMode.AUTO).also { repository.saveSettings(it) }
+                val existingTs = repository.loadSettingsUpdatedAtMs()
+                loaded.copy(dualPageMode = DualPageMode.AUTO).also {
+                    repository.saveSettingsWithTimestamp(it, existingTs)
+                }
             } else loaded
             mutableStateOf(normalized)
         }
@@ -120,7 +123,7 @@ fun main(args: Array<String>) {
                     if (settings.dualPageMode != DualPageMode.AUTO) {
                         val reset = settings.copy(dualPageMode = DualPageMode.AUTO)
                         settings = reset
-                        repository.saveSettings(reset)
+                        repository.saveSettingsWithTimestamp(reset, repository.loadSettingsUpdatedAtMs())
                     }
                 } else if (prev == null) {
                     lastWindowLandscape = nowLandscape
@@ -151,13 +154,17 @@ fun main(args: Array<String>) {
             if (bgSyncState.lastCompletedVersion != observedSyncCompletion) {
                 observedSyncCompletion = bgSyncState.lastCompletedVersion
                 reloadShelfState()
-                settings = repository.loadSettings()
+                if (bgSyncState.lastSettingsUpdatedFromRemote) {
+                    settings = repository.loadSettings()
+                }
                 activeOnlineWork?.let { cur ->
                     onlineRepository.getWork(cur.workKey)?.let { refreshed ->
                         activeOnlineWork = refreshed
                     }
                 }
-                if (!isImporting && !showCloudSync && activeBook == null && activeOnlineReader == null) {
+                if (!bgSyncState.lastTriggerWasSilentSettings &&
+                    !isImporting && !showCloudSync && activeBook == null && activeOnlineReader == null
+                ) {
                     val summary = bgSyncState.lastCompletedSummary
                     if (!summary.isNullOrBlank()) {
                         statusBanner = summary
@@ -169,8 +176,10 @@ fun main(args: Array<String>) {
         }
 
         fun updateAndSaveSettings(next: ReaderSettings) {
+            if (next == settings) return
             settings = next
             repository.saveSettings(next)
+            syncCoordinator.scheduleSettingsAutoSync()
         }
 
         fun formatBatchSummary(prefix: String, res: BatchImportResult): String {
@@ -340,7 +349,7 @@ fun main(args: Array<String>) {
                 exitApplication()
             },
             state = windowState,
-            title = "Readify v1.5.2 — 跨平台電子書與漫畫閱讀器",
+            title = "Readify v1.5.3 — 跨平台電子書與漫畫閱讀器",
             icon = appIconPainter,
             onKeyEvent = { evt ->
                 if (evt.type == KeyEventType.KeyDown && evt.key == Key.DirectionLeft && evt.isAltPressed) {

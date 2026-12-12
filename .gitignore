@@ -36,6 +36,8 @@ dist/
 release-assets/
 
 # Windows / Desktop 產物與暫存
+.kotlin/
+desktop/.kotlin/
 desktop/.gradle/
 desktop/build/
 desktop/app-resources/

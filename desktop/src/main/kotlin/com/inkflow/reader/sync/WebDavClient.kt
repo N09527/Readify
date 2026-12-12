@@ -279,7 +279,7 @@ class WebDavClient(private val config: WebDavConfig) : CloudStorageClient {
             val headerSb = StringBuilder()
             headerSb.append("$method $reqPath HTTP/1.1\r\n")
             headerSb.append("Host: $hostHeader\r\n")
-            headerSb.append("User-Agent: Readify/1.5.2\r\n")
+            headerSb.append("User-Agent: Readify/1.5.3\r\n")
             authHeader()?.let { headerSb.append("Authorization: $it\r\n") }
             for ((k, v) in extraHeaders) {
                 headerSb.append("$k: $v\r\n")

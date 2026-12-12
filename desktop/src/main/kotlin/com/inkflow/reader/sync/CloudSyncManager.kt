@@ -145,6 +145,7 @@ class CloudSyncManager(private val repository: AppRepository) {
                 val bookIdRemap = mutableMapOf<String, String>()
                 val mergedBooks = mutableListOf<BookItem>()
                 val matchedRemoteIds = mutableSetOf<String>()
+                val pendingBookUploads = mutableListOf<Triple<BookItem, File, String>>()
 
                 for (local in localBooks) {
                     val remoteMatch = findMatchingRemoteBook(local, remoteBooks, matchedRemoteIds)
@@ -174,10 +175,7 @@ class CloudSyncManager(private val repository: AppRepository) {
                             if (remoteFileName !in existingRemoteBookFiles) {
                                 val localFile = File(merged.localPath)
                                 if (localFile.exists()) {
-                                    onProgress("正在上傳書檔：${merged.title}…")
-                                    client.uploadFile("$BOOKS_SUBFOLDER/$remoteFileName", localFile)
-                                        .onSuccess { uploadedBooks++ }
-                                        .onFailure { errors.add("上傳「${merged.title}」失敗：${it.message}") }
+                                    pendingBookUploads.add(Triple(merged, localFile, remoteFileName))
                                 }
                             }
                         }
@@ -188,26 +186,32 @@ class CloudSyncManager(private val repository: AppRepository) {
                             if (remoteFileName !in existingRemoteBookFiles) {
                                 val localFile = File(local.localPath)
                                 if (localFile.exists()) {
-                                    onProgress("正在上傳書檔：${local.title}…")
-                                    client.uploadFile("$BOOKS_SUBFOLDER/$remoteFileName", localFile)
-                                        .onSuccess { uploadedBooks++ }
-                                        .onFailure { errors.add("上傳「${local.title}」失敗：${it.message}") }
+                                    pendingBookUploads.add(Triple(local, localFile, remoteFileName))
                                 }
                             }
                         }
                     }
                 }
 
+                val totalUploads = pendingBookUploads.size
+                pendingBookUploads.forEachIndexed { idx, (bookItem, localFile, remoteFileName) ->
+                    onProgress("正在上傳書檔 (${idx + 1} / $totalUploads)：${bookItem.title}…")
+                    client.uploadFile("$BOOKS_SUBFOLDER/$remoteFileName", localFile)
+                        .onSuccess { uploadedBooks++ }
+                        .onFailure { errors.add("上傳「${bookItem.title}」失敗：${it.message}") }
+                }
+
                 val unmatchedRemoteBooks = remoteBooks.filter { it.id !in matchedRemoteIds }
                 val preservedRemoteOnlyRecords = mutableListOf<RemoteBookRecord>()
+                val totalDownloads = unmatchedRemoteBooks.size
 
-                for (remote in unmatchedRemoteBooks) {
+                unmatchedRemoteBooks.forEachIndexed { dlIdx, remote ->
                     if (effectiveSyncBookFiles) {
                         val remoteFileName = remote.remoteFileName.ifBlank {
                             "${remote.id}.${remote.ext.ifBlank { remote.format.name.lowercase() }}"
                         }
                         val destFile = File(repository.getBooksDir(), "${remote.id}.${remote.ext.ifBlank { remote.format.name.lowercase() }}")
-                        onProgress("正在從雲端下載：${remote.title}…")
+                        onProgress("正在從雲端下載 (${dlIdx + 1} / $totalDownloads)：${remote.title}…")
                         val dlRes = client.downloadFile("$BOOKS_SUBFOLDER/$remoteFileName", destFile)
                         val downloaded = dlRes.getOrDefault(false)
                         if (dlRes.isFailure) {
@@ -273,15 +277,13 @@ class CloudSyncManager(private val repository: AppRepository) {
                 }
                 val mergedBookmarks = bookmarkMap.values.sortedByDescending { it.createdAt }
 
-                var effectiveSettings = localSettings
-                var effectiveSettingsUpdatedAt = localSettingsUpdatedAt
-                var settingsSynced = false
-                if (config.syncReaderSettings && remoteSettingsObj != null && remoteSettingsUpdatedAt > localSettingsUpdatedAt) {
-                    effectiveSettings = repository.applySyncedSettingsJson(localSettings, remoteSettingsObj)
-                    effectiveSettingsUpdatedAt = remoteSettingsUpdatedAt
-                    repository.saveSettingsWithTimestamp(effectiveSettings, effectiveSettingsUpdatedAt)
-                    settingsSynced = true
-                }
+                val deviceSettingsMerge = repository.resolveAndMergeDeviceSettingsProfiles(
+                    remoteRootJson = remoteJson,
+                    syncEnabled = config.syncReaderSettings,
+                    allowLegacyFallback = false,
+                )
+                val effectiveSettingsUpdatedAt = deviceSettingsMerge.effectiveUpdatedAtMs
+                val settingsSynced = deviceSettingsMerge.appliedFromRemote
 
                 val (mergedOnlineWorks, mergedDeletedOnlineKeys) = mergeOnlineWorks(
                     localWorks = localOnlineWorks,
@@ -367,7 +369,7 @@ class CloudSyncManager(private val repository: AppRepository) {
                     deletedOnlineWorkKeys = mergedDeletedOnlineKeys,
                     folderTimestamps = mergedSavedFolders,
                     deletedFolderTimestamps = mergedDeletedFolders,
-                    settings = if (config.syncReaderSettings) effectiveSettings else null,
+                    deviceSettingsProfiles = deviceSettingsMerge.mergedProfilesJson,
                     settingsUpdatedAtMs = effectiveSettingsUpdatedAt,
                     extensionsBackup = mergedExtensionsObj
                 )
@@ -434,7 +436,7 @@ class CloudSyncManager(private val repository: AppRepository) {
                     deletedOnlineWorkKeys = onlineRepo.getDeletedWorkKeys(),
                     folderTimestamps = repository.loadSavedFolderTimestamps(),
                     deletedFolderTimestamps = repository.loadDeletedFolderTimestamps(),
-                    settings = repository.loadSettings(),
+                    deviceSettingsProfiles = repository.buildLocalBackupDeviceProfilesJson(),
                     settingsUpdatedAtMs = repository.loadSettingsUpdatedAtMs().coerceAtLeast(System.currentTimeMillis()),
                     extensionsBackup = extJson
                 )
@@ -630,10 +632,11 @@ class CloudSyncManager(private val repository: AppRepository) {
                         }
                     }
 
-                    backupJson.optJSONObject("settings")?.let { sObj ->
-                        val updatedSettings = repository.applySyncedSettingsJson(repository.loadSettings(), sObj)
-                        repository.saveSettings(updatedSettings)
-                    }
+                    repository.resolveAndMergeDeviceSettingsProfiles(
+                        remoteRootJson = backupJson,
+                        syncEnabled = true,
+                        allowLegacyFallback = true,
+                    )
 
                     val (mergedOnline, mergedDeletedOnline) = mergeOnlineWorks(
                         localWorks = onlineRepo.getAllWorks(),
@@ -1080,7 +1083,7 @@ class CloudSyncManager(private val repository: AppRepository) {
         deletedOnlineWorkKeys: Set<String>,
         folderTimestamps: Map<String, Long>,
         deletedFolderTimestamps: Map<String, Long>,
-        settings: ReaderSettings?,
+        deviceSettingsProfiles: JSONObject? = null,
         settingsUpdatedAtMs: Long,
         extensionsBackup: JSONObject? = null
     ): JSONObject {
@@ -1202,8 +1205,8 @@ class CloudSyncManager(private val repository: AppRepository) {
             put("folderTimestamps", folderTsObj)
             put("deletedFolderTimestamps", delFolderTsObj)
             put("settingsUpdatedAtMs", settingsUpdatedAtMs)
-            if (settings != null) {
-                put("settings", repository.serializePortableSettings(settings))
+            if (deviceSettingsProfiles != null && deviceSettingsProfiles.length() > 0) {
+                put("deviceSettingsProfiles", deviceSettingsProfiles)
             }
             if (extensionsBackup != null) {
                 put("extensionsBackup", extensionsBackup)

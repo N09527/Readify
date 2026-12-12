@@ -15,6 +15,8 @@ final class CloudSyncCoordinator: ObservableObject {
     @Published private(set) var lastCompletedVersion: Int = 0
     @Published private(set) var lastCompletedSummary: String? = nil
     @Published private(set) var lastTriggerWasManual: Bool = false
+    @Published private(set) var lastSettingsUpdatedFromRemote: Bool = false
+    @Published private(set) var lastTriggerWasSilentSettings: Bool = false
 
     private let repository = AppRepository.shared
 
@@ -22,8 +24,10 @@ final class CloudSyncCoordinator: ObservableObject {
     private var pendingRun = false
     private var pendingFullBookFiles = false
     private var pendingManual = false
+    private var pendingNonSettingsSync = false
     private var resumeOnForeground = false
     private var activeBgTaskId: UIBackgroundTaskIdentifier = .invalid
+    private var settingsDebounceTask: Task<Void, Never>?
 
     private init() {}
 
@@ -34,16 +38,33 @@ final class CloudSyncCoordinator: ObservableObject {
     }
 
     func startManualSync(config: CloudSyncConfig) {
+        settingsDebounceTask?.cancel()
         repository.saveCloudSyncConfig(config)
-        enqueueInternal(isManual: true, fullBookFiles: true)
+        enqueueInternal(isManual: true, fullBookFiles: true, isSettingsOnly: false)
     }
 
     @discardableResult
     func enqueueAutoSyncIfConfigured(fullBookFiles: Bool = true) -> Bool {
         let cfg = repository.loadCloudSyncConfig()
         guard cfg.shouldAutoSync else { return false }
-        enqueueInternal(isManual: false, fullBookFiles: fullBookFiles)
+        enqueueInternal(isManual: false, fullBookFiles: fullBookFiles, isSettingsOnly: false)
         return true
+    }
+
+    /// Debounces layout & reader setting changes (e.g. font size / margin sliders) and
+    /// automatically backs up this device's settings profile in the background.
+    func scheduleSettingsAutoSync(debounceNanoseconds: UInt64 = 1_600_000_000) {
+        let cfg = repository.loadCloudSyncConfig()
+        guard cfg.isActiveProviderConfigured && cfg.syncReaderSettings else { return }
+        settingsDebounceTask?.cancel()
+        settingsDebounceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: debounceNanoseconds)
+            guard !Task.isCancelled, let self else { return }
+            let latestCfg = self.repository.loadCloudSyncConfig()
+            if latestCfg.isActiveProviderConfigured && latestCfg.syncReaderSettings {
+                self.enqueueInternal(isManual: false, fullBookFiles: false, isSettingsOnly: true)
+            }
+        }
     }
 
     func handleAppBecameActive() {
@@ -53,14 +74,21 @@ final class CloudSyncCoordinator: ObservableObject {
         }
     }
 
-    private func enqueueInternal(isManual: Bool, fullBookFiles: Bool) {
+    private func enqueueInternal(isManual: Bool, fullBookFiles: Bool, isSettingsOnly: Bool) {
         pendingRun = true
         if fullBookFiles { pendingFullBookFiles = true }
         if isManual { pendingManual = true }
+        if !isSettingsOnly { pendingNonSettingsSync = true }
 
         isError = false
         if !isSyncing || (statusMessage ?? "").isEmpty {
-            statusMessage = isManual ? "準備開始雙向同步…" : "正在背景自動雙向同步…"
+            if isManual {
+                statusMessage = "準備開始雙向同步…"
+            } else if isSettingsOnly {
+                statusMessage = "正在自動備份此裝置的排版與閱讀設定…"
+            } else {
+                statusMessage = "正在背景自動雙向同步…"
+            }
         }
         isSyncing = true
 
@@ -101,9 +129,11 @@ final class CloudSyncCoordinator: ObservableObject {
             beginOSBackgroundTaskIfNeeded()
             let runFullBooks = pendingFullBookFiles
             let runManual = pendingManual
+            let runNonSettings = pendingNonSettingsSync
             pendingRun = false
             pendingFullBookFiles = false
             pendingManual = false
+            pendingNonSettingsSync = false
 
             let currentConfig = repo.loadCloudSyncConfig()
             guard currentConfig.isActiveProviderConfigured else {
@@ -113,6 +143,7 @@ final class CloudSyncCoordinator: ObservableObject {
                 continue
             }
 
+            let beforeLocalSettingsTs = repo.loadSettingsUpdatedAtMs()
             let syncOverride: Bool? = runFullBooks ? nil : false
             let syncResult: Result<SyncReport, Error> = await Task.detached(priority: .utility) {
                 let manager = CloudSyncManager(repository: repo)
@@ -133,10 +164,15 @@ final class CloudSyncCoordinator: ObservableObject {
                 }
             }.value
 
+            let afterLocalSettingsTs = repo.loadSettingsUpdatedAtMs()
+            let remoteUpdatedLocalSettings = afterLocalSettingsTs > beforeLocalSettingsTs
             let hasMore = pendingRun
+            let wasSilentSettingsOnly = !runManual && !runNonSettings && !runFullBooks
+
             switch syncResult {
             case .success(let report):
                 let hasWarnings = !report.errors.isEmpty
+                let transferredFiles = report.uploadedBooks > 0 || report.downloadedBooks > 0
                 let msg: String
                 if !hasWarnings {
                     msg = "同步完成！\(report.toDisplaySummary())"
@@ -149,6 +185,8 @@ final class CloudSyncCoordinator: ObservableObject {
                 statusMessage = hasMore ? "正在接續同步最新變更…" : msg
                 lastCompletedSummary = msg
                 lastTriggerWasManual = runManual
+                lastSettingsUpdatedFromRemote = remoteUpdatedLocalSettings
+                lastTriggerWasSilentSettings = wasSilentSettingsOnly && !transferredFiles && !hasWarnings
                 lastCompletedVersion += 1
 
             case .failure(let error):
@@ -158,6 +196,8 @@ final class CloudSyncCoordinator: ObservableObject {
                 statusMessage = hasMore ? "正在重試最新同步佇列…" : errMsg
                 lastCompletedSummary = errMsg
                 lastTriggerWasManual = runManual
+                lastSettingsUpdatedFromRemote = false
+                lastTriggerWasSilentSettings = wasSilentSettingsOnly
                 lastCompletedVersion += 1
             }
         }

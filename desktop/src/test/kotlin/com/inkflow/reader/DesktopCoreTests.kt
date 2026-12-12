@@ -202,4 +202,97 @@ class DesktopCoreTests {
             "online_6b1a"
         })
     }
+
+    @Test
+    fun `per-device and per-platform layout settings backup isolates distinct devices and auto-matches reinstalling device`(@TempDir tempDir: File) {
+        val phoneId = AppRepository.DeviceSettingsIdentity(
+            deviceId = "android_pixel9_abc123",
+            platform = "android",
+            formFactor = "phone",
+            deviceModel = "Google Pixel 9"
+        )
+        val ipadId = AppRepository.DeviceSettingsIdentity(
+            deviceId = "ipados_ipadpro_def456",
+            platform = "ipados",
+            formFactor = "ipad",
+            deviceModel = "iPad14,5"
+        )
+        val pcId = AppRepository.DeviceSettingsIdentity(
+            deviceId = "windows_workstation_789xyz",
+            platform = "windows",
+            formFactor = "desktop",
+            deviceModel = "Windows 11 (STUDY-PC)"
+        )
+
+        val repoPhone = AppRepository(File(tempDir, "phone1").apply { mkdirs() }, File(tempDir, "c1").apply { mkdirs() }, phoneId)
+        val repoIpad = AppRepository(File(tempDir, "ipad1").apply { mkdirs() }, File(tempDir, "c2").apply { mkdirs() }, ipadId)
+        val repoPc = AppRepository(File(tempDir, "pc1").apply { mkdirs() }, File(tempDir, "c3").apply { mkdirs() }, pcId)
+
+        // 1. Android Phone customizes compact phone layout (17sp, narrow margins, E-Ink off)
+        repoPhone.saveSettings(
+            ReaderSettings(
+                fontSizeSp = 17f,
+                marginHorizontalDp = 14f,
+                eInkMode = false,
+                shelfCoverSize = ShelfCoverSize.COMPACT
+            )
+        )
+        val cloudAfterPhone = org.json.JSONObject().apply {
+            val res = repoPhone.resolveAndMergeDeviceSettingsProfiles(null, syncEnabled = true)
+            put("deviceSettingsProfiles", res.mergedProfilesJson)
+        }
+
+        // 2. iPad customizes tablet layout (24sp, wide margins, vertical writing) and syncs against cloud
+        repoIpad.saveSettings(
+            ReaderSettings(
+                fontSizeSp = 24f,
+                marginHorizontalDp = 36f,
+                writingMode = WritingMode.VERTICAL,
+                shelfCoverSize = ShelfCoverSize.LARGE
+            )
+        )
+        val ipadMerge = repoIpad.resolveAndMergeDeviceSettingsProfiles(cloudAfterPhone, syncEnabled = true)
+        assertFalse(ipadMerge.appliedFromRemote, "iPad must NOT be overwritten by Android phone settings")
+        assertEquals(24f, repoIpad.loadSettings().fontSizeSp, 0.01f)
+        val cloudAfterIpad = org.json.JSONObject().apply {
+            put("deviceSettingsProfiles", ipadMerge.mergedProfilesJson)
+        }
+
+        // 3. Windows PC customizes dark desktop layout (21sp) and syncs
+        repoPc.saveSettings(
+            ReaderSettings(
+                fontSizeSp = 21f,
+                appThemeMode = AppThemeMode.DARK,
+                marginHorizontalDp = 42f
+            )
+        )
+        val pcMerge = repoPc.resolveAndMergeDeviceSettingsProfiles(cloudAfterIpad, syncEnabled = true)
+        assertFalse(pcMerge.appliedFromRemote, "Windows PC must NOT be overwritten by iPad or Phone settings")
+        val sharedCloud = org.json.JSONObject().apply {
+            put("deviceSettingsProfiles", pcMerge.mergedProfilesJson)
+        }
+        assertEquals(3, sharedCloud.getJSONObject("deviceSettingsProfiles").length(), "Cloud must retain all 3 devices' profiles")
+
+        // 4. Reinstalling Readify on the exact same Android Phone auto-recognizes deviceId and restores 17sp + COMPACT cover
+        val reinstalledPhone = AppRepository(File(tempDir, "phone_reinstall").apply { mkdirs() }, File(tempDir, "c4").apply { mkdirs() }, phoneId)
+        val phoneRestore = reinstalledPhone.resolveAndMergeDeviceSettingsProfiles(sharedCloud, syncEnabled = true)
+        assertTrue(phoneRestore.appliedFromRemote)
+        assertEquals(17f, reinstalledPhone.loadSettings().fontSizeSp, 0.01f)
+        assertEquals(14f, reinstalledPhone.loadSettings().marginHorizontalDp, 0.01f)
+        assertEquals(ShelfCoverSize.COMPACT, reinstalledPhone.loadSettings().shelfCoverSize)
+
+        // 5. Factory-reset iPad (new deviceId, same platform=ipados + formFactor=ipad) auto-matches iPad profile, NOT phone or PC!
+        val factoryResetIpadId = AppRepository.DeviceSettingsIdentity(
+            deviceId = "ipados_new_uuid_after_reset",
+            platform = "ipados",
+            formFactor = "ipad",
+            deviceModel = "iPad14,5"
+        )
+        val resetIpadRepo = AppRepository(File(tempDir, "ipad_reset").apply { mkdirs() }, File(tempDir, "c5").apply { mkdirs() }, factoryResetIpadId)
+        val ipadFallbackRestore = resetIpadRepo.resolveAndMergeDeviceSettingsProfiles(sharedCloud, syncEnabled = true)
+        assertTrue(ipadFallbackRestore.appliedFromRemote)
+        assertEquals(24f, resetIpadRepo.loadSettings().fontSizeSp, 0.01f)
+        assertEquals(WritingMode.VERTICAL, resetIpadRepo.loadSettings().writingMode)
+        assertEquals(ShelfCoverSize.LARGE, resetIpadRepo.loadSettings().shelfCoverSize)
+    }
 }

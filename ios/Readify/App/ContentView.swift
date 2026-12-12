@@ -36,6 +36,13 @@ struct ContentView: View {
         savedFolders = repository.loadSavedFolders()
     }
 
+    private func applyUserSettingsChange(_ updated: ReaderSettings) {
+        guard updated != settings else { return }
+        settings = updated
+        repository.saveSettings(updated)
+        syncCoordinator.scheduleSettingsAutoSync()
+    }
+
     var body: some View {
         ZStack {
             Group {
@@ -46,8 +53,7 @@ struct ContentView: View {
                         repository: repository,
                         settings: settings,
                         onSettingsChange: { updated in
-                            settings = updated
-                            repository.saveSettings(updated)
+                            applyUserSettingsChange(updated)
                         },
                         onMenuVisibilityChange: { vis in
                             isReaderMenuVisible = vis
@@ -84,8 +90,7 @@ struct ContentView: View {
                             guard settings.shelfCoverSize != newSize else { return }
                             var updated = settings
                             updated.shelfCoverSize = newSize
-                            settings = updated
-                            repository.saveSettings(updated)
+                            applyUserSettingsChange(updated)
                         },
                         onOpenWork: { work in
                             activeOnlineWork = work
@@ -143,14 +148,12 @@ struct ContentView: View {
                             repository: repository,
                             settings: settings,
                             onSettingsChange: { updated in
-                                settings = updated
-                                repository.saveSettings(updated)
+                                applyUserSettingsChange(updated)
                             },
                             onSwitchToPdfReflow: current.format == .PDF ? {
                                 var updated = settings
                                 updated.pdfReflowMode = true
-                                settings = updated
-                                repository.saveSettings(updated)
+                                applyUserSettingsChange(updated)
                             } : nil,
                             onMenuVisibilityChange: { vis in
                                 isReaderMenuVisible = vis
@@ -166,8 +169,7 @@ struct ContentView: View {
                             settings: settings,
                             fontScanVersion: fontScanVersion,
                             onSettingsChange: { updated in
-                                settings = updated
-                                repository.saveSettings(updated)
+                                applyUserSettingsChange(updated)
                             },
                             onImportFontFiles: {
                                 activePicker = .fontFiles
@@ -178,8 +180,7 @@ struct ContentView: View {
                             onSwitchBackToPdfOriginal: current.format == .PDF ? {
                                 var updated = settings
                                 updated.pdfReflowMode = false
-                                settings = updated
-                                repository.saveSettings(updated)
+                                applyUserSettingsChange(updated)
                             } : nil,
                             onMenuVisibilityChange: { vis in
                                 isReaderMenuVisible = vis
@@ -285,20 +286,17 @@ struct ContentView: View {
                             var updated = settings
                             updated.shelfSortField = field
                             updated.shelfSortAscending = asc
-                            settings = updated
-                            repository.saveSettings(updated)
+                            applyUserSettingsChange(updated)
                         },
                         onCoverSizeChange: { newSize in
                             guard settings.shelfCoverSize != newSize else { return }
                             var updated = settings
                             updated.shelfCoverSize = newSize
-                            settings = updated
-                            repository.saveSettings(updated)
+                            applyUserSettingsChange(updated)
                         },
                         onAppThemeChange: { newMode, newEInk in
                             let updated = settings.applyingAppTheme(newMode, eInk: newEInk)
-                            settings = updated
-                            repository.saveSettings(updated)
+                            applyUserSettingsChange(updated)
                         },
                         onOpenCloudSync: {
                             showCloudSync = true
@@ -358,7 +356,7 @@ struct ContentView: View {
             var loadedSettings = repository.loadSettings()
             if loadedSettings.dualPageMode != .AUTO {
                 loadedSettings.dualPageMode = .AUTO
-                repository.saveSettings(loadedSettings)
+                repository.saveSettingsWithTimestamp(loadedSettings, timestampMs: repository.loadSettingsUpdatedAtMs())
             }
             settings = loadedSettings
             Task {
@@ -378,12 +376,15 @@ struct ContentView: View {
         }
         .onChange(of: syncCoordinator.lastCompletedVersion) { _ in
             reloadShelfState()
-            settings = repository.loadSettings()
+            if syncCoordinator.lastSettingsUpdatedFromRemote {
+                settings = repository.loadSettings()
+            }
             if let currentOnline = activeOnlineWork,
                let refreshed = OnlineLibraryStore.shared.getWork(currentOnline.workKey) {
                 activeOnlineWork = refreshed
             }
-            if !isImporting && !showCloudSync && activeBook == nil && activeOnlineReader == nil,
+            if !syncCoordinator.lastTriggerWasSilentSettings &&
+               !isImporting && !showCloudSync && activeBook == nil && activeOnlineReader == nil,
                let summary = syncCoordinator.lastCompletedSummary {
                 importStatus = summary
                 Task {
@@ -424,7 +425,7 @@ struct ContentView: View {
                                 var reset = settings
                                 reset.dualPageMode = .AUTO
                                 settings = reset
-                                repository.saveSettings(reset)
+                                repository.saveSettingsWithTimestamp(reset, timestampMs: repository.loadSettingsUpdatedAtMs())
                             }
                         } else if lastRootLandscape == nil {
                             lastRootLandscape = nowLandscape
@@ -616,8 +617,7 @@ struct ContentView: View {
             if let bookmarkData = try? folderURL.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
                 var updated = settings
                 updated.customFontFolderBookmark = bookmarkData.base64EncodedString()
-                settings = updated
-                repository.saveSettings(updated)
+                applyUserSettingsChange(updated)
                 fontScanVersion += 1
             }
         }

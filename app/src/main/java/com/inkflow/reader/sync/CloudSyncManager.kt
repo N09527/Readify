@@ -155,6 +155,7 @@ class CloudSyncManager(private val repository: AppRepository) {
                 val bookIdRemap = mutableMapOf<String, String>()
                 val mergedBooks = mutableListOf<BookItem>()
                 val matchedRemoteIds = mutableSetOf<String>()
+                val pendingBookUploads = mutableListOf<Triple<BookItem, File, String>>()
 
                 // Step A: Reconcile all local books against remote records
                 for (local in localBooks) {
@@ -189,10 +190,7 @@ class CloudSyncManager(private val repository: AppRepository) {
                             if (remoteFileName !in existingRemoteBookFiles) {
                                 val localFile = File(merged.localPath)
                                 if (localFile.exists()) {
-                                    onProgress("正在上傳書檔：${merged.title}…")
-                                    client.uploadFile("$BOOKS_SUBFOLDER/$remoteFileName", localFile)
-                                        .onSuccess { uploadedBooks++ }
-                                        .onFailure { errors.add("上傳「${merged.title}」失敗：${it.message}") }
+                                    pendingBookUploads.add(Triple(merged, localFile, remoteFileName))
                                 }
                             }
                         }
@@ -204,27 +202,33 @@ class CloudSyncManager(private val repository: AppRepository) {
                             if (remoteFileName !in existingRemoteBookFiles) {
                                 val localFile = File(local.localPath)
                                 if (localFile.exists()) {
-                                    onProgress("正在上傳書檔：${local.title}…")
-                                    client.uploadFile("$BOOKS_SUBFOLDER/$remoteFileName", localFile)
-                                        .onSuccess { uploadedBooks++ }
-                                        .onFailure { errors.add("上傳「${local.title}」失敗：${it.message}") }
+                                    pendingBookUploads.add(Triple(local, localFile, remoteFileName))
                                 }
                             }
                         }
                     }
                 }
 
+                val totalUploads = pendingBookUploads.size
+                pendingBookUploads.forEachIndexed { idx, (bookItem, localFile, remoteFileName) ->
+                    onProgress("正在上傳書檔 (${idx + 1} / $totalUploads)：${bookItem.title}…")
+                    client.uploadFile("$BOOKS_SUBFOLDER/$remoteFileName", localFile)
+                        .onSuccess { uploadedBooks++ }
+                        .onFailure { errors.add("上傳「${bookItem.title}」失敗：${it.message}") }
+                }
+
                 // Step B: Download remote-only books (if effectiveSyncBookFiles is enabled)
                 val unmatchedRemoteBooks = remoteBooks.filter { it.id !in matchedRemoteIds }
                 val preservedRemoteOnlyRecords = mutableListOf<RemoteBookRecord>()
+                val totalDownloads = unmatchedRemoteBooks.size
 
-                for (remote in unmatchedRemoteBooks) {
+                unmatchedRemoteBooks.forEachIndexed { dlIdx, remote ->
                     if (effectiveSyncBookFiles) {
                     val remoteFileName = remote.remoteFileName.ifBlank {
                         "${remote.id}.${remote.ext.ifBlank { remote.format.name.lowercase() }}"
                     }
                     val destFile = File(repository.getBooksDir(), "${remote.id}.${remote.ext.ifBlank { remote.format.name.lowercase() }}")
-                    onProgress("正在從雲端下載：${remote.title}…")
+                    onProgress("正在從雲端下載 (${dlIdx + 1} / $totalDownloads)：${remote.title}…")
                     val dlRes = client.downloadFile("$BOOKS_SUBFOLDER/$remoteFileName", destFile)
                     val downloaded = dlRes.getOrDefault(false)
                     if (dlRes.isFailure) {
@@ -293,16 +297,14 @@ class CloudSyncManager(private val repository: AppRepository) {
             }
             val mergedBookmarks = bookmarkMap.values.sortedByDescending { it.createdAt }
 
-            // Step D: Optionally merge ReaderSettings (preserving local device-specific font paths!)
-            var effectiveSettings = localSettings
-            var effectiveSettingsUpdatedAt = localSettingsUpdatedAt
-            var settingsSynced = false
-            if (config.syncReaderSettings && remoteSettingsObj != null && remoteSettingsUpdatedAt > localSettingsUpdatedAt) {
-                effectiveSettings = repository.applySyncedSettingsJson(localSettings, remoteSettingsObj)
-                effectiveSettingsUpdatedAt = remoteSettingsUpdatedAt
-                repository.saveSettingsWithTimestamp(effectiveSettings, effectiveSettingsUpdatedAt)
-                settingsSynced = true
-            }
+            // Step D: Per-device / per-platform ReaderSettings sync (auto-identifies this device without sharing settings across distinct devices)
+            val deviceSettingsMerge = repository.resolveAndMergeDeviceSettingsProfiles(
+                remoteRootJson = remoteJson,
+                syncEnabled = config.syncReaderSettings,
+                allowLegacyFallback = false,
+            )
+            val effectiveSettingsUpdatedAt = deviceSettingsMerge.effectiveUpdatedAtMs
+            val settingsSynced = deviceSettingsMerge.appliedFromRemote
 
             // Step E: Merge Online Extension Works & Per-Chapter Progress
             val (mergedOnlineWorks, mergedDeletedOnlineKeys) = mergeOnlineWorks(
@@ -407,7 +409,7 @@ class CloudSyncManager(private val repository: AppRepository) {
                 deletedOnlineWorkKeys = mergedDeletedOnlineKeys,
                 folderTimestamps = mergedSavedFolders,
                 deletedFolderTimestamps = mergedDeletedFolders,
-                settings = if (config.syncReaderSettings) effectiveSettings else null,
+                deviceSettingsProfiles = deviceSettingsMerge.mergedProfilesJson,
                 settingsUpdatedAtMs = effectiveSettingsUpdatedAt,
                 extensionsBackup = mergedExtensionsObj
             )
@@ -830,7 +832,7 @@ class CloudSyncManager(private val repository: AppRepository) {
         deletedOnlineWorkKeys: Set<String>,
         folderTimestamps: Map<String, Long>,
         deletedFolderTimestamps: Map<String, Long>,
-        settings: ReaderSettings?,
+        deviceSettingsProfiles: JSONObject? = null,
         settingsUpdatedAtMs: Long,
         extensionsBackup: JSONObject? = null
     ): JSONObject {
@@ -952,8 +954,8 @@ class CloudSyncManager(private val repository: AppRepository) {
             put("folderTimestamps", folderTsObj)
             put("deletedFolderTimestamps", delFolderTsObj)
             put("settingsUpdatedAtMs", settingsUpdatedAtMs)
-            if (settings != null) {
-                put("settings", repository.serializePortableSettings(settings))
+            if (deviceSettingsProfiles != null && deviceSettingsProfiles.length() > 0) {
+                put("deviceSettingsProfiles", deviceSettingsProfiles)
             }
             if (extensionsBackup != null) {
                 put("extensionsBackup", extensionsBackup)
@@ -996,7 +998,7 @@ class CloudSyncManager(private val repository: AppRepository) {
                     deletedOnlineWorkKeys = onlineRepo.getDeletedWorkKeys(),
                     folderTimestamps = repository.loadSavedFolderTimestamps(),
                     deletedFolderTimestamps = repository.loadDeletedFolderTimestamps(),
-                    settings = repository.loadSettings(),
+                    deviceSettingsProfiles = repository.buildLocalBackupDeviceProfilesJson(),
                     settingsUpdatedAtMs = repository.loadSettingsUpdatedAtMs().coerceAtLeast(System.currentTimeMillis()),
                     extensionsBackup = extJson
                 )
@@ -1196,11 +1198,12 @@ class CloudSyncManager(private val repository: AppRepository) {
                         }
                     }
 
-                    // Merge Settings
-                    backupJson.optJSONObject("settings")?.let { sObj ->
-                        val updatedSettings = repository.applySyncedSettingsJson(repository.loadSettings(), sObj)
-                        repository.saveSettings(updatedSettings)
-                    }
+                    // Merge Per-Device / Per-Platform Settings Profile (auto-matches this device; falls back to legacy backup settings only when no device profiles exist)
+                    repository.resolveAndMergeDeviceSettingsProfiles(
+                        remoteRootJson = backupJson,
+                        syncEnabled = true,
+                        allowLegacyFallback = true,
+                    )
 
                     // Merge Online Works & Folders
                     val (mergedOnline, mergedDeletedOnline) = mergeOnlineWorks(

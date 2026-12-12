@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "發佈版本號標籤（例如 v1.5.2）"
+        description: "發佈版本號標籤（例如 v1.5.3）"
         required: true
-        default: "v1.5.2"
+        default: "v1.5.3"
       prerelease:
         description: "標記為預覽版（Pre-release）"
         required: false
@@ -529,15 +529,11 @@ jobs:
 
           NOTES_HEADER=$(cat <<'EOF' | sed "s/__TAG__/${TAG}/g"
           ### ✨ 本次更新重點（__TAG__）
-          - **修正 Android APK 與 iOS IPA 新版覆蓋安裝問題**：
-            - **Android**：CI 與發佈工作流程改採固定簽章金鑰（Persistent Signing Keystore），自本版起後續所有版本皆可直接覆蓋升級，不再因臨時隨機憑證產生「套件與現有套件衝突」（*註：若目前裝置上安裝的是 v1.5.1 以前由臨時憑證建置的舊版 APK，僅需最後一次先移除舊版再安裝 v1.5.2，未來升版即可直接無縫覆蓋*）。
-            - **iOS / iPadOS**：修正內嵌 OpenJ9 JRE `legal/` 目錄下唯讀檔案權限（`0444`）與巢狀資源 Bundle 結構，確保透過 SideStore、AltStore、Sideloadly、LiveContainer 等側載工具更新時可直接覆蓋舊版並保留書庫資料。
-          - **新增書籍後自動觸發雲端雙向同步**：
-            - 匯入本機單一／批次檔案、匯入資料夾、拖放書檔、掃描「檔案 → Readify」目錄，或將擴充來源線上作品加入書架後，若已設定雲端同步服務即自動於背景排程執行雙向同步。
-          - **支援常駐背景同步（無須停留在同步頁面）**：
-            - 重構三平台常駐 `CloudSyncCoordinator` 同步協調器，脫離雲端同步畫面的 UI 生命週期並支援 iOS 背景工作續跑；點擊同步或自動觸發同步後可隨時返回書櫃、繼續閱讀或切換至其他 App（只要未強制徹底關閉 Readify），同步皆會於背景持續完成並自動刷新書庫與進度。
-          - **修正裝置旋轉直／橫向預設單雙頁與旋轉後自動回覆預設**：
-            - 修正自動雙頁（`AUTO`）在平板與 iPad 直向時誤判為雙頁的問題：現在**直向預設一律為單頁、橫向預設一律為雙頁**；即使閱讀途中曾手動切換單／雙頁，在裝置旋轉改變直橫方向後亦會自動依新方向回覆預設（直向單頁／橫向雙頁）。
+          - **Android 常駐前景同步服務與系統通知列進度顯示**：
+            - 新增 `CloudSyncForegroundService`（`dataSync` 前景服務搭配 `PARTIAL_WAKE_LOCK`），解決 Android 13～16 在切換至其他應用程式或返回桌面時受系統 Cached App Freezer 凍結而暫停同步的問題；無論是否停留在同步頁面或退回背景，皆能持續完成傳輸並在系統通知列即時顯示上傳／下載百分比進度條與步驟狀態。
+          - **各裝置／各平台獨立排版與閱讀設定備份（自動辨識裝置、變更後自動同步）**：
+            - 雲端與本機備份升級為多裝置獨立設定檔（`deviceSettingsProfiles`），自動依各實體裝置與平台（Android 手機／平板、iPhone、iPad、Windows PC）分別記憶專屬字級、行距、邊界、主題、書封大小與排版設定，同步時自動辨識並匹配當前裝置設定而無須手動選擇，徹底避免不同螢幕尺寸裝置共用同一組排版設定。
+            - 每次調整排版或閱讀設定後，會自動防抖並於背景靜默同步備份該裝置的最新設定檔。
 
           ### 📦 三平台安裝檔說明
           - **Windows PC 版 (`Readify-__TAG__-windows-x64-setup.exe`)**：適用於 Windows 10 / 11（64 位元），免系統管理員權限即可安裝，內建 Java 執行環境與擴充主機，支援鍵盤方向鍵／空白鍵翻頁、`Ctrl+滾輪` 縮放與拖放匯入。

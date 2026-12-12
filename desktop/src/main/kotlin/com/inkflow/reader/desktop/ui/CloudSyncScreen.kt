@@ -790,7 +790,7 @@ fun CloudSyncScreen(
                                     onCheckedChange = { saveCfg(config.copy(syncBookFiles = it)) }
                                 )
                                 SyncToggleRow(
-                                    label = "同步閱讀排版與外觀主題設定",
+                                    label = "依各裝置／平台獨立備份排版與閱讀設定（自動辨識裝置，變更設定後自動同步）",
                                     checked = config.syncReaderSettings,
                                     onCheckedChange = { saveCfg(config.copy(syncReaderSettings = it)) }
                                 )

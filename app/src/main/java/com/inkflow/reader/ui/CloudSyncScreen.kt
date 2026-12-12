@@ -985,8 +985,8 @@ fun CloudSyncScreen(
                         )
 
                         SyncScopeToggleRow(
-                            title = "同步排版與閱讀設定",
-                            subtitle = "同步字級、行距、邊界、主題與點擊區域（保留各裝置本機字體路徑）",
+                            title = "依裝置獨立備份排版與閱讀設定",
+                            subtitle = "自動辨識不同裝置與平台並各自記憶專屬字級、邊界、主題與排版，變更設定後自動於背景同步",
                             checked = config.syncReaderSettings,
                             subTextColor = subTextColor,
                             onCheckedChange = { updateConfig(config.copy(syncReaderSettings = it)) },

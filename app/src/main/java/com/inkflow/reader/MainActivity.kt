@@ -1,6 +1,9 @@
 package com.inkflow.reader
 
+import android.Manifest
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -10,6 +13,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -45,6 +49,7 @@ import com.inkflow.reader.model.BookContentType
 import com.inkflow.reader.model.BookFormat
 import com.inkflow.reader.model.BookItem
 import com.inkflow.reader.model.DualPageMode
+import com.inkflow.reader.model.ReaderSettings
 import com.inkflow.reader.model.ReaderTheme
 import com.inkflow.reader.sync.CloudSyncCoordinator
 import com.inkflow.reader.sync.CloudSyncManager
@@ -124,7 +129,10 @@ class MainActivity : ComponentActivity() {
             var settings by remember {
                 val loaded = repository.loadSettings()
                 val normalized = if (loaded.dualPageMode != DualPageMode.AUTO) {
-                    loaded.copy(dualPageMode = DualPageMode.AUTO).also { repository.saveSettings(it) }
+                    val existingTs = repository.loadSettingsUpdatedAtMs()
+                    loaded.copy(dualPageMode = DualPageMode.AUTO).also {
+                        repository.saveSettingsWithTimestamp(it, existingTs)
+                    }
                 } else loaded
                 mutableStateOf(normalized)
             }
@@ -136,7 +144,7 @@ class MainActivity : ComponentActivity() {
                     if (settings.dualPageMode != DualPageMode.AUTO) {
                         val reset = settings.copy(dualPageMode = DualPageMode.AUTO)
                         settings = reset
-                        repository.saveSettings(reset)
+                        repository.saveSettingsWithTimestamp(reset, repository.loadSettingsUpdatedAtMs())
                     }
                 }
             }
@@ -157,19 +165,54 @@ class MainActivity : ComponentActivity() {
                 savedFolders = repository.loadSavedFolders()
             }
 
+            fun applyUserSettingsChange(updated: ReaderSettings) {
+                if (updated == settings) return
+                settings = updated
+                repository.saveSettings(updated)
+                syncCoordinator.scheduleSettingsAutoSync()
+            }
+
+            val notificationPermLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission()
+            ) { _ -> }
+
+            fun requestSyncNotificationPermissionOnceIfNeeded() {
+                val granted = ContextCompat.checkSelfPermission(
+                    applicationContext,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!granted) {
+                    val prefs = getSharedPreferences("readify_runtime_prefs", Context.MODE_PRIVATE)
+                    if (!prefs.getBoolean("asked_sync_notif_perm_v1", false)) {
+                        prefs.edit().putBoolean("asked_sync_notif_perm_v1", true).apply()
+                        runCatching { notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                    }
+                }
+            }
+
+            LaunchedEffect(showCloudSync) {
+                if (showCloudSync || repository.loadCloudSyncConfig().isActiveProviderConfigured) {
+                    requestSyncNotificationPermissionOnceIfNeeded()
+                }
+            }
+
             val bgSyncState by syncCoordinator.state.collectAsState()
             var observedSyncCompletion by remember { mutableIntStateOf(bgSyncState.lastCompletedVersion) }
             LaunchedEffect(bgSyncState.lastCompletedVersion) {
                 if (bgSyncState.lastCompletedVersion != observedSyncCompletion) {
                     observedSyncCompletion = bgSyncState.lastCompletedVersion
                     reloadShelfState()
-                    settings = repository.loadSettings()
+                    if (bgSyncState.lastSettingsUpdatedFromRemote) {
+                        settings = repository.loadSettings()
+                    }
                     activeOnlineWork?.let { cur ->
                         onlineRepository.getWork(cur.workKey)?.let { refreshed ->
                             activeOnlineWork = refreshed
                         }
                     }
-                    if (!isImporting && !showCloudSync && activeBook == null && activeOnlineReader == null) {
+                    if (!bgSyncState.lastTriggerWasSilentSettings &&
+                        !isImporting && !showCloudSync && activeBook == null && activeOnlineReader == null
+                    ) {
                         val summary = bgSyncState.lastCompletedSummary
                         if (!summary.isNullOrBlank()) {
                             importStatus = summary
@@ -280,8 +323,7 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     val updated = settings.copy(customFontFolderUri = treeUri.toString())
-                    settings = updated
-                    repository.saveSettings(updated)
+                    applyUserSettingsChange(updated)
                     fontScanVersion.intValue += 1
                 }
             }
@@ -372,8 +414,7 @@ class MainActivity : ComponentActivity() {
                             settings = settings,
                             volumeController = volumeController,
                             onSettingsChange = { updated ->
-                                settings = updated
-                                repository.saveSettings(updated)
+                                applyUserSettingsChange(updated)
                             },
                             onExitReader = handleExitOnlineReader,
                         )
@@ -429,9 +470,7 @@ class MainActivity : ComponentActivity() {
                             coverSize = settings.shelfCoverSize,
                             onCoverSizeChange = { newSize ->
                                 if (settings.shelfCoverSize != newSize) {
-                                    val updated = settings.copy(shelfCoverSize = newSize)
-                                    settings = updated
-                                    repository.saveSettings(updated)
+                                    applyUserSettingsChange(settings.copy(shelfCoverSize = newSize))
                                 }
                             },
                             onOpenWork = { work ->
@@ -618,18 +657,16 @@ class MainActivity : ComponentActivity() {
                                 reloadShelfState()
                             },
                             onSortChange = { field, ascending ->
-                                val updated = settings.copy(
-                                    shelfSortField = field,
-                                    shelfSortAscending = ascending
+                                applyUserSettingsChange(
+                                    settings.copy(
+                                        shelfSortField = field,
+                                        shelfSortAscending = ascending
+                                    )
                                 )
-                                settings = updated
-                                repository.saveSettings(updated)
                             },
                             onCoverSizeChange = { newSize ->
                                 if (settings.shelfCoverSize != newSize) {
-                                    val updated = settings.copy(shelfCoverSize = newSize)
-                                    settings = updated
-                                    repository.saveSettings(updated)
+                                    applyUserSettingsChange(settings.copy(shelfCoverSize = newSize))
                                 }
                             },
                             onAppThemeChange = { newMode, newEInk ->
@@ -642,13 +679,13 @@ class MainActivity : ComponentActivity() {
                                     newMode == AppThemeMode.DARK -> ReaderTheme.NIGHT
                                     else -> ReaderTheme.SYSTEM
                                 }
-                                val updated = settings.copy(
-                                    appThemeMode = newMode,
-                                    eInkMode = newEInk,
-                                    theme = syncedReaderTheme
+                                applyUserSettingsChange(
+                                    settings.copy(
+                                        appThemeMode = newMode,
+                                        eInkMode = newEInk,
+                                        theme = syncedReaderTheme
+                                    )
                                 )
-                                settings = updated
-                                repository.saveSettings(updated)
                             },
                             onOpenCloudSync = {
                                 showCloudSync = true
@@ -671,14 +708,11 @@ class MainActivity : ComponentActivity() {
                                     settings = settings,
                                     volumeController = volumeController,
                                     onSettingsChange = { updated ->
-                                        settings = updated
-                                        repository.saveSettings(updated)
+                                        applyUserSettingsChange(updated)
                                     },
                                     onSwitchToPdfReflow = if (currentLocalBook.format == BookFormat.PDF) {
                                         {
-                                            val updated = settings.copy(pdfReflowMode = true)
-                                            settings = updated
-                                            repository.saveSettings(updated)
+                                            applyUserSettingsChange(settings.copy(pdfReflowMode = true))
                                         }
                                     } else null,
                                     onExitReader = handleExitReader
@@ -691,16 +725,13 @@ class MainActivity : ComponentActivity() {
                                     fontScanVersion = fontScanVersion.intValue,
                                     volumeController = volumeController,
                                     onSettingsChange = { updated ->
-                                        settings = updated
-                                        repository.saveSettings(updated)
+                                        applyUserSettingsChange(updated)
                                     },
                                     onRequestAllFilesAccess = { openAllFilesAccessSettings() },
                                     onPickFontsFolder = { pickFontsFolderLauncher.launch(null) },
                                     onSwitchBackToPdfOriginal = if (currentLocalBook.format == BookFormat.PDF) {
                                         {
-                                            val updated = settings.copy(pdfReflowMode = false)
-                                            settings = updated
-                                            repository.saveSettings(updated)
+                                            applyUserSettingsChange(settings.copy(pdfReflowMode = false))
                                         }
                                     } else null,
                                     onExitReader = handleExitReader
