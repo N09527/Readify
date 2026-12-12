@@ -168,7 +168,7 @@ class CloudSyncCoordinator private constructor(private val repository: AppReposi
 
             result.onSuccess { report ->
                 val hasWarnings = report.errors.isNotEmpty()
-                val transferredFiles = report.uploadedBooks > 0 || report.downloadedBooks > 0
+                val transferredFiles = report.uploadedBooks > 0 || report.downloadedBooks > 0 || report.deletedBooks > 0
                 val errNote = if (hasWarnings) "\n注意：${report.errors.joinToString("；")}" else ""
                 val msg = "同步完成！${report.toDisplaySummary()}$errNote"
                 _state.update { cur ->

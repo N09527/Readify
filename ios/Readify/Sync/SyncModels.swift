@@ -94,10 +94,20 @@ struct RemoteFileEntry: Identifiable, Equatable, Sendable {
     var remoteId: String = ""
 }
 
+struct DeletedBookTombstone: Equatable, Sendable {
+    var id: String
+    var contentHash: String = ""
+    var remoteFileName: String = ""
+    var sourceFileName: String = ""
+    var fileSizeBytes: Int64 = 0
+    var deletedAtMs: Int64
+}
+
 struct SyncReport: Equatable, Sendable {
     var provider: CloudProviderType
     var uploadedBooks: Int
     var downloadedBooks: Int
+    var deletedBooks: Int = 0
     var mergedBooksCount: Int
     var mergedBookmarksCount: Int
     var settingsSynced: Bool
@@ -108,6 +118,7 @@ struct SyncReport: Equatable, Sendable {
         var parts: [String] = []
         if uploadedBooks > 0 { parts.append("上傳書檔 \(uploadedBooks) 本") }
         if downloadedBooks > 0 { parts.append("下載書檔 \(downloadedBooks) 本") }
+        if deletedBooks > 0 { parts.append("刪除雲端檔案 \(deletedBooks) 項") }
         parts.append("已同步 \(mergedBooksCount) 本進度")
         parts.append("\(mergedBookmarksCount) 筆書籤")
         if settingsSynced { parts.append("已同步閱讀設定") }

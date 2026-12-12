@@ -128,7 +128,7 @@ class OnlineLibraryRepository private constructor(private val stateFile: File) {
             }
         }
         syncToBookshelf(updated, appRepository)
-        if (inShelf && !work.inShelf) {
+        if (inShelf != work.inShelf) {
             com.inkflow.reader.sync.CloudSyncCoordinator.getInstance(appRepository)
                 .enqueueAutoSyncIfConfigured(fullBookFiles = true)
         }

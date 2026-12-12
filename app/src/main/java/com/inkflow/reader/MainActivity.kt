@@ -578,11 +578,22 @@ class MainActivity : ComponentActivity() {
                             onDeleteBook = { book ->
                                 repository.deleteBook(book.id)
                                 reloadShelfState()
+                                val autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles = true)
+                                importStatus = if (autoSynced) {
+                                    "已刪除「${book.title}」· 已於背景啟動雲端同步刪除"
+                                } else {
+                                    "已刪除「${book.title}」"
+                                }
                             },
                             onBatchDeleteBooks = { ids ->
                                 repository.deleteBooks(ids)
                                 reloadShelfState()
-                                importStatus = "已刪除 ${ids.size} 本書"
+                                val autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles = true)
+                                importStatus = if (autoSynced) {
+                                    "已刪除 ${ids.size} 本書 · 已於背景啟動雲端同步刪除"
+                                } else {
+                                    "已刪除 ${ids.size} 本書"
+                                }
                             },
                             onUpdateBookTags = { book, tags ->
                                 repository.updateBookTags(book.id, tags)
@@ -633,11 +644,13 @@ class MainActivity : ComponentActivity() {
                             onDeleteFolder = { path, deleteBooksInside ->
                                 repository.deleteFolder(path, deleteBooksInside)
                                 reloadShelfState()
-                                importStatus = if (deleteBooksInside) {
+                                val autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles = true)
+                                val baseMsg = if (deleteBooksInside) {
                                     "已刪除資料夾「$path」及內部書籍"
                                 } else {
                                     "已解散資料夾「$path」，書籍已保留並移至上一層"
                                 }
+                                importStatus = if (autoSynced) "$baseMsg · 已於背景啟動雲端同步" else baseMsg
                             },
                             onSetBookReadStatus = { book, isRead ->
                                 repository.setBookReadStatus(book.id, isRead)

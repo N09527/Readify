@@ -214,11 +214,18 @@ struct ContentView: View {
                         onDeleteBook: { book in
                             repository.deleteBook(book.id)
                             reloadShelfState()
+                            let autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true)
+                            importStatus = autoSynced
+                                ? "已刪除「\(book.title)」· 已於背景啟動雲端同步刪除"
+                                : "已刪除「\(book.title)」"
                         },
                         onBatchDeleteBooks: { ids in
                             repository.deleteBooks(ids)
                             reloadShelfState()
-                            importStatus = "已刪除 \(ids.count) 本書"
+                            let autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true)
+                            importStatus = autoSynced
+                                ? "已刪除 \(ids.count) 本書 · 已於背景啟動雲端同步刪除"
+                                : "已刪除 \(ids.count) 本書"
                         },
                         onUpdateBookTags: { book, tags in
                             repository.updateBookTags(bookId: book.id, newTags: tags)
@@ -265,9 +272,11 @@ struct ContentView: View {
                         onDeleteFolder: { path, deleteBooksInside in
                             repository.deleteFolder(path, deleteBooksInside: deleteBooksInside)
                             reloadShelfState()
-                            importStatus = deleteBooksInside
+                            let autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true)
+                            let baseMsg = deleteBooksInside
                                 ? "已刪除資料夾「\(path)」及內部書籍"
                                 : "已解散資料夾「\(path)」，書籍已保留並移至上一層"
+                            importStatus = autoSynced ? "\(baseMsg) · 已於背景啟動雲端同步" : baseMsg
                         },
                         onSetBookReadStatus: { book, isRead in
                             repository.setBookReadStatus(bookId: book.id, isRead: isRead)

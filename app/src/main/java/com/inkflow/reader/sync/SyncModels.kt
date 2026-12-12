@@ -73,10 +73,20 @@ data class RemoteFileEntry(
     val remoteId: String = ""
 )
 
+data class DeletedBookTombstone(
+    val id: String,
+    val contentHash: String = "",
+    val remoteFileName: String = "",
+    val sourceFileName: String = "",
+    val fileSizeBytes: Long = 0L,
+    val deletedAtMs: Long,
+)
+
 data class SyncReport(
     val provider: CloudProviderType,
     val uploadedBooks: Int,
     val downloadedBooks: Int,
+    val deletedBooks: Int = 0,
     val mergedBooksCount: Int,
     val mergedBookmarksCount: Int,
     val settingsSynced: Boolean,
@@ -87,6 +97,7 @@ data class SyncReport(
         val parts = mutableListOf<String>()
         if (uploadedBooks > 0) parts.add("上傳書檔 $uploadedBooks 本")
         if (downloadedBooks > 0) parts.add("下載書檔 $downloadedBooks 本")
+        if (deletedBooks > 0) parts.add("刪除雲端檔案 $deletedBooks 項")
         parts.add("已同步 $mergedBooksCount 本進度")
         parts.add("$mergedBookmarksCount 筆書籤")
         if (settingsSynced) parts.add("已同步閱讀設定")

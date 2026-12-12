@@ -333,6 +333,7 @@ final class ExtensionsModel: ObservableObject {
                     meta.repoTimestamps.removeValue(forKey: key)
                 }
             }
+            _ = CloudSyncCoordinator.shared.enqueueAutoSyncIfConfigured(fullBookFiles: true)
         }
     }
 
@@ -440,6 +441,7 @@ final class ExtensionsModel: ObservableObject {
                 meta.uninstalledExtensions[pkg] = now
                 meta.installedMeta.removeValue(forKey: pkg)
             }
+            _ = CloudSyncCoordinator.shared.enqueueAutoSyncIfConfigured(fullBookFiles: true)
         }
     }
 

@@ -5,7 +5,12 @@ import com.inkflow.reader.desktop.ui.sortDesktopShelfBooks
 import com.inkflow.reader.engine.ReaderLayoutMetrics
 import com.inkflow.reader.extensions.OnlineKeys
 import com.inkflow.reader.model.*
+import com.inkflow.reader.sync.CloudProviderType
+import com.inkflow.reader.sync.CloudStorageClient
+import com.inkflow.reader.sync.CloudSyncConfig
 import com.inkflow.reader.sync.CloudSyncManager
+import com.inkflow.reader.sync.RemoteFileEntry
+import com.inkflow.reader.sync.WebDavConfig
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
@@ -294,5 +299,167 @@ class DesktopCoreTests {
         assertEquals(24f, resetIpadRepo.loadSettings().fontSizeSp, 0.01f)
         assertEquals(WritingMode.VERTICAL, resetIpadRepo.loadSettings().writingMode)
         assertEquals(ShelfCoverSize.LARGE, resetIpadRepo.loadSettings().shelfCoverSize)
+    }
+
+    @Test
+    fun `deleting books on one device deletes cloud files, propagates deletion to second device, and allows re-import resurrection`(
+        @TempDir tempDir: File
+    ) = runBlocking {
+        val cloudRoot = File(tempDir, "fake_cloud").apply { mkdirs() }
+        val fakeClient = object : CloudStorageClient {
+            override val providerType: CloudProviderType = CloudProviderType.WEBDAV
+            override suspend fun testConnection(): Result<String> = Result.success("OK")
+            override suspend fun ensureRootFolder(): Result<Unit> = runCatching {
+                cloudRoot.mkdirs()
+                File(cloudRoot, "books").mkdirs()
+                Unit
+            }
+
+            override suspend fun listFiles(subFolder: String): Result<List<RemoteFileEntry>> = runCatching {
+                val dir = if (subFolder.isBlank()) cloudRoot else File(cloudRoot, subFolder)
+                if (!dir.exists()) emptyList()
+                else dir.listFiles().orEmpty().map { f ->
+                    RemoteFileEntry(
+                        name = f.name,
+                        sizeBytes = if (f.isFile) f.length() else 0L,
+                        modifiedMs = f.lastModified(),
+                        isDirectory = f.isDirectory,
+                    )
+                }
+            }
+
+            override suspend fun downloadBytes(remotePath: String): Result<ByteArray?> = runCatching {
+                val f = File(cloudRoot, remotePath)
+                if (f.exists() && f.isFile) f.readBytes() else null
+            }
+
+            override suspend fun uploadBytes(remotePath: String, data: ByteArray, contentType: String): Result<Unit> = runCatching {
+                val f = File(cloudRoot, remotePath)
+                f.parentFile?.mkdirs()
+                f.writeBytes(data)
+            }
+
+            override suspend fun downloadFile(remotePath: String, destFile: File): Result<Boolean> = runCatching {
+                val f = File(cloudRoot, remotePath)
+                if (!f.exists() || !f.isFile) false
+                else {
+                    destFile.parentFile?.mkdirs()
+                    f.copyTo(destFile, overwrite = true)
+                    true
+                }
+            }
+
+            override suspend fun uploadFile(remotePath: String, sourceFile: File, contentType: String): Result<Unit> = runCatching {
+                val f = File(cloudRoot, remotePath)
+                f.parentFile?.mkdirs()
+                sourceFile.copyTo(f, overwrite = true)
+                Unit
+            }
+
+            override suspend fun deleteFile(remotePath: String): Result<Unit> = runCatching {
+                val f = File(cloudRoot, remotePath)
+                if (f.exists()) f.delete()
+                Unit
+            }
+        }
+
+        val syncCfg = CloudSyncConfig(
+            activeProvider = CloudProviderType.WEBDAV,
+            syncBookFiles = true,
+            syncReaderSettings = true,
+            syncExtensions = false,
+            webDav = WebDavConfig(serverUrl = "https://mock.local/dav", remoteFolder = "Readify"),
+        )
+
+        val repoA = AppRepository(
+            File(tempDir, "deviceA_data").apply { mkdirs() },
+            File(tempDir, "deviceA_cache").apply { mkdirs() },
+            AppRepository.DeviceSettingsIdentity("dev_a", "windows", "desktop", "WinPC-A"),
+        )
+        val repoB = AppRepository(
+            File(tempDir, "deviceB_data").apply { mkdirs() },
+            File(tempDir, "deviceB_cache").apply { mkdirs() },
+            AppRepository.DeviceSettingsIdentity("dev_b", "android", "phone", "Pixel-B"),
+        )
+        val syncA = CloudSyncManager(repoA) { _, _ -> fakeClient }
+        val syncB = CloudSyncManager(repoB) { _, _ -> fakeClient }
+
+        val srcAlpha = File(tempDir, "src_alpha.txt").apply {
+            writeText("第一章 測試書籍 Alpha 完整內容\n".repeat(40), Charsets.UTF_8)
+        }
+        val srcBeta = File(tempDir, "src_beta.txt").apply {
+            writeText("第一章 測試書籍 Beta 完整內容\n".repeat(35), Charsets.UTF_8)
+        }
+
+        // 1. Device A imports 2 books + bookmark on Alpha, then syncs to cloud
+        val alphaBook = repoA.importSingleLocalFile(srcAlpha, folderPath = "小說")
+        val betaBook = repoA.importSingleLocalFile(srcBeta, folderPath = "小說")
+        repoA.saveBooks(listOf(alphaBook, betaBook))
+        repoA.registerFolders(listOf("小說"))
+        repoA.addBookmark(
+            BookmarkItem(
+                id = "bm_alpha_1",
+                bookId = alphaBook.id,
+                chapterIndex = 0,
+                chapterTitle = "第一章",
+                charOffset = 5,
+                preview = "測試書籤",
+            )
+        )
+
+        val report1 = syncA.syncNow(syncCfg, onConfigUpdated = {}, onProgress = {}).getOrThrow()
+        assertEquals(2, report1.uploadedBooks)
+        assertTrue(File(cloudRoot, "books/${alphaBook.id}.txt").exists(), "Alpha book file must be uploaded to cloud")
+        assertTrue(File(cloudRoot, "books/${betaBook.id}.txt").exists(), "Beta book file must be uploaded to cloud")
+
+        // 2. Device B syncs and downloads both books + bookmark
+        val report2 = syncB.syncNow(syncCfg, onConfigUpdated = {}, onProgress = {}).getOrThrow()
+        assertEquals(2, report2.downloadedBooks)
+        assertEquals(2, repoB.loadBooks().size)
+        assertEquals(1, repoB.loadBookmarksForBook(alphaBook.id).size)
+        val deviceBAlphaFile = File(repoB.loadBooks().first { it.id == alphaBook.id }.localPath)
+        assertTrue(deviceBAlphaFile.exists(), "Device B must have downloaded Alpha book file locally")
+
+        // Also simulate a legacy orphaned file sitting in cloud books/
+        val orphanCloudFile = File(cloudRoot, "books/legacy_orphan_999.epub").apply {
+            writeText("stale orphan payload")
+        }
+        assertTrue(orphanCloudFile.exists())
+
+        // 3. Device A deletes Alpha -> syncs -> cloud file & orphan file are physically deleted, Alpha is NOT re-downloaded!
+        repoA.deleteBook(alphaBook.id)
+        assertEquals(1, repoA.loadBooks().size)
+        assertEquals(1, repoA.loadDeletedBookTombstones().size)
+
+        val report3 = syncA.syncNow(syncCfg, onConfigUpdated = {}, onProgress = {}).getOrThrow()
+        assertEquals(0, report3.downloadedBooks, "Deleted book must NEVER be re-downloaded from cloud")
+        assertEquals(2, report3.deletedBooks, "Both deleted Alpha file and legacy orphan file must be deleted from cloud")
+        assertFalse(File(cloudRoot, "books/${alphaBook.id}.txt").exists(), "Cloud Alpha book file must be deleted")
+        assertFalse(orphanCloudFile.exists(), "Orphaned cloud file must be cleaned up")
+        assertTrue(File(cloudRoot, "books/${betaBook.id}.txt").exists(), "Remaining Beta book file must stay intact on cloud")
+        assertEquals(listOf(betaBook.id), repoA.loadBooks().map { it.id })
+
+        // 4. Device B syncs -> Alpha book & its local file & bookmark are automatically deleted on Device B too!
+        val report4 = syncB.syncNow(syncCfg, onConfigUpdated = {}, onProgress = {}).getOrThrow()
+        assertEquals(0, report4.uploadedBooks, "Device B must NOT re-upload a book deleted on Device A")
+        assertEquals(listOf(betaBook.id), repoB.loadBooks().map { it.id }, "Device B must remove Alpha from shelf")
+        assertFalse(deviceBAlphaFile.exists(), "Device B local Alpha file must be deleted from disk")
+        assertTrue(repoB.loadAllBookmarksPublic().isEmpty(), "Alpha bookmark must be cleaned up on Device B")
+
+        // 5. Device A intentionally re-imports src_alpha.txt later -> resurrects cleanly & syncs back to Cloud and Device B!
+        val reimportedAlpha = repoA.importSingleLocalFile(srcAlpha, folderPath = "重匯入")
+        repoA.saveBooks(listOf(reimportedAlpha) + repoA.loadBooks())
+        assertTrue(
+            repoA.loadDeletedBookTombstones().none { it.contentHash == reimportedAlpha.contentHash },
+            "Re-importing a deleted book must clear its local deletion tombstone"
+        )
+
+        val report5 = syncA.syncNow(syncCfg, onConfigUpdated = {}, onProgress = {}).getOrThrow()
+        assertEquals(1, report5.uploadedBooks, "Re-imported Alpha must upload cleanly to cloud")
+        assertTrue(File(cloudRoot, "books/${reimportedAlpha.id}.txt").exists())
+
+        val report6 = syncB.syncNow(syncCfg, onConfigUpdated = {}, onProgress = {}).getOrThrow()
+        assertEquals(1, report6.downloadedBooks, "Device B must receive re-imported Alpha")
+        assertEquals(2, repoB.loadBooks().size)
     }
 }

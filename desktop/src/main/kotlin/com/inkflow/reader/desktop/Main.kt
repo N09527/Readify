@@ -349,7 +349,7 @@ fun main(args: Array<String>) {
                 exitApplication()
             },
             state = windowState,
-            title = "Readify v1.5.3 — 跨平台電子書與漫畫閱讀器",
+            title = "Readify v1.5.4 — 跨平台電子書與漫畫閱讀器",
             icon = appIconPainter,
             onKeyEvent = { evt ->
                 if (evt.type == KeyEventType.KeyDown && evt.key == Key.DirectionLeft && evt.isAltPressed) {
@@ -622,6 +622,13 @@ fun main(args: Array<String>) {
                                                 currentBookshelfFolder = FolderPaths.parentOf(path)
                                             }
                                             reloadShelfState()
+                                            val autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles = true)
+                                            val baseMsg = if (deleteBooks) {
+                                                "已刪除資料夾「$path」及內部書籍"
+                                            } else {
+                                                "已解散資料夾「$path」，書籍已保留並移至上一層"
+                                            }
+                                            statusBanner = if (autoSynced) "$baseMsg · 已於背景啟動雲端同步" else baseMsg
                                         },
                                         onMoveBooksToFolder = { ids, dest ->
                                             repository.moveBooksToFolder(ids, dest)
@@ -647,6 +654,12 @@ fun main(args: Array<String>) {
                                         onDeleteBooks = { ids ->
                                             repository.deleteBooks(ids)
                                             reloadShelfState()
+                                            val autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles = true)
+                                            statusBanner = if (autoSynced) {
+                                                "已刪除 ${ids.size} 本書 · 已於背景啟動雲端同步刪除"
+                                            } else {
+                                                "已刪除 ${ids.size} 本書"
+                                            }
                                         }
                                     )
                                 }

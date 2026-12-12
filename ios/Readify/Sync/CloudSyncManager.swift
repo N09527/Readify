@@ -121,6 +121,7 @@ final class CloudSyncManager {
         var errors: [String] = []
         var uploadedBooks = 0
         var downloadedBooks = 0
+        var deletedCloudFiles = 0
 
         await onProgress("正在連線 \(config.activeProvider.label) 並檢查同步目錄…")
         try await client.ensureRootFolder()
@@ -149,6 +150,7 @@ final class CloudSyncManager {
 
         let localBookmarks = repository.loadAllBookmarks()
         let localDeletedBookmarks = repository.loadDeletedBookmarkIds()
+        let localDeletedBooks = repository.loadDeletedBookTombstones()
         let localSavedFolders = repository.loadSavedFolderTimestamps()
         let localDeletedFolders = repository.loadDeletedFolderTimestamps()
         let localSettings = repository.loadSettings()
@@ -161,7 +163,9 @@ final class CloudSyncManager {
         }
 
         let remoteSupportsFolders = (remoteJson?["folderTimestamps"] != nil) || (remoteJson?["deletedFolderTimestamps"] != nil)
-        let remoteBooks = parseRemoteBooks(remoteJson).filter { $0.format != .ONLINE }
+        let rawRemoteBooks = parseRemoteBooks(remoteJson).filter { $0.format != .ONLINE }
+        let remoteDeletedBooks = parseRemoteDeletedBooks(remoteJson)
+        let rawMergedDeletedBooks = mergeDeletedBookTombstones(local: localDeletedBooks, remote: remoteDeletedBooks)
         let remoteBookmarks = parseRemoteBookmarks(remoteJson)
         let remoteDeletedBookmarks = parseRemoteStringSet(remoteJson, key: "deletedBookmarkIds")
         let remoteOnlineWorks = parseRemoteOnlineWorks(remoteJson)
@@ -171,20 +175,70 @@ final class CloudSyncManager {
         let remoteSettingsUpdatedAt = (remoteJson?["settingsUpdatedAtMs"] as? NSNumber)?.int64Value ?? 0
         let remoteSettingsObj = remoteJson?["settings"] as? [String: Any]
 
+        var remoteListSucceeded = false
         var remoteBookFileSet: Set<String> = []
         if effectiveSyncBookFiles {
             await onProgress("正在比對雲端書檔清單…")
-            let listed = (try? await client.listFiles(subFolder: Self.booksSubfolder)) ?? []
-            remoteBookFileSet = Set(listed.filter { !$0.isDirectory }.map { $0.name })
+            if let listed = try? await client.listFiles(subFolder: Self.booksSubfolder) {
+                remoteListSucceeded = true
+                remoteBookFileSet = Set(listed.filter { !$0.isDirectory }.map { $0.name })
+            }
+        }
+
+        var killedRemoteBooks: [RemoteBookRecord] = []
+        var remoteBooks: [RemoteBookRecord] = []
+        for rb in rawRemoteBooks {
+            let tombstone = findMatchingTombstone(
+                id: rb.id,
+                contentHash: rb.contentHash,
+                sourceFileName: rb.sourceFileName,
+                fileSizeBytes: rb.fileSizeBytes,
+                tombstones: rawMergedDeletedBooks
+            )
+            if isKilledByTombstone(bookAddedTime: rb.addedTime, tombstone: tombstone) {
+                killedRemoteBooks.append(rb)
+            } else {
+                remoteBooks.append(rb)
+            }
+        }
+
+        var explicitRemoteFilesToDelete: Set<String> = []
+        for killed in killedRemoteBooks {
+            if !killed.remoteFileName.isEmpty {
+                explicitRemoteFilesToDelete.insert(killed.remoteFileName)
+            }
+            let fallbackExt = killed.ext.isEmpty ? killed.format.rawValue.lowercased() : killed.ext
+            explicitRemoteFilesToDelete.insert("\(killed.id).\(fallbackExt)")
         }
 
         var bookIdRemap: [String: String] = [:]
         var mergedBooks: [BookItem] = []
         var matchedRemoteIds: Set<String> = []
+        var tombstonedLocalBookIds: Set<String> = []
+        let cachesDir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
 
-        // Step A: Reconcile local books against remote records
+        // Step A: Reconcile local books against tombstones & remote records
         var pendingBookUploads: [(book: BookItem, localURL: URL, remoteFileName: String)] = []
         for local in localBooks {
+            let localTombstone = findMatchingTombstone(
+                id: local.id,
+                contentHash: local.contentHash,
+                sourceFileName: local.sourceFileName,
+                fileSizeBytes: local.fileSizeBytes,
+                tombstones: rawMergedDeletedBooks
+            )
+            if isKilledByTombstone(bookAddedTime: local.addedTime, tombstone: localTombstone) {
+                tombstonedLocalBookIds.insert(local.id)
+                explicitRemoteFilesToDelete.insert(buildRemoteBookFileName(local))
+                try? fm.removeItem(at: repository.resolveBookFileURL(local))
+                if let coverURL = repository.resolveCoverFileURL(local) {
+                    try? fm.removeItem(at: coverURL)
+                }
+                let cbrCache = cachesDir.appendingPathComponent("cbr_cache/\(local.id)")
+                try? fm.removeItem(at: cbrCache)
+                continue
+            }
+
             if let remoteMatch = findMatchingRemoteBook(local: local, remoteBooks: remoteBooks, alreadyMatchedIds: matchedRemoteIds) {
                 matchedRemoteIds.insert(remoteMatch.id)
                 let canonicalId = remoteMatch.id
@@ -193,6 +247,7 @@ final class CloudSyncManager {
                     bookIdRemap[local.id] = canonicalId
                     merged.id = canonicalId
                 }
+                merged.addedTime = max(local.addedTime, remoteMatch.addedTime)
                 if remoteMatch.lastReadTime > local.lastReadTime {
                     if !remoteMatch.tags.isEmpty || remoteSupportsFolders { merged.tags = remoteMatch.tags }
                     if remoteMatch.hasFolderPathKey { merged.folderPath = remoteMatch.folderPath }
@@ -316,11 +371,29 @@ final class CloudSyncManager {
             }
         }
 
+        let allLiveBookRecords = mergedBooks.map { toRemoteBookRecord($0) } + preservedRemoteOnlyRecords
+        let finalMergedDeletedBooks = rawMergedDeletedBooks.filter { t in
+            !allLiveBookRecords.contains { live in
+                live.addedTime > t.deletedAtMs && tombstoneMatchesBook(
+                    tombstone: t,
+                    id: live.id,
+                    contentHash: live.contentHash,
+                    sourceFileName: live.sourceFileName,
+                    fileSizeBytes: live.fileSizeBytes
+                )
+            }
+        }
+        for t in finalMergedDeletedBooks where !t.remoteFileName.isEmpty {
+            explicitRemoteFilesToDelete.insert(t.remoteFileName)
+        }
+        let deletedBookIdSet = tombstonedLocalBookIds.union(Set(finalMergedDeletedBooks.map(\.id)))
+
         // Step C: Merge Bookmarks (union minus deleted tombstones)
         await onProgress("正在合併書籤資料…")
-        let mergedDeletedBookmarks = localDeletedBookmarks.union(remoteDeletedBookmarks)
+        let tombstonedBmIds = Set(localBookmarks.filter { deletedBookIdSet.contains($0.bookId) }.map(\.id))
+        let mergedDeletedBookmarks = localDeletedBookmarks.union(remoteDeletedBookmarks).union(tombstonedBmIds)
         var bookmarkMap: [String: BookmarkItem] = [:]
-        for bm in remoteBookmarks where !mergedDeletedBookmarks.contains(bm.id) {
+        for bm in remoteBookmarks where !mergedDeletedBookmarks.contains(bm.id) && !deletedBookIdSet.contains(bm.bookId) {
             bookmarkMap[bm.id] = bm
         }
         for bm in localBookmarks where !mergedDeletedBookmarks.contains(bm.id) {
@@ -328,7 +401,9 @@ final class CloudSyncManager {
             if let mappedId = bookIdRemap[bm.bookId] {
                 copy.bookId = mappedId
             }
-            bookmarkMap[copy.id] = copy
+            if !deletedBookIdSet.contains(copy.bookId) {
+                bookmarkMap[copy.id] = copy
+            }
         }
         let mergedBookmarks = bookmarkMap.values.sorted { $0.createdAt > $1.createdAt }
 
@@ -434,6 +509,7 @@ final class CloudSyncManager {
         // Step F: Persist merged state locally
         repository.saveSavedFolderTimestamps(mergedSavedFolders)
         repository.saveDeletedFolderTimestamps(mergedDeletedFolders)
+        repository.saveDeletedBookTombstones(finalMergedDeletedBooks)
         repository.saveBooks(mergedBooks)
         OnlineLibraryStore.shared.replaceSyncedState(
             mergedWorks: mergedOnlineWorks,
@@ -448,6 +524,7 @@ final class CloudSyncManager {
         let allRemoteRecords = mergedBooks.map { toRemoteBookRecord($0) } + preservedRemoteOnlyRecords
         let stateObj = buildSyncStateJson(
             books: allRemoteRecords,
+            deletedBooks: finalMergedDeletedBooks,
             bookmarks: mergedBookmarks,
             deletedBookmarkIds: mergedDeletedBookmarks,
             onlineWorks: mergedOnlineWorks,
@@ -465,10 +542,61 @@ final class CloudSyncManager {
             contentType: "application/json; charset=utf-8"
         )
 
+        // Step G2: Delete removed book files, orphaned book files & uninstalled extension APKs from cloud storage
+        if effectiveSyncBookFiles {
+            var expectedLiveBookFiles: Set<String> = []
+            for r in allRemoteRecords {
+                if !r.remoteFileName.isEmpty {
+                    expectedLiveBookFiles.insert(r.remoteFileName)
+                }
+                let fallbackExt = r.ext.isEmpty ? r.format.rawValue.lowercased() : r.ext
+                expectedLiveBookFiles.insert("\(r.id).\(fallbackExt)")
+            }
+
+            let uninstalledExtApkFiles: Set<String> = {
+                guard config.syncExtensions, let mergedExtensionsObj else { return [] }
+                return extractUninstalledExtensionApkNames(mergedExtensionsObj)
+            }()
+
+            let filesToDeleteFromCloud: [String]
+            if remoteListSucceeded {
+                let explicitExisting = explicitRemoteFilesToDelete
+                    .subtracting(expectedLiveBookFiles)
+                    .filter { remoteBookFileSet.contains($0) }
+                let orphanedBooks: [String] = (remoteJson != nil)
+                    ? remoteBookFileSet.filter { name in
+                        !name.hasPrefix(Self.extApkCloudPrefix) && !expectedLiveBookFiles.contains(name)
+                    }
+                    : []
+                let uninstalledExts = uninstalledExtApkFiles.filter { remoteBookFileSet.contains($0) }
+                filesToDeleteFromCloud = Set(explicitExisting).union(orphanedBooks).union(uninstalledExts).sorted()
+            } else {
+                var killedNames: Set<String> = []
+                for killed in killedRemoteBooks {
+                    if !killed.remoteFileName.isEmpty { killedNames.insert(killed.remoteFileName) }
+                    let fallbackExt = killed.ext.isEmpty ? killed.format.rawValue.lowercased() : killed.ext
+                    killedNames.insert("\(killed.id).\(fallbackExt)")
+                }
+                filesToDeleteFromCloud = killedNames.subtracting(expectedLiveBookFiles).filter { !$0.isEmpty }.sorted()
+            }
+
+            let totalDeletes = filesToDeleteFromCloud.count
+            for (delIdx, fileName) in filesToDeleteFromCloud.enumerated() {
+                await onProgress("正在刪除雲端已移除檔案 (\(delIdx + 1) / \(totalDeletes))：\(fileName)…")
+                do {
+                    try await client.deleteFile(remotePath: "\(Self.booksSubfolder)/\(fileName)")
+                    deletedCloudFiles += 1
+                } catch {
+                    errors.append("刪除雲端檔案「\(fileName)」失敗：\(error.localizedDescription)")
+                }
+            }
+        }
+
         let report = SyncReport(
             provider: config.activeProvider,
             uploadedBooks: uploadedBooks,
             downloadedBooks: downloadedBooks,
+            deletedBooks: deletedCloudFiles,
             mergedBooksCount: mergedBooks.count + mergedOnlineWorks.filter(\.inShelf).count,
             mergedBookmarksCount: mergedBookmarks.count,
             settingsSynced: settingsSynced || config.syncReaderSettings,
@@ -626,7 +754,7 @@ final class CloudSyncManager {
                 lastCharOffset: max(0, (obj["lastCharOffset"] as? NSNumber)?.intValue ?? 0),
                 lastPageIndex: max(0, (obj["lastPageIndex"] as? NSNumber)?.intValue ?? 0),
                 lastReadTime: (obj["lastReadTime"] as? NSNumber)?.int64Value ?? 0,
-                addedTime: (obj["addedTime"] as? NSNumber)?.int64Value ?? now,
+                addedTime: (obj["addedTime"] as? NSNumber)?.int64Value ?? 0,
                 sourceFileName: (obj["sourceFileName"] as? String) ?? "",
                 fileSizeBytes: (obj["fileSizeBytes"] as? NSNumber)?.int64Value ?? 0,
                 contentHash: (obj["contentHash"] as? String) ?? "",
@@ -904,8 +1032,120 @@ final class CloudSyncManager {
         }
     }
 
+    private func parseRemoteDeletedBooks(_ root: [String: Any]?) -> [DeletedBookTombstone] {
+        guard let arr = root?["deletedBooks"] as? [[String: Any]] else { return [] }
+        return arr.compactMap { obj in
+            let id = ((obj["id"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let deletedAt = (obj["deletedAtMs"] as? NSNumber)?.int64Value ?? 0
+            guard !id.isEmpty && deletedAt > 0 else { return nil }
+            return DeletedBookTombstone(
+                id: id,
+                contentHash: ((obj["contentHash"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                remoteFileName: ((obj["remoteFileName"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                sourceFileName: ((obj["sourceFileName"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                fileSizeBytes: max(0, (obj["fileSizeBytes"] as? NSNumber)?.int64Value ?? 0),
+                deletedAtMs: deletedAt
+            )
+        }
+    }
+
+    private func tombstoneMatchesBook(
+        tombstone: DeletedBookTombstone,
+        id: String,
+        contentHash: String,
+        sourceFileName: String,
+        fileSizeBytes: Int64
+    ) -> Bool {
+        if tombstone.id == id { return true }
+        if !contentHash.isEmpty && !tombstone.contentHash.isEmpty && tombstone.contentHash == contentHash {
+            return true
+        }
+        if !sourceFileName.isEmpty && fileSizeBytes > 0 &&
+            !tombstone.sourceFileName.isEmpty && tombstone.fileSizeBytes > 0 &&
+            tombstone.sourceFileName.caseInsensitiveCompare(sourceFileName) == .orderedSame &&
+            tombstone.fileSizeBytes == fileSizeBytes {
+            return true
+        }
+        return false
+    }
+
+    private func findMatchingTombstone(
+        id: String,
+        contentHash: String,
+        sourceFileName: String,
+        fileSizeBytes: Int64,
+        tombstones: [DeletedBookTombstone]
+    ) -> DeletedBookTombstone? {
+        tombstones
+            .filter {
+                tombstoneMatchesBook(
+                    tombstone: $0,
+                    id: id,
+                    contentHash: contentHash,
+                    sourceFileName: sourceFileName,
+                    fileSizeBytes: fileSizeBytes
+                )
+            }
+            .max { $0.deletedAtMs < $1.deletedAtMs }
+    }
+
+    private func isKilledByTombstone(bookAddedTime: Int64, tombstone: DeletedBookTombstone?) -> Bool {
+        guard let tombstone else { return false }
+        return bookAddedTime <= tombstone.deletedAtMs
+    }
+
+    private func mergeDeletedBookTombstones(
+        local: [DeletedBookTombstone],
+        remote: [DeletedBookTombstone]
+    ) -> [DeletedBookTombstone] {
+        var merged: [DeletedBookTombstone] = []
+        for candidate in (local + remote) {
+            guard !candidate.id.isEmpty && candidate.deletedAtMs > 0 else { continue }
+            if let idx = merged.firstIndex(where: { cur in
+                cur.id == candidate.id ||
+                    (!candidate.contentHash.isEmpty && !cur.contentHash.isEmpty && cur.contentHash == candidate.contentHash)
+            }) {
+                let prev = merged[idx]
+                var newer = candidate.deletedAtMs >= prev.deletedAtMs ? candidate : prev
+                let older = candidate.deletedAtMs >= prev.deletedAtMs ? prev : candidate
+                if newer.contentHash.isEmpty { newer.contentHash = older.contentHash }
+                if newer.remoteFileName.isEmpty { newer.remoteFileName = older.remoteFileName }
+                if newer.sourceFileName.isEmpty { newer.sourceFileName = older.sourceFileName }
+                if newer.fileSizeBytes <= 0 { newer.fileSizeBytes = older.fileSizeBytes }
+                merged[idx] = newer
+            } else {
+                merged.append(candidate)
+            }
+        }
+        return Array(merged.sorted { $0.deletedAtMs > $1.deletedAtMs }.prefix(5000))
+    }
+
+    private func extractUninstalledExtensionApkNames(_ extensionsObj: [String: Any]) -> Set<String> {
+        var installedPkgs: Set<String> = []
+        if let arr = extensionsObj["installedExtensions"] as? [[String: Any]] {
+            for item in arr {
+                if let pkg = (item["pkgName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !pkg.isEmpty {
+                    installedPkgs.insert(pkg)
+                }
+            }
+        }
+        var out: Set<String> = []
+        if let uninstObj = extensionsObj["uninstalledExtensions"] as? [String: Any] {
+            for (rawPkg, rawTs) in uninstObj {
+                let pkg = rawPkg.trimmingCharacters(in: .whitespacesAndNewlines)
+                let ts = (rawTs as? NSNumber)?.int64Value ?? 0
+                if !pkg.isEmpty && !installedPkgs.contains(pkg) && ts > 0 {
+                    out.insert("\(Self.extApkCloudPrefix)\(pkg).apk")
+                }
+            }
+        }
+        return out
+    }
+
     private func buildSyncStateJson(
         books: [RemoteBookRecord],
+        deletedBooks: [DeletedBookTombstone] = [],
         bookmarks: [BookmarkItem],
         deletedBookmarkIds: Set<String>,
         onlineWorks: [OnlineWorkRecord],
@@ -1020,10 +1260,22 @@ final class CloudSyncManager {
             if !norm.isEmpty && ts > 0 { cleanDelFolderTs[norm] = ts }
         }
 
+        let delBooksArr: [[String: Any]] = deletedBooks.map { t in
+            [
+                "id": t.id,
+                "contentHash": t.contentHash,
+                "remoteFileName": t.remoteFileName,
+                "sourceFileName": t.sourceFileName,
+                "fileSizeBytes": t.fileSizeBytes,
+                "deletedAtMs": t.deletedAtMs
+            ]
+        }
+
         var root: [String: Any] = [
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "updatedAtMs": BookItem.nowMs(),
             "books": booksArr,
+            "deletedBooks": delBooksArr,
             "bookmarks": bmArr,
             "deletedBookmarkIds": Array(deletedBookmarkIds),
             "onlineWorks": onlineArr,
@@ -1100,6 +1352,7 @@ final class CloudSyncManager {
         let onlineWorks = OnlineLibraryStore.shared.getAllWorks()
         let stateObj = buildSyncStateJson(
             books: localBooks.map { toRemoteBookRecord($0) },
+            deletedBooks: repository.loadDeletedBookTombstones(),
             bookmarks: repository.loadAllBookmarks(),
             deletedBookmarkIds: repository.loadDeletedBookmarkIds(),
             onlineWorks: onlineWorks,
@@ -1298,6 +1551,26 @@ final class CloudSyncManager {
                 try? fm.removeItem(at: destURL)
                 try fm.copyItem(at: bundled, to: destURL)
                 let sizeBytes = ((try? fm.attributesOfItem(atPath: destURL.path))?[.size] as? NSNumber)?.int64Value ?? 0
+                let computedHash = remote.contentHash.isEmpty ? repository.computeFastFingerprint(fileURL: destURL) : remote.contentHash
+                let existingTombstones = repository.loadDeletedBookTombstones()
+                var maxMatchedDeletedAt: Int64 = 0
+                let remainingTombstones = existingTombstones.filter { t in
+                    let matched = tombstoneMatchesBook(
+                        tombstone: t,
+                        id: remote.id,
+                        contentHash: computedHash,
+                        sourceFileName: remote.sourceFileName,
+                        fileSizeBytes: sizeBytes
+                    )
+                    if matched { maxMatchedDeletedAt = max(maxMatchedDeletedAt, t.deletedAtMs) }
+                    return !matched
+                }
+                if remainingTombstones.count != existingTombstones.count {
+                    repository.saveDeletedBookTombstones(remainingTombstones)
+                }
+                let effectiveAddedTime = maxMatchedDeletedAt > 0
+                    ? max(remote.addedTime, maxMatchedDeletedAt + 1)
+                    : remote.addedTime
 
                 let coverRel = "Covers/\(remote.id).img"
                 let coverURL = repository.appSupportDir.appendingPathComponent(coverRel)
@@ -1328,10 +1601,10 @@ final class CloudSyncManager {
                         lastCharOffset: remote.lastCharOffset,
                         lastPageIndex: remote.lastPageIndex,
                         lastReadTime: remote.lastReadTime,
-                        addedTime: remote.addedTime,
+                        addedTime: effectiveAddedTime,
                         sourceFileName: remote.sourceFileName,
                         fileSizeBytes: sizeBytes,
-                        contentHash: remote.contentHash.isEmpty ? repository.computeFastFingerprint(fileURL: destURL) : remote.contentHash,
+                        contentHash: computedHash,
                         readingProgress: remote.readingProgress,
                         isRead: remote.isRead,
                         hasStartedReading: remote.hasStartedReading

@@ -182,7 +182,7 @@ class CloudSyncCoordinator private constructor(private val appContext: Context) 
 
             result.onSuccess { report ->
                 val hasWarnings = report.errors.isNotEmpty()
-                val transferredFiles = report.uploadedBooks > 0 || report.downloadedBooks > 0
+                val transferredFiles = report.uploadedBooks > 0 || report.downloadedBooks > 0 || report.deletedBooks > 0
                 val msg = if (!hasWarnings) {
                     "同步完成！${report.toDisplaySummary()}"
                 } else {

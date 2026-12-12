@@ -339,6 +339,8 @@ class ExtensionManager private constructor(
             updateBackupMeta { meta -> meta.copy(deletedRepos = meta.deletedRepos + (key to System.currentTimeMillis())) }
             reloadReposInternal()
             reloadAvailableInternal()
+            com.inkflow.reader.sync.CloudSyncCoordinator.getInstance()
+                .enqueueAutoSyncIfConfigured(fullBookFiles = true)
             Unit
         }
     }
@@ -487,6 +489,8 @@ class ExtensionManager private constructor(
                 )
             }
             reloadInstalledExtensions()
+            com.inkflow.reader.sync.CloudSyncCoordinator.getInstance()
+                .enqueueAutoSyncIfConfigured(fullBookFiles = true)
             Unit
         }
     }
@@ -1077,6 +1081,7 @@ class ExtensionManager private constructor(
                 if (hostReady && _installedFlow.value.any { it.pkgName == pkg }) {
                     runCatching { rpcClient.callRaw("ext.uninstall", buildJsonObject { put("pkgName", pkg) }) }
                 }
+                File(apkBackupDir, "$pkg.apk").delete()
             } else {
                 mergedUninstalled.remove(pkg)
                 mergedInstalledMeta[pkg] = InstalledExtensionMetaRecord(pkg, ext.repoUrl, ext.updatedAtMs)

@@ -346,7 +346,12 @@ final class AppRepository: @unchecked Sendable {
             }
         }
 
-        let now = BookItem.nowMs()
+        let now = resolveImportTimestampAndPruneTombstones(
+            id: id,
+            contentHash: hash,
+            sourceFileName: displayName,
+            fileSizeBytes: actualSize
+        )
         let finalTitle = parsed.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalAuthor = parsed.author.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -662,6 +667,12 @@ final class AppRepository: @unchecked Sendable {
         }.value
     }
 
+    func buildCanonicalRemoteBookFileName(_ book: BookItem) -> String {
+        let rawExt = URL(fileURLWithPath: book.localPath).pathExtension.lowercased()
+        let ext = rawExt.isEmpty ? book.format.rawValue.lowercased() : rawExt
+        return "\(book.id).\(ext)"
+    }
+
     func deleteBook(_ bookId: String) {
         deleteBooks([bookId])
     }
@@ -671,15 +682,45 @@ final class AppRepository: @unchecked Sendable {
         let fm = FileManager.default
         let cachesDir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let current = loadBooks()
+        let nowMs = BookItem.nowMs()
+        var newTombstones: [DeletedBookTombstone] = []
         for target in current where bookIds.contains(target.id) {
             if target.format != .ONLINE {
-                try? fm.removeItem(at: resolveBookFileURL(target))
+                let fileURL = resolveBookFileURL(target)
+                let fileExists = fm.fileExists(atPath: fileURL.path)
+                let effectiveHash: String = {
+                    if !target.contentHash.isEmpty { return target.contentHash }
+                    return fileExists ? computeFastFingerprint(fileURL: fileURL) : ""
+                }()
+                let effectiveSize: Int64 = {
+                    if target.fileSizeBytes > 0 { return target.fileSizeBytes }
+                    guard fileExists,
+                          let attrs = try? fm.attributesOfItem(atPath: fileURL.path),
+                          let sz = (attrs[.size] as? NSNumber)?.int64Value else {
+                        return 0
+                    }
+                    return sz
+                }()
+                newTombstones.append(
+                    DeletedBookTombstone(
+                        id: target.id,
+                        contentHash: effectiveHash,
+                        remoteFileName: buildCanonicalRemoteBookFileName(target),
+                        sourceFileName: target.sourceFileName,
+                        fileSizeBytes: effectiveSize,
+                        deletedAtMs: max(nowMs, target.addedTime)
+                    )
+                )
+                try? fm.removeItem(at: fileURL)
             }
             if let coverURL = resolveCoverFileURL(target) {
                 try? fm.removeItem(at: coverURL)
             }
             let cbrCache = cachesDir.appendingPathComponent("cbr_cache/\(target.id)")
             try? fm.removeItem(at: cbrCache)
+        }
+        if !newTombstones.isEmpty {
+            recordDeletedBookTombstones(newTombstones)
         }
         saveBooks(current.filter { !bookIds.contains($0.id) })
         OnlineLibraryStore.shared.handleShelfBooksDeleted(bookIds)
@@ -1174,6 +1215,101 @@ final class AppRepository: @unchecked Sendable {
         var meta = loadSyncMetaDict()
         meta["deletedBookmarkIds"] = Array(ids)
         saveSyncMetaDict(meta)
+    }
+
+    func loadDeletedBookTombstones() -> [DeletedBookTombstone] {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        guard let arr = loadSyncMetaDict()["deletedBooks"] as? [[String: Any]] else { return [] }
+        let parsed: [DeletedBookTombstone] = arr.compactMap { obj in
+            let id = ((obj["id"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let deletedAt = (obj["deletedAtMs"] as? NSNumber)?.int64Value ?? 0
+            guard !id.isEmpty && deletedAt > 0 else { return nil }
+            return DeletedBookTombstone(
+                id: id,
+                contentHash: ((obj["contentHash"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                remoteFileName: ((obj["remoteFileName"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                sourceFileName: ((obj["sourceFileName"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                fileSizeBytes: max(0, (obj["fileSizeBytes"] as? NSNumber)?.int64Value ?? 0),
+                deletedAtMs: deletedAt
+            )
+        }
+        return Self.deduplicateDeletedBookTombstones(parsed)
+    }
+
+    func saveDeletedBookTombstones(_ items: [DeletedBookTombstone]) {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        let deduped = Array(Self.deduplicateDeletedBookTombstones(items).prefix(5000))
+        var meta = loadSyncMetaDict()
+        meta["deletedBooks"] = deduped.map { item -> [String: Any] in
+            [
+                "id": item.id,
+                "contentHash": item.contentHash,
+                "remoteFileName": item.remoteFileName,
+                "sourceFileName": item.sourceFileName,
+                "fileSizeBytes": item.fileSizeBytes,
+                "deletedAtMs": item.deletedAtMs
+            ]
+        }
+        saveSyncMetaDict(meta)
+    }
+
+    private func recordDeletedBookTombstones(_ newItems: [DeletedBookTombstone]) {
+        guard !newItems.isEmpty else { return }
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        let combined = loadDeletedBookTombstones() + newItems
+        saveDeletedBookTombstones(combined)
+    }
+
+    func resolveImportTimestampAndPruneTombstones(
+        id: String,
+        contentHash: String,
+        sourceFileName: String,
+        fileSizeBytes: Int64
+    ) -> Int64 {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        let existing = loadDeletedBookTombstones()
+        guard !existing.isEmpty else { return BookItem.nowMs() }
+        var maxMatchedTs: Int64 = 0
+        let remaining = existing.filter { t in
+            let matched = t.id == id ||
+                (!contentHash.isEmpty && !t.contentHash.isEmpty && t.contentHash == contentHash) ||
+                (!sourceFileName.isEmpty && fileSizeBytes > 0 &&
+                    !t.sourceFileName.isEmpty && t.fileSizeBytes > 0 &&
+                    t.sourceFileName.caseInsensitiveCompare(sourceFileName) == .orderedSame &&
+                    t.fileSizeBytes == fileSizeBytes)
+            if matched {
+                maxMatchedTs = max(maxMatchedTs, t.deletedAtMs)
+            }
+            return !matched
+        }
+        if remaining.count != existing.count {
+            saveDeletedBookTombstones(remaining)
+        }
+        return max(BookItem.nowMs(), maxMatchedTs > 0 ? (maxMatchedTs + 1) : 0)
+    }
+
+    private static func deduplicateDeletedBookTombstones(_ items: [DeletedBookTombstone]) -> [DeletedBookTombstone] {
+        guard !items.isEmpty else { return [] }
+        var byId: [String: DeletedBookTombstone] = [:]
+        for item in items {
+            guard !item.id.isEmpty && item.deletedAtMs > 0 else { continue }
+            if let prev = byId[item.id] {
+                var newer = item.deletedAtMs >= prev.deletedAtMs ? item : prev
+                let older = item.deletedAtMs >= prev.deletedAtMs ? prev : item
+                if newer.contentHash.isEmpty { newer.contentHash = older.contentHash }
+                if newer.remoteFileName.isEmpty { newer.remoteFileName = older.remoteFileName }
+                if newer.sourceFileName.isEmpty { newer.sourceFileName = older.sourceFileName }
+                if newer.fileSizeBytes <= 0 { newer.fileSizeBytes = older.fileSizeBytes }
+                byId[item.id] = newer
+            } else {
+                byId[item.id] = item
+            }
+        }
+        return byId.values.sorted { $0.deletedAtMs > $1.deletedAtMs }
     }
 
     func loadSettingsUpdatedAtMs() -> Int64 {

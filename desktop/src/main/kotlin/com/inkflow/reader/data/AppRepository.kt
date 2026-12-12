@@ -6,6 +6,7 @@ import com.inkflow.reader.parser.BookParser
 import com.inkflow.reader.parser.NaturalSort
 import com.inkflow.reader.sync.CloudProviderType
 import com.inkflow.reader.sync.CloudSyncConfig
+import com.inkflow.reader.sync.DeletedBookTombstone
 import com.inkflow.reader.sync.GoogleDriveConfig
 import com.inkflow.reader.sync.OneDriveConfig
 import com.inkflow.reader.sync.WebDavConfig
@@ -233,7 +234,12 @@ class AppRepository(
             coverPath = coverFile.absolutePath
         }
 
-        val now = System.currentTimeMillis()
+        val now = resolveImportTimestampAndPruneTombstones(
+            id = id,
+            contentHash = hash,
+            sourceFileName = displayName,
+            fileSizeBytes = actualSize
+        )
         return BookItem(
             id = id,
             title = customTitle?.takeIf { it.isNotBlank() } ?: parsed.title.ifBlank { fallbackTitle },
@@ -352,17 +358,46 @@ class AppRepository(
         book
     }
 
+    fun buildCanonicalRemoteBookFileName(book: BookItem): String {
+        val ext = File(book.localPath).extension.lowercase().ifBlank { book.format.name.lowercase() }
+        return "${book.id}.$ext"
+    }
+
     fun deleteBook(bookId: String) = deleteBooks(setOf(bookId))
 
     fun deleteBooks(bookIds: Set<String>) {
         if (bookIds.isEmpty()) return
         val current = loadBooks()
+        val nowMs = System.currentTimeMillis()
+        val newTombstones = mutableListOf<DeletedBookTombstone>()
         current.filter { it.id in bookIds }.forEach { target ->
             if (target.format != BookFormat.ONLINE) {
-                File(target.localPath).delete()
+                val localFile = File(target.localPath)
+                val effectiveHash = target.contentHash.ifBlank {
+                    if (localFile.exists()) computeFastFingerprint(localFile) else ""
+                }
+                val effectiveSize = when {
+                    target.fileSizeBytes > 0L -> target.fileSizeBytes
+                    localFile.exists() -> localFile.length()
+                    else -> 0L
+                }
+                newTombstones.add(
+                    DeletedBookTombstone(
+                        id = target.id,
+                        contentHash = effectiveHash,
+                        remoteFileName = buildCanonicalRemoteBookFileName(target),
+                        sourceFileName = target.sourceFileName,
+                        fileSizeBytes = effectiveSize,
+                        deletedAtMs = maxOf(nowMs, target.addedTime),
+                    )
+                )
+                localFile.delete()
             }
             target.coverPath?.let { File(it).delete() }
             File(cacheRootDir, "cbr_cache/${target.id}").deleteRecursively()
+        }
+        if (newTombstones.isNotEmpty()) {
+            recordDeletedBookTombstones(newTombstones)
         }
         saveBooks(current.filterNot { it.id in bookIds })
         OnlineLibraryRepository.getInstance().handleShelfBooksDeleted(bookIds)
@@ -795,12 +830,109 @@ class AppRepository(
         return out
     }
 
-    fun saveDeletedBookmarkIds(ids: Set<String>) {
+    fun saveDeletedBookmarkIds(ids: Set<String>) = synchronized(ioLock) {
         val meta = loadSyncMetaJson()
         val arr = JSONArray()
         ids.forEach { arr.put(it) }
         meta.put("deletedBookmarkIds", arr)
         saveSyncMetaJson(meta)
+    }
+
+    fun loadDeletedBookTombstones(): List<DeletedBookTombstone> = synchronized(ioLock) {
+        val arr = loadSyncMetaJson().optJSONArray("deletedBooks") ?: return emptyList()
+        val list = mutableListOf<DeletedBookTombstone>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = obj.optString("id").trim()
+            val deletedAt = obj.optLong("deletedAtMs", 0L)
+            if (id.isBlank() || deletedAt <= 0L) continue
+            list.add(
+                DeletedBookTombstone(
+                    id = id,
+                    contentHash = obj.optString("contentHash", "").trim(),
+                    remoteFileName = obj.optString("remoteFileName", "").trim(),
+                    sourceFileName = obj.optString("sourceFileName", "").trim(),
+                    fileSizeBytes = obj.optLong("fileSizeBytes", 0L).coerceAtLeast(0L),
+                    deletedAtMs = deletedAt,
+                )
+            )
+        }
+        deduplicateDeletedBookTombstones(list)
+    }
+
+    fun saveDeletedBookTombstones(items: List<DeletedBookTombstone>) = synchronized(ioLock) {
+        val deduped = deduplicateDeletedBookTombstones(items).take(5000)
+        val meta = loadSyncMetaJson()
+        val arr = JSONArray()
+        deduped.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("contentHash", item.contentHash)
+                    put("remoteFileName", item.remoteFileName)
+                    put("sourceFileName", item.sourceFileName)
+                    put("fileSizeBytes", item.fileSizeBytes)
+                    put("deletedAtMs", item.deletedAtMs)
+                }
+            )
+        }
+        meta.put("deletedBooks", arr)
+        saveSyncMetaJson(meta)
+    }
+
+    private fun recordDeletedBookTombstones(newItems: List<DeletedBookTombstone>) = synchronized(ioLock) {
+        if (newItems.isEmpty()) return
+        val combined = loadDeletedBookTombstones() + newItems
+        saveDeletedBookTombstones(combined)
+    }
+
+    fun resolveImportTimestampAndPruneTombstones(
+        id: String,
+        contentHash: String,
+        sourceFileName: String,
+        fileSizeBytes: Long,
+    ): Long = synchronized(ioLock) {
+        val existing = loadDeletedBookTombstones()
+        if (existing.isEmpty()) return System.currentTimeMillis()
+        var maxMatchedTs = 0L
+        val remaining = existing.filterNot { t ->
+            val matched = t.id == id ||
+                (contentHash.isNotBlank() && t.contentHash.isNotBlank() && t.contentHash == contentHash) ||
+                (sourceFileName.isNotBlank() && fileSizeBytes > 0L &&
+                    t.sourceFileName.isNotBlank() && t.fileSizeBytes > 0L &&
+                    t.sourceFileName.equals(sourceFileName, ignoreCase = true) &&
+                    t.fileSizeBytes == fileSizeBytes)
+            if (matched) {
+                maxMatchedTs = maxOf(maxMatchedTs, t.deletedAtMs)
+            }
+            matched
+        }
+        if (remaining.size != existing.size) {
+            saveDeletedBookTombstones(remaining)
+        }
+        maxOf(System.currentTimeMillis(), if (maxMatchedTs > 0L) maxMatchedTs + 1L else 0L)
+    }
+
+    private fun deduplicateDeletedBookTombstones(items: List<DeletedBookTombstone>): List<DeletedBookTombstone> {
+        if (items.isEmpty()) return emptyList()
+        val byId = LinkedHashMap<String, DeletedBookTombstone>()
+        for (item in items) {
+            if (item.id.isBlank() || item.deletedAtMs <= 0L) continue
+            val prev = byId[item.id]
+            if (prev == null) {
+                byId[item.id] = item
+            } else {
+                val newer = if (item.deletedAtMs >= prev.deletedAtMs) item else prev
+                val older = if (item.deletedAtMs >= prev.deletedAtMs) prev else item
+                byId[item.id] = newer.copy(
+                    contentHash = newer.contentHash.ifBlank { older.contentHash },
+                    remoteFileName = newer.remoteFileName.ifBlank { older.remoteFileName },
+                    sourceFileName = newer.sourceFileName.ifBlank { older.sourceFileName },
+                    fileSizeBytes = if (newer.fileSizeBytes > 0L) newer.fileSizeBytes else older.fileSizeBytes,
+                )
+            }
+        }
+        return byId.values.sortedByDescending { it.deletedAtMs }
     }
 
     fun loadSettingsUpdatedAtMs(): Long = loadSyncMetaJson().optLong("settingsUpdatedAtMs", 0L)

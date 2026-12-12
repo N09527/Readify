@@ -172,7 +172,7 @@ final class CloudSyncCoordinator: ObservableObject {
             switch syncResult {
             case .success(let report):
                 let hasWarnings = !report.errors.isEmpty
-                let transferredFiles = report.uploadedBooks > 0 || report.downloadedBooks > 0
+                let transferredFiles = report.uploadedBooks > 0 || report.downloadedBooks > 0 || report.deletedBooks > 0
                 let msg: String
                 if !hasWarnings {
                     msg = "同步完成！\(report.toDisplaySummary())"

@@ -339,6 +339,8 @@ class ExtensionManager private constructor(private val appContext: Context) {
         saveReposToDisk(updated)
         _availableFlow.value = _availableFlow.value.filterNot { it.repoUrl.equals(baseUrl, ignoreCase = true) }
         updateInstalledUpdateFlags()
+        com.inkflow.reader.sync.CloudSyncCoordinator.getInstance(appContext)
+            .enqueueAutoSyncIfConfigured(fullBookFiles = true)
     }
 
     suspend fun refreshAvailableExtensions(): Result<List<AvailableExtension>> = withContext(Dispatchers.IO) {
@@ -614,6 +616,8 @@ class ExtensionManager private constructor(private val appContext: Context) {
             )
         }
         reloadInstalledExtensions()
+        com.inkflow.reader.sync.CloudSyncCoordinator.getInstance(appContext)
+            .enqueueAutoSyncIfConfigured(fullBookFiles = true)
     }
 
     suspend fun trustExtensionSignature(signatureHash: String) = withContext(Dispatchers.IO) {
