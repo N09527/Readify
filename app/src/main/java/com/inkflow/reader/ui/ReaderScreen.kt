@@ -173,6 +173,22 @@ fun ReaderScreen(
     var viewportWidthPx by remember { mutableIntStateOf(0) }
     var viewportHeightPx by remember { mutableIntStateOf(0) }
     var viewportDensity by remember { mutableFloatStateOf(1f) }
+    var lastViewportLandscape by remember { mutableStateOf<Boolean?>(null) }
+
+    LaunchedEffect(viewportWidthPx, viewportHeightPx) {
+        if (viewportWidthPx > 0 && viewportHeightPx > 0 && viewportWidthPx != viewportHeightPx) {
+            val nowLandscape = viewportWidthPx > viewportHeightPx
+            val prev = lastViewportLandscape
+            if (prev != null && prev != nowLandscape) {
+                lastViewportLandscape = nowLandscape
+                if (settings.dualPageMode != DualPageMode.AUTO) {
+                    onSettingsChange(settings.copy(dualPageMode = DualPageMode.AUTO))
+                }
+            } else if (prev == null) {
+                lastViewportLandscape = nowLandscape
+            }
+        }
+    }
 
     val layoutMetrics = remember(
         viewportWidthPx,
@@ -852,7 +868,7 @@ fun ReaderScreen(
                                             eInkMode = eInk,
                                             onClick = {
                                                 val nextDual = when (settings.dualPageMode) {
-                                                    DualPageMode.AUTO -> DualPageMode.DUAL
+                                                    DualPageMode.AUTO -> if (isDualPage) DualPageMode.SINGLE else DualPageMode.DUAL
                                                     DualPageMode.DUAL -> DualPageMode.SINGLE
                                                     DualPageMode.SINGLE -> DualPageMode.AUTO
                                                 }

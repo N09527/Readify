@@ -260,8 +260,13 @@ class VisualPageCanvasView(context: Context) : View(context) {
         targetBuffer = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         cornerY = h.toFloat()
 
+        val rotatedOrientation = oldw > 0 && oldh > 0 && oldw != oldh && w != h && (w > h) != (oldw > oldh)
+        val effectiveMode = if (rotatedOrientation) com.inkflow.reader.model.DualPageMode.AUTO else settings.dualPageMode
+        if (rotatedOrientation && settings.dualPageMode != com.inkflow.reader.model.DualPageMode.AUTO) {
+            settings = settings.copy(dualPageMode = com.inkflow.reader.model.DualPageMode.AUTO)
+        }
         isDualPage = ReaderLayoutMetrics.computeDualPage(
-            w, h, resources.displayMetrics.density, settings.dualPageMode
+            w, h, resources.displayMetrics.density, effectiveMode
         )
         listener?.onViewportReady(w, h, isDualPage)
         renderSpreadToBuffer(currentBuffer, currentSpread)

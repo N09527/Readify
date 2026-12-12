@@ -74,7 +74,7 @@ class WebDavClient(private val config: WebDavConfig) : CloudStorageClient {
         return Request.Builder()
             .url(urlStr)
             .method(method, body)
-            .header("User-Agent", "Readify/1.5.1")
+            .header("User-Agent", "Readify/1.5.2")
             .apply {
                 authHeader()?.let { header("Authorization", it) }
                 for ((k, v) in extraHeaders) {

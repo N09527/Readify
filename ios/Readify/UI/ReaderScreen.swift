@@ -29,6 +29,7 @@ struct ReaderScreen: View {
 
     @State private var viewportWidthPt: CGFloat = 0
     @State private var viewportHeightPt: CGFloat = 0
+    @State private var lastViewportLandscape: Bool? = nil
 
     @State private var chapterCache: [Int: PaginatedChapterData] = [:]
     @State private var currentPageIndex: Int = 0
@@ -293,6 +294,19 @@ struct ReaderScreen: View {
                 onViewportReady: { w, h in
                     viewportWidthPt = w
                     viewportHeightPt = h
+                    if w > 0, h > 0, w != h {
+                        let nowLandscape = w > h
+                        if let prev = lastViewportLandscape, prev != nowLandscape {
+                            lastViewportLandscape = nowLandscape
+                            if settings.dualPageMode != .AUTO {
+                                var reset = settings
+                                reset.dualPageMode = .AUTO
+                                onSettingsChange(reset)
+                            }
+                        } else if lastViewportLandscape == nil {
+                            lastViewportLandscape = nowLandscape
+                        }
+                    }
                 }
             )
 
@@ -599,7 +613,7 @@ struct ReaderScreen: View {
                         ) {
                             var copy = settings
                             switch settings.dualPageMode {
-                            case .AUTO: copy.dualPageMode = .DUAL
+                            case .AUTO: copy.dualPageMode = isDualPage ? .SINGLE : .DUAL
                             case .DUAL: copy.dualPageMode = .SINGLE
                             case .SINGLE: copy.dualPageMode = .AUTO
                             }

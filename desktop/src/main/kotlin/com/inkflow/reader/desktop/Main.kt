@@ -35,6 +35,7 @@ import com.inkflow.reader.desktop.ui.extensions.OnlineWorkScreen
 import com.inkflow.reader.desktop.ui.extensions.SourceBrowseScreen
 import com.inkflow.reader.extensions.*
 import com.inkflow.reader.model.*
+import com.inkflow.reader.sync.CloudSyncCoordinator
 import com.inkflow.reader.sync.CloudSyncManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -75,7 +76,8 @@ fun main(args: Array<String>) {
     val repository = AppRepository()
     val extensionManager = ExtensionManager.getInstance()
     val onlineRepository = OnlineLibraryRepository.getInstance()
-    val syncManager = CloudSyncManager(repository)
+    val syncCoordinator = CloudSyncCoordinator.getInstance(repository)
+    val syncManager = syncCoordinator.syncManager
 
     val initialCliFiles = args.map { File(it) }.filter { it.exists() }
 
@@ -99,7 +101,32 @@ fun main(args: Array<String>) {
         var books by remember { mutableStateOf(repository.loadBooks()) }
         var savedFolders by remember { mutableStateOf(repository.loadSavedFolders()) }
         var currentBookshelfFolder by remember { mutableStateOf("") }
-        var settings by remember { mutableStateOf(repository.loadSettings()) }
+        var settings by remember {
+            val loaded = repository.loadSettings()
+            val normalized = if (loaded.dualPageMode != DualPageMode.AUTO) {
+                loaded.copy(dualPageMode = DualPageMode.AUTO).also { repository.saveSettings(it) }
+            } else loaded
+            mutableStateOf(normalized)
+        }
+        var lastWindowLandscape by remember { mutableStateOf<Boolean?>(null) }
+        LaunchedEffect(windowState.size.width, windowState.size.height) {
+            val w = windowState.size.width.value
+            val h = windowState.size.height.value
+            if (w > 0f && h > 0f && w != h) {
+                val nowLandscape = w > h
+                val prev = lastWindowLandscape
+                if (prev != null && prev != nowLandscape) {
+                    lastWindowLandscape = nowLandscape
+                    if (settings.dualPageMode != DualPageMode.AUTO) {
+                        val reset = settings.copy(dualPageMode = DualPageMode.AUTO)
+                        settings = reset
+                        repository.saveSettings(reset)
+                    }
+                } else if (prev == null) {
+                    lastWindowLandscape = nowLandscape
+                }
+            }
+        }
         val onlineWorksMap by onlineRepository.worksFlow.collectAsState()
 
         var activeBook by remember { mutableStateOf<BookItem?>(null) }
@@ -116,6 +143,29 @@ fun main(args: Array<String>) {
         fun reloadShelfState() {
             books = repository.loadBooks()
             savedFolders = repository.loadSavedFolders()
+        }
+
+        val bgSyncState by syncCoordinator.state.collectAsState()
+        var observedSyncCompletion by remember { mutableIntStateOf(bgSyncState.lastCompletedVersion) }
+        LaunchedEffect(bgSyncState.lastCompletedVersion) {
+            if (bgSyncState.lastCompletedVersion != observedSyncCompletion) {
+                observedSyncCompletion = bgSyncState.lastCompletedVersion
+                reloadShelfState()
+                settings = repository.loadSettings()
+                activeOnlineWork?.let { cur ->
+                    onlineRepository.getWork(cur.workKey)?.let { refreshed ->
+                        activeOnlineWork = refreshed
+                    }
+                }
+                if (!isImporting && !showCloudSync && activeBook == null && activeOnlineReader == null) {
+                    val summary = bgSyncState.lastCompletedSummary
+                    if (!summary.isNullOrBlank()) {
+                        statusBanner = summary
+                        delay(3500L)
+                        if (statusBanner == summary) statusBanner = null
+                    }
+                }
+            }
         }
 
         fun updateAndSaveSettings(next: ReaderSettings) {
@@ -170,33 +220,16 @@ fun main(args: Array<String>) {
                     }
                 }
                 reloadShelfState()
-                statusBanner = formatBatchSummary(label, res)
+                val baseSummary = formatBatchSummary(label, res)
+                val autoSynced = res.importedCount > 0 && syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles = true)
+                statusBanner = if (autoSynced) "$baseSummary · 已於背景啟動雙向同步" else baseSummary
                 isImporting = false
             }
         }
 
         fun triggerPostExitAutoSync() {
-            val syncCfg = repository.loadCloudSyncConfig()
-            if (syncCfg.shouldAutoSync) {
-                scope.launch {
-                    if (!isImporting) statusBanner = "正在自動同步閱讀進度至雲端…"
-                    val res = syncManager.syncNow(
-                        config = syncCfg,
-                        onConfigUpdated = {},
-                        onProgress = {}
-                    )
-                    reloadShelfState()
-                    settings = repository.loadSettings()
-                    if (!isImporting) {
-                        val doneMsg = res.fold(
-                            onSuccess = { "已自動同步閱讀進度（${syncCfg.activeProvider.label}）" },
-                            onFailure = { "自動同步暫時略過：${it.message}" }
-                        )
-                        statusBanner = doneMsg
-                        delay(3500L)
-                        if (statusBanner == doneMsg) statusBanner = null
-                    }
-                }
+            if (syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles = true) && !isImporting) {
+                statusBanner = "正在背景自動同步閱讀進度至雲端…"
             }
         }
 
@@ -307,7 +340,7 @@ fun main(args: Array<String>) {
                 exitApplication()
             },
             state = windowState,
-            title = "Readify v1.5.1 — 跨平台電子書與漫畫閱讀器",
+            title = "Readify v1.5.2 — 跨平台電子書與漫畫閱讀器",
             icon = appIconPainter,
             onKeyEvent = { evt ->
                 if (evt.type == KeyEventType.KeyDown && evt.key == Key.DirectionLeft && evt.isAltPressed) {

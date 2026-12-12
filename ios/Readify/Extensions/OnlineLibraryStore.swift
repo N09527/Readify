@@ -340,6 +340,11 @@ final class OnlineLibraryStore: @unchecked Sendable {
             try? coverData.write(to: coverURL, options: .atomic)
         }
         syncToBookshelf(updated, repository: repository)
+        if inShelf && !work.inShelf {
+            Task { @MainActor in
+                _ = CloudSyncCoordinator.shared.enqueueAutoSyncIfConfigured(fullBookFiles: true)
+            }
+        }
         return updated
     }
 

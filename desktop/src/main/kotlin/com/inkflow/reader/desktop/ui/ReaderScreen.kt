@@ -120,6 +120,22 @@ fun ReaderScreen(
     val chapters = parsedBook?.chapters.orEmpty()
     val activeChapter = chapters.getOrNull(chapterIndex)
 
+    var lastViewportLandscape by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(viewportSize) {
+        if (viewportSize.width > 0 && viewportSize.height > 0 && viewportSize.width != viewportSize.height) {
+            val nowLandscape = viewportSize.width > viewportSize.height
+            val prev = lastViewportLandscape
+            if (prev != null && prev != nowLandscape) {
+                lastViewportLandscape = nowLandscape
+                if (settings.dualPageMode != DualPageMode.AUTO) {
+                    onUpdateSettings(settings.copy(dualPageMode = DualPageMode.AUTO))
+                }
+            } else if (prev == null) {
+                lastViewportLandscape = nowLandscape
+            }
+        }
+    }
+
     val isDualPage = remember(viewportSize, density, settings.dualPageMode) {
         if (viewportSize.width <= 0 || viewportSize.height <= 0) false
         else ReaderLayoutMetrics.computeDualPage(viewportSize.width, viewportSize.height, density, settings.dualPageMode)

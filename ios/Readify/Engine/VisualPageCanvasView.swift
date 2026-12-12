@@ -212,6 +212,11 @@ final class VisualPageCanvasUIView: UIView, UIGestureRecognizerDelegate {
         super.layoutSubviews()
         let sz = bounds.size
         guard sz.width > 10 && sz.height > 10 else { return }
+        let hadValidPrior = lastReportedSize.width > 10 && lastReportedSize.height > 10 && lastReportedSize.width != lastReportedSize.height
+        let rotatedOrientation = hadValidPrior && sz.width != sz.height && (sz.width > sz.height) != (lastReportedSize.width > lastReportedSize.height)
+        if rotatedOrientation && settings.dualPageMode != .AUTO {
+            settings.dualPageMode = .AUTO
+        }
         let newDual = ReaderLayoutMetrics.computeDualPage(widthPt: sz.width, heightPt: sz.height, mode: settings.dualPageMode)
         if sz != lastReportedSize || newDual != isDualPage {
             lastReportedSize = sz

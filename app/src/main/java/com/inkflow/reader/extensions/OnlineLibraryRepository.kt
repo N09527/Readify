@@ -132,6 +132,10 @@ class OnlineLibraryRepository private constructor(private val appContext: Contex
             }
         }
         syncToBookshelf(updated, appRepository)
+        if (inShelf && !work.inShelf) {
+            com.inkflow.reader.sync.CloudSyncCoordinator.getInstance(appRepository.getContext())
+                .enqueueAutoSyncIfConfigured(fullBookFiles = true)
+        }
         updated
     }
 

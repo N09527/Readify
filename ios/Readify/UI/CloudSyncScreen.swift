@@ -15,6 +15,7 @@ struct CloudSyncScreen: View {
     let onBack: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var syncCoordinator = CloudSyncCoordinator.shared
 
     @State private var config: CloudSyncConfig = CloudSyncConfig()
     @State private var isBusy = false
@@ -73,6 +74,28 @@ struct CloudSyncScreen: View {
             let loaded = repository.loadCloudSyncConfig()
             config = loaded
             showAdvancedOAuth = !isCurrentOAuthAuthorized(loaded)
+            isBusy = syncCoordinator.isSyncing
+            if let bgMsg = syncCoordinator.statusMessage {
+                statusMessage = bgMsg
+                statusIsError = syncCoordinator.isError
+            }
+        }
+        .onChange(of: syncCoordinator.isSyncing) { syncing in
+            isBusy = syncing
+        }
+        .onChange(of: syncCoordinator.statusMessage) { bgMsg in
+            if syncCoordinator.isSyncing, let bgMsg {
+                isBusy = true
+                statusIsError = false
+                statusMessage = bgMsg
+            }
+        }
+        .onChange(of: syncCoordinator.lastCompletedVersion) { _ in
+            config = repository.loadCloudSyncConfig()
+            isBusy = syncCoordinator.isSyncing
+            statusIsError = syncCoordinator.isError
+            statusMessage = syncCoordinator.statusMessage
+            onSyncCompleted()
         }
         .sheet(item: $exportBackupItem) { item in
             BackupExportDocumentPicker(fileURL: item.fileURL) { saved in
@@ -658,8 +681,8 @@ struct CloudSyncScreen: View {
                 .foregroundStyle(p.textPrimary)
 
             syncToggleRow(
-                title: "開啟與離開書本時自動同步",
-                subtitle: "開書前自動抓取雲端最新進度、返回書架時自動同步進度",
+                title: "新增書籍、開啟與離開書本時自動同步",
+                subtitle: "匯入或新增書籍後、開書前與返回書架時自動於背景雙向同步（無須停留在同步頁）",
                 isOn: Binding(
                     get: { config.autoSyncOnBookOpenClose },
                     set: { val in var c = config; c.autoSyncOnBookOpenClose = val; updateConfig(c) }
@@ -1055,44 +1078,8 @@ struct CloudSyncScreen: View {
     }
 
     private func runSyncNow() {
-        let currentCfg = config
-        let repo = repository
-        Task {
-            await MainActor.run {
-                isBusy = true
-                statusIsError = false
-                statusMessage = "準備開始雙向同步…"
-            }
-            let manager = CloudSyncManager(repository: repo)
-            do {
-                let report = try await manager.syncNow(
-                    config: currentCfg,
-                    onConfigUpdated: { updated in
-                        Task { @MainActor in config = updated }
-                    },
-                    onProgress: { progressMsg in
-                        await MainActor.run { statusMessage = progressMsg }
-                    }
-                )
-                await MainActor.run {
-                    statusIsError = !report.errors.isEmpty
-                    if report.errors.isEmpty {
-                        statusMessage = "同步完成！\(report.toDisplaySummary())"
-                    } else {
-                        let topErrs = report.errors.prefix(3).joined(separator: "\n")
-                        statusMessage = "同步已完成（部分異常）：\(report.toDisplaySummary())\n\(topErrs)"
-                    }
-                    onSyncCompleted()
-                    isBusy = false
-                }
-            } catch {
-                await MainActor.run {
-                    statusIsError = true
-                    statusMessage = "同步失敗：\(error.localizedDescription)"
-                    isBusy = false
-                }
-            }
-        }
+        statusIsError = false
+        syncCoordinator.startManualSync(config: config)
     }
 
     private func runListCloudFiles() {

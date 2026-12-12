@@ -118,6 +118,22 @@ fun VisualReaderScreen(
     var viewportW by remember { mutableIntStateOf(0) }
     var viewportH by remember { mutableIntStateOf(0) }
     var isDualPage by remember { mutableStateOf(false) }
+    var lastViewportLandscape by remember { mutableStateOf<Boolean?>(null) }
+
+    LaunchedEffect(viewportW, viewportH) {
+        if (viewportW > 0 && viewportH > 0 && viewportW != viewportH) {
+            val nowLandscape = viewportW > viewportH
+            val prev = lastViewportLandscape
+            if (prev != null && prev != nowLandscape) {
+                lastViewportLandscape = nowLandscape
+                if (settings.dualPageMode != DualPageMode.AUTO) {
+                    onSettingsChange(settings.copy(dualPageMode = DualPageMode.AUTO))
+                }
+            } else if (prev == null) {
+                lastViewportLandscape = nowLandscape
+            }
+        }
+    }
     var isSpreadOffsetPlusOne by remember(book.id) { mutableStateOf(book.lastPageIndex % 2 == 1) }
 
     var bitmapCache by remember(book.id) { mutableStateOf<Map<Int, Bitmap>>(emptyMap()) }
@@ -574,7 +590,7 @@ fun VisualReaderScreen(
                                             eInkMode = eInk,
                                             onClick = {
                                                 val nextDual = when (settings.dualPageMode) {
-                                                    DualPageMode.AUTO -> DualPageMode.DUAL
+                                                    DualPageMode.AUTO -> if (isDualPage) DualPageMode.SINGLE else DualPageMode.DUAL
                                                     DualPageMode.DUAL -> DualPageMode.SINGLE
                                                     DualPageMode.SINGLE -> DualPageMode.AUTO
                                                 }

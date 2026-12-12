@@ -7,6 +7,7 @@ struct ActiveOnlineReaderTarget: Equatable {
 
 struct ContentView: View {
     private let repository = AppRepository.shared
+    @ObservedObject private var syncCoordinator = CloudSyncCoordinator.shared
 
     @Environment(\.scenePhase) private var scenePhase
 
@@ -28,6 +29,7 @@ struct ContentView: View {
     @State private var importStatus: String?
     @State private var fontScanVersion: Int = 0
     @State private var activePicker: ActiveDocumentPicker?
+    @State private var lastRootLandscape: Bool? = nil
 
     private func reloadShelfState() {
         books = repository.loadBooks()
@@ -353,7 +355,12 @@ struct ContentView: View {
         .onAppear {
             OnlineLibraryStore.shared.reconcileAllWithBookshelf(repository: repository)
             reloadShelfState()
-            settings = repository.loadSettings()
+            var loadedSettings = repository.loadSettings()
+            if loadedSettings.dualPageMode != .AUTO {
+                loadedSettings.dualPageMode = .AUTO
+                repository.saveSettings(loadedSettings)
+            }
+            settings = loadedSettings
             Task {
                 let importedDropped = await repository.scanDroppedFilesInDocuments()
                 let repairedMobi = await repository.repairMissingMobiCovers()
@@ -361,7 +368,29 @@ struct ContentView: View {
                     await MainActor.run {
                         reloadShelfState()
                         if importedDropped > 0 {
-                            importStatus = "已自動匯入 Readify 資料夾內的 \(importedDropped) 本新書籍"
+                            let autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true)
+                            let baseMsg = "已自動匯入 Readify 資料夾內的 \(importedDropped) 本新書籍"
+                            importStatus = autoSynced ? "\(baseMsg) · 已於背景啟動雙向同步" : baseMsg
+                        }
+                    }
+                }
+            }
+        }
+        .onChange(of: syncCoordinator.lastCompletedVersion) { _ in
+            reloadShelfState()
+            settings = repository.loadSettings()
+            if let currentOnline = activeOnlineWork,
+               let refreshed = OnlineLibraryStore.shared.getWork(currentOnline.workKey) {
+                activeOnlineWork = refreshed
+            }
+            if !isImporting && !showCloudSync && activeBook == nil && activeOnlineReader == nil,
+               let summary = syncCoordinator.lastCompletedSummary {
+                importStatus = summary
+                Task {
+                    try? await Task.sleep(nanoseconds: 3_500_000_000)
+                    await MainActor.run {
+                        if importStatus == summary {
+                            importStatus = nil
                         }
                     }
                 }
@@ -370,12 +399,39 @@ struct ContentView: View {
         .onChange(of: scenePhase) { phase in
             if phase == .active {
                 fontScanVersion += 1
+                syncCoordinator.handleAppBecameActive()
                 triggerScanDroppedFiles(showFeedbackWhenZero: false)
             }
         }
         .onOpenURL { url in
             handleOpenExternalURL(url)
         }
+        .background(
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear {
+                        let sz = proxy.size
+                        if sz.width > 0, sz.height > 0, sz.width != sz.height {
+                            lastRootLandscape = sz.width > sz.height
+                        }
+                    }
+                    .onChange(of: proxy.size) { sz in
+                        guard sz.width > 0, sz.height > 0, sz.width != sz.height else { return }
+                        let nowLandscape = sz.width > sz.height
+                        if let prev = lastRootLandscape, prev != nowLandscape {
+                            lastRootLandscape = nowLandscape
+                            if settings.dualPageMode != .AUTO {
+                                var reset = settings
+                                reset.dualPageMode = .AUTO
+                                settings = reset
+                                repository.saveSettings(reset)
+                            }
+                        } else if lastRootLandscape == nil {
+                            lastRootLandscape = nowLandscape
+                        }
+                    }
+            }
+        )
     }
 
     // MARK: - Open / Exit Reader Auto-Sync
@@ -494,49 +550,8 @@ struct ContentView: View {
     }
 
     private func triggerPostReaderAutoSync() {
-        let repo = repository
-        let syncCfg = repo.loadCloudSyncConfig()
-        guard syncCfg.shouldAutoSync else { return }
-
-        Task {
-            await MainActor.run {
-                if !isImporting {
-                    importStatus = "正在自動同步閱讀進度至雲端…"
-                }
-            }
-            let manager = CloudSyncManager(repository: repo)
-            let doneMessage: String
-            do {
-                _ = try await manager.syncNow(
-                    config: syncCfg,
-                    onConfigUpdated: { _ in },
-                    onProgress: { _ in }
-                )
-                doneMessage = "已自動同步閱讀進度（\(syncCfg.activeProvider.label)）"
-            } catch {
-                doneMessage = "自動同步暫時略過：\(error.localizedDescription)"
-            }
-            let latestBooks = repo.loadBooks()
-            let latestFolders = repo.loadSavedFolders()
-            let latestSettings = repo.loadSettings()
-            await MainActor.run {
-                books = latestBooks
-                savedFolders = latestFolders
-                settings = latestSettings
-                if let currentOnline = activeOnlineWork,
-                   let refreshed = OnlineLibraryStore.shared.getWork(currentOnline.workKey) {
-                    activeOnlineWork = refreshed
-                }
-                if !isImporting {
-                    importStatus = doneMessage
-                }
-            }
-            try? await Task.sleep(nanoseconds: 3_500_000_000)
-            await MainActor.run {
-                if importStatus == doneMessage {
-                    importStatus = nil
-                }
-            }
+        if syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true) && !isImporting {
+            importStatus = "正在背景自動同步閱讀進度至雲端…"
         }
     }
 
@@ -559,7 +574,9 @@ struct ContentView: View {
                 }
                 await MainActor.run {
                     reloadShelfState()
-                    importStatus = formatBatchSummary(prefix: "檔案匯入", res: res)
+                    let baseMsg = formatBatchSummary(prefix: "檔案匯入", res: res)
+                    let autoSynced = res.importedCount > 0 && syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true)
+                    importStatus = autoSynced ? "\(baseMsg) · 已於背景啟動雙向同步" : baseMsg
                     isImporting = false
                 }
             }
@@ -578,7 +595,9 @@ struct ContentView: View {
                 }
                 await MainActor.run {
                     reloadShelfState()
-                    importStatus = formatBatchSummary(prefix: "資料夾匯入", res: res)
+                    let baseMsg = formatBatchSummary(prefix: "資料夾匯入", res: res)
+                    let autoSynced = res.importedCount > 0 && syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true)
+                    importStatus = autoSynced ? "\(baseMsg) · 已於背景啟動雙向同步" : baseMsg
                     isImporting = false
                 }
             }
@@ -657,7 +676,9 @@ struct ContentView: View {
             let res = await repository.importBooksFromURLs([url], targetFolderPath: targetFolder) { _, _, _ in }
             await MainActor.run {
                 reloadShelfState()
-                importStatus = formatBatchSummary(prefix: "外部開啟", res: res)
+                let baseMsg = formatBatchSummary(prefix: "外部開啟", res: res)
+                let autoSynced = res.importedCount > 0 && syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true)
+                importStatus = autoSynced ? "\(baseMsg) · 已於背景啟動雙向同步" : baseMsg
                 isImporting = false
                 if res.importedCount == 1, let newest = books.first {
                     activeBook = newest
@@ -672,7 +693,9 @@ struct ContentView: View {
             await MainActor.run {
                 if count > 0 {
                     books = repository.loadBooks()
-                    importStatus = "已從「檔案 → Readify」匯入 \(count) 本書"
+                    let autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true)
+                    let baseMsg = "已從「檔案 → Readify」匯入 \(count) 本書"
+                    importStatus = autoSynced ? "\(baseMsg) · 已於背景啟動雙向同步" : baseMsg
                 } else if showFeedbackWhenZero {
                     importStatus = "「檔案 → Readify」根目錄目前沒有待匯入的新書檔"
                 }

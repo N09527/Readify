@@ -31,7 +31,7 @@ object ReaderLayoutMetrics {
         return when (mode) {
             DualPageMode.SINGLE -> false
             DualPageMode.DUAL -> true
-            DualPageMode.AUTO -> (widthPx > heightPx && widthDp >= 560f) || widthDp >= 720f
+            DualPageMode.AUTO -> widthPx > heightPx && widthDp >= 340f
         }
     }
 

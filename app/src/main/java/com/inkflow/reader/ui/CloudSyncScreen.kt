@@ -61,6 +61,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -80,6 +81,7 @@ import androidx.lifecycle.LifecycleOwner
 import com.inkflow.reader.data.AppRepository
 import com.inkflow.reader.sync.CloudProviderType
 import com.inkflow.reader.sync.CloudSyncConfig
+import com.inkflow.reader.sync.CloudSyncCoordinator
 import com.inkflow.reader.sync.CloudSyncManager
 import com.inkflow.reader.sync.OAuthFlowState
 import com.inkflow.reader.sync.OAuthPkceHelper
@@ -117,15 +119,37 @@ fun CloudSyncScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val scheme = MaterialTheme.colorScheme
+    val syncCoordinator = remember(context) { CloudSyncCoordinator.getInstance(context) }
     val syncManager = remember { CloudSyncManager(repository) }
+    val bgSyncState by syncCoordinator.state.collectAsState()
 
     var config by remember { mutableStateOf(repository.loadCloudSyncConfig()) }
     val oauthState by OAuthPkceHelper.flowState.collectAsState()
     val isOAuthInProgress = oauthState is OAuthFlowState.WaitingBrowser || oauthState is OAuthFlowState.ExchangingToken
     var localBusy by remember { mutableStateOf(false) }
-    val isBusy = localBusy || isOAuthInProgress
+    val isBusy = localBusy || isOAuthInProgress || bgSyncState.isSyncing
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var statusIsError by remember { mutableStateOf(false) }
+    val effectiveStatusMessage = if (bgSyncState.isSyncing) {
+        bgSyncState.statusMessage ?: "正在背景雙向同步…"
+    } else {
+        statusMessage ?: bgSyncState.statusMessage
+    }
+    val effectiveStatusIsError = if (bgSyncState.isSyncing) {
+        false
+    } else if (statusMessage != null) {
+        statusIsError
+    } else {
+        bgSyncState.isError
+    }
+    var seenCompletedSyncVersion by remember { mutableIntStateOf(bgSyncState.lastCompletedVersion) }
+    LaunchedEffect(bgSyncState.lastCompletedVersion) {
+        if (bgSyncState.lastCompletedVersion != seenCompletedSyncVersion) {
+            seenCompletedSyncVersion = bgSyncState.lastCompletedVersion
+            config = repository.loadCloudSyncConfig()
+            onSyncCompleted()
+        }
+    }
     var showPassword by remember { mutableStateOf(false) }
     var showGuide by remember { mutableStateOf(false) }
     var showAdvancedOAuth by remember { mutableStateOf(false) }
@@ -262,34 +286,10 @@ fun CloudSyncScreen(
     }
 
     fun executeBidirectionalSync() {
-        scope.launch {
-            OAuthPkceHelper.clearFinishedState()
-            localBusy = true
-            statusIsError = false
-            statusMessage = "準備開始雙向同步…"
-            val res = syncManager.syncNow(
-                config = config,
-                onConfigUpdated = { updated -> config = updated },
-                onProgress = { msg ->
-                    withContext(Dispatchers.Main) {
-                        statusMessage = msg
-                    }
-                },
-            )
-            res.onSuccess { report ->
-                statusIsError = report.errors.isNotEmpty()
-                statusMessage = if (report.errors.isEmpty()) {
-                    "同步完成！${report.toDisplaySummary()}"
-                } else {
-                    "同步已完成（部分異常）：${report.toDisplaySummary()}\n${report.errors.take(3).joinToString("\n")}"
-                }
-                onSyncCompleted()
-            }.onFailure { err ->
-                statusIsError = true
-                statusMessage = "同步失敗：${err.message}"
-            }
-            localBusy = false
-        }
+        OAuthPkceHelper.clearFinishedState()
+        statusMessage = null
+        statusIsError = false
+        syncCoordinator.startManualSync(config)
     }
 
     val bgColor = if (eInkMode) Color.White else scheme.background
@@ -451,11 +451,11 @@ fun CloudSyncScreen(
                 }
 
                 // ---------------- Live Status Banner ----------------
-                if (statusMessage != null) {
+                if (effectiveStatusMessage != null) {
                     Surface(
                         color = when {
                             eInkMode -> Color(0xFFF2F2F2)
-                            statusIsError -> scheme.errorContainer
+                            effectiveStatusIsError -> scheme.errorContainer
                             else -> scheme.secondaryContainer
                         },
                         shape = RoundedCornerShape(10.dp),
@@ -465,18 +465,21 @@ fun CloudSyncScreen(
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    text = statusMessage!!,
+                                    text = effectiveStatusMessage,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = when {
                                         eInkMode -> Color.Black
-                                        statusIsError -> scheme.onErrorContainer
+                                        effectiveStatusIsError -> scheme.onErrorContainer
                                         else -> scheme.onSecondaryContainer
                                     },
                                     modifier = Modifier.weight(1f),
                                 )
                                 if (!isBusy) {
                                     IconButton(
-                                        onClick = { statusMessage = null },
+                                        onClick = {
+                                            statusMessage = null
+                                            syncCoordinator.clearStatusMessage()
+                                        },
                                         modifier = Modifier.size(26.dp),
                                     ) {
                                         Icon(Icons.Default.Close, contentDescription = "關閉", modifier = Modifier.size(16.dp))
@@ -966,8 +969,8 @@ fun CloudSyncScreen(
                         Text("雲端同步範圍設定", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
 
                         SyncScopeToggleRow(
-                            title = "開啟與離開書本時自動同步",
-                            subtitle = "已設定雲端服務時，開書前自動抓取最新進度、離開閱讀器時自動回寫雲端",
+                            title = "新增書籍、開啟與離開書本時自動同步",
+                            subtitle = "已設定雲端服務時，新增書籍後、開書前與離開閱讀器時自動於背景雙向同步（無須停留在同步頁）",
                             checked = config.autoSyncOnBookOpenClose,
                             subTextColor = subTextColor,
                             onCheckedChange = { updateConfig(config.copy(autoSyncOnBookOpenClose = it)) },

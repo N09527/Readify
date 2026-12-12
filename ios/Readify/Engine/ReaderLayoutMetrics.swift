@@ -20,7 +20,7 @@ enum ReaderLayoutMetrics {
         case .DUAL:
             return true
         case .AUTO:
-            return (widthPt > heightPt && widthPt >= 560) || widthPt >= 720
+            return widthPt > heightPt && widthPt >= 340
         }
     }
 

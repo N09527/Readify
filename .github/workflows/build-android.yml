@@ -26,9 +26,9 @@ on:
         required: false
         default: ""
       apk_version:
-        description: "（選填）安裝檔版本號標籤（例如 v1.5.1，將輸出 Readify-v1.5.1-android-debug.apk）"
+        description: "（選填）安裝檔版本號標籤（例如 v1.5.2，將輸出 Readify-v1.5.2-android-debug.apk）"
         required: false
-        default: "v1.5.1"
+        default: "v1.5.2"
 
 permissions:
   contents: write
@@ -64,10 +64,30 @@ jobs:
         with:
           gradle-version: "8.14.4"
 
+      - name: Prepare persistent Android signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "${KEYSTORE_B64:-}" ]; then
+            printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/readify-signing.jks"
+            echo "READIFY_KEYSTORE_FILE=$RUNNER_TEMP/readify-signing.jks" >> "$GITHUB_ENV"
+            echo "::notice title=Android Signing::Using persistent Readify signing certificate"
+          else
+            echo "::warning title=Android Signing::ANDROID_KEYSTORE_BASE64 not set; falling back to ephemeral debug keystore"
+          fi
+
       - name: Compile & Run Unit Tests + Assemble Debug APK
+        env:
+          READIFY_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          READIFY_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          READIFY_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -o pipefail
           gradle :app:testDebugUnitTest :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee gradle-build.log
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/readify-signing.jks"
 
       - name: Report Gradle / Kotlin errors as annotations
         if: failure()

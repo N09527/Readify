@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "發佈版本號標籤（例如 v1.5.1）"
+        description: "發佈版本號標籤（例如 v1.5.2）"
         required: true
-        default: "v1.5.1"
+        default: "v1.5.2"
       prerelease:
         description: "標記為預覽版（Pre-release）"
         required: false
@@ -51,10 +51,30 @@ jobs:
         with:
           gradle-version: "8.14.4"
 
+      - name: Prepare persistent Android signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "${KEYSTORE_B64:-}" ]; then
+            printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/readify-signing.jks"
+            echo "READIFY_KEYSTORE_FILE=$RUNNER_TEMP/readify-signing.jks" >> "$GITHUB_ENV"
+            echo "::notice title=Android Signing::Using persistent Readify signing certificate"
+          else
+            echo "::warning title=Android Signing::ANDROID_KEYSTORE_BASE64 not set; falling back to ephemeral debug keystore"
+          fi
+
       - name: Build Debug APK
+        env:
+          READIFY_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          READIFY_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          READIFY_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -o pipefail
           gradle :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee gradle-build.log
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/readify-signing.jks"
 
       - name: Report Gradle errors as annotations
         if: failure()
@@ -123,7 +143,8 @@ jobs:
               rm -rf /tmp/prebuilt-ipa
               if gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n Readify-unsigned-ipa -D /tmp/prebuilt-ipa; then
                 if [ -f "/tmp/prebuilt-ipa/Readify-unsigned.ipa" ] && \
-                   unzip -l "/tmp/prebuilt-ipa/Readify-unsigned.ipa" | grep -q "Payload/Readify.app/ExtensionRuntime/host/oneechan-host.jar"; then
+                   unzip -l "/tmp/prebuilt-ipa/Readify-unsigned.ipa" | grep -q "Payload/Readify.app/ExtensionRuntime/host/oneechan-host.jar" && \
+                   ! unzip -l "/tmp/prebuilt-ipa/Readify-unsigned.ipa" | grep -q "ZIPFoundation_ZIPFoundation.bundle"; then
                   mkdir -p "$GITHUB_WORKSPACE/dist"
                   cp "/tmp/prebuilt-ipa/Readify-unsigned.ipa" "$GITHUB_WORKSPACE/dist/Readify-${TAG}-ios-unsigned.ipa"
                   ls -lh "$GITHUB_WORKSPACE/dist/"
@@ -261,7 +282,7 @@ jobs:
           rm -rf "$PWD/build/ipa" "$GITHUB_WORKSPACE/dist"
           mkdir -p "$PWD/build/ipa/Payload" "$GITHUB_WORKSPACE/dist"
           cp -R "$APP_PATH" "$PWD/build/ipa/Payload/Readify.app"
-          codesign --force --deep --sign - "$PWD/build/ipa/Payload/Readify.app"
+          bash ./scripts/prepare_unsigned_app_bundle.sh "$PWD/build/ipa/Payload/Readify.app"
           (
             cd "$PWD/build/ipa"
             zip -qry "$GITHUB_WORKSPACE/dist/Readify-${TAG}-ios-unsigned.ipa" Payload
@@ -508,18 +529,15 @@ jobs:
 
           NOTES_HEADER=$(cat <<'EOF' | sed "s/__TAG__/${TAG}/g"
           ### ✨ 本次更新重點（__TAG__）
-          - **閱讀調整面板外部點擊直覺收合與觸控指令直通**：
-            - 使用閱讀器調整設定面板時，點擊面板外的閱讀區域即可自動收起設定面板與選單回到閱讀畫面；若點擊位置對應九宮格翻頁等觸控指令，將同步直接執行該指令。
-          - **閱讀下方進度列置中顯示總進度百分比**：
-            - 閱讀畫面底部常駐進度列以及呼出選單時的下方進度滑桿資訊列正中央，統一置中顯示閱讀總進度百分比（`XX%`）。
-          - **漫畫雙頁跨頁微調精簡為「加一／原排列」單鍵切換**：
-            - 整合原本分開的跨頁 `+1` / `-1` 按鈕為單一「**加一**／**原排列**」切換鍵；切換為「加一」時首頁封面自動單頁顯示、後續跨頁維持 `2–3`、`4–5` 精準配對，來回翻頁不跑位。
-          - **書櫃 `#Tag` 篩選列回歸閱讀狀態篩選下方**：
-            - 移除標籤摺疊開關，當書庫設有標籤時固定於「全部／未讀／閱讀中／已讀」篩選列正下方獨立顯示橫向 `#Tag` 篩選列。
-          - **新增資料夾整合至長按選單與書櫃空白處長按**：
-            - 精簡頂部與匯入選單按鈕，改由**書籍長按選單**（Windows 亦支援右鍵選單）或**書櫃空白處長按**（Windows 亦支援空白處右鍵）快速新增資料夾／子資料夾。
-          - **書櫃預設智慧分層排序**：
-            - 在未套用特別篩選的預設狀態下，以加入時間為基礎排序，並依序排列：**資料夾置頂** ➔ **閱讀中書籍**（依最近開啟時間由新到舊置上）➔ **未讀書籍**（依加入檔案時間排序）➔ **已讀完書籍置底**。
+          - **修正 Android APK 與 iOS IPA 新版覆蓋安裝問題**：
+            - **Android**：CI 與發佈工作流程改採固定簽章金鑰（Persistent Signing Keystore），自本版起後續所有版本皆可直接覆蓋升級，不再因臨時隨機憑證產生「套件與現有套件衝突」（*註：若目前裝置上安裝的是 v1.5.1 以前由臨時憑證建置的舊版 APK，僅需最後一次先移除舊版再安裝 v1.5.2，未來升版即可直接無縫覆蓋*）。
+            - **iOS / iPadOS**：修正內嵌 OpenJ9 JRE `legal/` 目錄下唯讀檔案權限（`0444`）與巢狀資源 Bundle 結構，確保透過 SideStore、AltStore、Sideloadly、LiveContainer 等側載工具更新時可直接覆蓋舊版並保留書庫資料。
+          - **新增書籍後自動觸發雲端雙向同步**：
+            - 匯入本機單一／批次檔案、匯入資料夾、拖放書檔、掃描「檔案 → Readify」目錄，或將擴充來源線上作品加入書架後，若已設定雲端同步服務即自動於背景排程執行雙向同步。
+          - **支援常駐背景同步（無須停留在同步頁面）**：
+            - 重構三平台常駐 `CloudSyncCoordinator` 同步協調器，脫離雲端同步畫面的 UI 生命週期並支援 iOS 背景工作續跑；點擊同步或自動觸發同步後可隨時返回書櫃、繼續閱讀或切換至其他 App（只要未強制徹底關閉 Readify），同步皆會於背景持續完成並自動刷新書庫與進度。
+          - **修正裝置旋轉直／橫向預設單雙頁與旋轉後自動回覆預設**：
+            - 修正自動雙頁（`AUTO`）在平板與 iPad 直向時誤判為雙頁的問題：現在**直向預設一律為單頁、橫向預設一律為雙頁**；即使閱讀途中曾手動切換單／雙頁，在裝置旋轉改變直橫方向後亦會自動依新方向回覆預設（直向單頁／橫向雙頁）。
 
           ### 📦 三平台安裝檔說明
           - **Windows PC 版 (`Readify-__TAG__-windows-x64-setup.exe`)**：適用於 Windows 10 / 11（64 位元），免系統管理員權限即可安裝，內建 Java 執行環境與擴充主機，支援鍵盤方向鍵／空白鍵翻頁、`Ctrl+滾輪` 縮放與拖放匯入。

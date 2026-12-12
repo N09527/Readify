@@ -26,6 +26,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -43,7 +44,9 @@ import com.inkflow.reader.model.BatchImportResult
 import com.inkflow.reader.model.BookContentType
 import com.inkflow.reader.model.BookFormat
 import com.inkflow.reader.model.BookItem
+import com.inkflow.reader.model.DualPageMode
 import com.inkflow.reader.model.ReaderTheme
+import com.inkflow.reader.sync.CloudSyncCoordinator
 import com.inkflow.reader.sync.CloudSyncManager
 import com.inkflow.reader.sync.OAuthPkceHelper
 import com.inkflow.reader.ui.BookshelfScreen
@@ -110,6 +113,7 @@ class MainActivity : ComponentActivity() {
         val repository = AppRepository(applicationContext)
         val extensionManager = ExtensionManager.getInstance(applicationContext)
         val onlineRepository = OnlineLibraryRepository.getInstance(applicationContext)
+        val syncCoordinator = CloudSyncCoordinator.getInstance(applicationContext)
         val syncManager = CloudSyncManager(repository)
 
         setContent {
@@ -117,7 +121,25 @@ class MainActivity : ComponentActivity() {
             var books by remember { mutableStateOf(repository.loadBooks()) }
             var savedFolders by remember { mutableStateOf(repository.loadSavedFolders()) }
             var currentBookshelfFolder by remember { mutableStateOf("") }
-            var settings by remember { mutableStateOf(repository.loadSettings()) }
+            var settings by remember {
+                val loaded = repository.loadSettings()
+                val normalized = if (loaded.dualPageMode != DualPageMode.AUTO) {
+                    loaded.copy(dualPageMode = DualPageMode.AUTO).also { repository.saveSettings(it) }
+                } else loaded
+                mutableStateOf(normalized)
+            }
+            val currentOrientation = LocalConfiguration.current.orientation
+            var lastConfigOrientation by remember { mutableIntStateOf(currentOrientation) }
+            LaunchedEffect(currentOrientation) {
+                if (currentOrientation != lastConfigOrientation) {
+                    lastConfigOrientation = currentOrientation
+                    if (settings.dualPageMode != DualPageMode.AUTO) {
+                        val reset = settings.copy(dualPageMode = DualPageMode.AUTO)
+                        settings = reset
+                        repository.saveSettings(reset)
+                    }
+                }
+            }
             var activeBook by remember { mutableStateOf<BookItem?>(null) }
             var showCloudSync by remember { mutableStateOf(false) }
 
@@ -133,6 +155,31 @@ class MainActivity : ComponentActivity() {
             fun reloadShelfState() {
                 books = repository.loadBooks()
                 savedFolders = repository.loadSavedFolders()
+            }
+
+            val bgSyncState by syncCoordinator.state.collectAsState()
+            var observedSyncCompletion by remember { mutableIntStateOf(bgSyncState.lastCompletedVersion) }
+            LaunchedEffect(bgSyncState.lastCompletedVersion) {
+                if (bgSyncState.lastCompletedVersion != observedSyncCompletion) {
+                    observedSyncCompletion = bgSyncState.lastCompletedVersion
+                    reloadShelfState()
+                    settings = repository.loadSettings()
+                    activeOnlineWork?.let { cur ->
+                        onlineRepository.getWork(cur.workKey)?.let { refreshed ->
+                            activeOnlineWork = refreshed
+                        }
+                    }
+                    if (!isImporting && !showCloudSync && activeBook == null && activeOnlineReader == null) {
+                        val summary = bgSyncState.lastCompletedSummary
+                        if (!summary.isNullOrBlank()) {
+                            importStatus = summary
+                            delay(3_500L)
+                            if (importStatus == summary) {
+                                importStatus = null
+                            }
+                        }
+                    }
+                }
             }
 
             val pendingRepoUrl = pendingAddRepoUrlState.value
@@ -191,7 +238,9 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         reloadShelfState()
-                        importStatus = formatBatchSummary("檔案匯入", res)
+                        val baseSummary = formatBatchSummary("檔案匯入", res)
+                        val autoSynced = res.importedCount > 0 && syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles = true)
+                        importStatus = if (autoSynced) "$baseSummary · 已於背景啟動雙向同步" else baseSummary
                         isImporting = false
                     }
                 }
@@ -212,7 +261,9 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         reloadShelfState()
-                        importStatus = formatBatchSummary("資料夾匯入", res)
+                        val baseSummary = formatBatchSummary("資料夾匯入", res)
+                        val autoSynced = res.importedCount > 0 && syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles = true)
+                        importStatus = if (autoSynced) "$baseSummary · 已於背景啟動雙向同步" else baseSummary
                         isImporting = false
                     }
                 }
@@ -236,31 +287,8 @@ class MainActivity : ComponentActivity() {
             }
 
             fun triggerPostExitAutoSync() {
-                val syncCfg = repository.loadCloudSyncConfig()
-                if (syncCfg.shouldAutoSync) {
-                    scope.launch {
-                        if (!isImporting) {
-                            importStatus = "正在自動同步閱讀進度至雲端…"
-                        }
-                        val res = syncManager.syncNow(
-                            config = syncCfg,
-                            onConfigUpdated = {},
-                            onProgress = {}
-                        )
-                        reloadShelfState()
-                        settings = repository.loadSettings()
-                        if (!isImporting) {
-                            val doneMsg = res.fold(
-                                onSuccess = { "已自動同步閱讀進度（${syncCfg.activeProvider.label}）" },
-                                onFailure = { "自動同步暫時略過：${it.message}" }
-                            )
-                            importStatus = doneMsg
-                            delay(3_500L)
-                            if (importStatus == doneMsg) {
-                                importStatus = null
-                            }
-                        }
-                    }
+                if (syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles = true) && !isImporting) {
+                    importStatus = "正在背景自動同步閱讀進度至雲端…"
                 }
             }
 

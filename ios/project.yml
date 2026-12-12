@@ -54,13 +54,14 @@ targets:
             mkdir -p "$dst"
             cp -R "$src/jre" "$src/host" "$src/licenses" "$dst/"
             cp -R "${SRCROOT}/Licenses/ExtensionRuntime/." "$dst/licenses/"
+            chmod -R u+rwX,go+rX "$dst"
           fi
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.inkflow.reader
         PRODUCT_NAME: Readify
-        MARKETING_VERSION: 1.5.1
-        CURRENT_PROJECT_VERSION: 25
+        MARKETING_VERSION: 1.5.2
+        CURRENT_PROJECT_VERSION: 26
         INFOPLIST_FILE: Readify/Resources/Info.plist
         SWIFT_OBJC_BRIDGING_HEADER: Readify/Extensions/Runtime/Readify-Bridging-Header.h
         ENABLE_USER_SCRIPT_SANDBOXING: NO

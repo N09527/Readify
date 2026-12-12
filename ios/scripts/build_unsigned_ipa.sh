@@ -27,7 +27,7 @@ APP_PATH="$PWD/build/DerivedData/Build/Products/Release-iphoneos/Readify.app"
 rm -rf "$PWD/build/ipa"
 mkdir -p "$PWD/build/ipa/Payload"
 cp -R "$APP_PATH" "$PWD/build/ipa/Payload/Readify.app"
-codesign --force --deep --sign - "$PWD/build/ipa/Payload/Readify.app"
+bash ./scripts/prepare_unsigned_app_bundle.sh "$PWD/build/ipa/Payload/Readify.app"
 
 (
   cd "$PWD/build/ipa"

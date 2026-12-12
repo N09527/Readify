@@ -22,6 +22,7 @@ struct VisualReaderScreen: View {
     @State private var viewportW: CGFloat = 0
     @State private var viewportH: CGFloat = 0
     @State private var isDualPage = false
+    @State private var lastViewportLandscape: Bool? = nil
 
     @State private var imageCache: [Int: UIImage] = [:]
     @State private var cacheEpoch: Int = 0
@@ -171,6 +172,21 @@ struct VisualReaderScreen: View {
                 onViewportReady: { w, h, dual in
                     viewportW = w
                     viewportH = h
+                    if w > 0, h > 0, w != h {
+                        let nowLandscape = w > h
+                        if let prev = lastViewportLandscape, prev != nowLandscape {
+                            lastViewportLandscape = nowLandscape
+                            if settings.dualPageMode != .AUTO {
+                                var reset = settings
+                                reset.dualPageMode = .AUTO
+                                onSettingsChange(reset)
+                                isDualPage = ReaderLayoutMetrics.computeDualPage(widthPt: w, heightPt: h, mode: .AUTO)
+                                return
+                            }
+                        } else if lastViewportLandscape == nil {
+                            lastViewportLandscape = nowLandscape
+                        }
+                    }
                     isDualPage = dual
                 }
             )
@@ -428,7 +444,7 @@ struct VisualReaderScreen: View {
                         ) {
                             var copy = settings
                             switch settings.dualPageMode {
-                            case .AUTO: copy.dualPageMode = .DUAL
+                            case .AUTO: copy.dualPageMode = isDualPage ? .SINGLE : .DUAL
                             case .DUAL: copy.dualPageMode = .SINGLE
                             case .SINGLE: copy.dualPageMode = .AUTO
                             }

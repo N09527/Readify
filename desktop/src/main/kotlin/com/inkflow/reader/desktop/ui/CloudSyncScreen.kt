@@ -43,9 +43,30 @@ fun CloudSyncScreen(
     val cs = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
 
+    val syncCoordinator = remember(repository) { CloudSyncCoordinator.getInstance(repository) }
+    val bgSyncState by syncCoordinator.state.collectAsState()
+
     var config by remember { mutableStateOf(repository.loadCloudSyncConfig()) }
-    var isBusy by remember { mutableStateOf(false) }
-    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var isBusy by remember { mutableStateOf(bgSyncState.isSyncing) }
+    var statusMessage by remember { mutableStateOf(bgSyncState.statusMessage) }
+    var seenCompletedSyncVersion by remember { mutableIntStateOf(bgSyncState.lastCompletedVersion) }
+
+    LaunchedEffect(bgSyncState.isSyncing, bgSyncState.statusMessage) {
+        if (bgSyncState.isSyncing) {
+            isBusy = true
+            statusMessage = bgSyncState.statusMessage ?: "正在背景雙向同步…"
+        }
+    }
+
+    LaunchedEffect(bgSyncState.lastCompletedVersion) {
+        if (bgSyncState.lastCompletedVersion != seenCompletedSyncVersion) {
+            seenCompletedSyncVersion = bgSyncState.lastCompletedVersion
+            isBusy = bgSyncState.isSyncing
+            statusMessage = bgSyncState.statusMessage
+            config = repository.loadCloudSyncConfig()
+            onDataRestoredOrSynced()
+        }
+    }
     var remoteFiles by remember { mutableStateOf<List<RemoteFileEntry>?>(null) }
     var includeBooksInLocalZip by remember { mutableStateOf(true) }
 
@@ -67,25 +88,8 @@ fun CloudSyncScreen(
     }
 
     fun triggerTwoWaySync() {
-        if (isBusy || !config.isActiveProviderConfigured) return
-        scope.launch {
-            isBusy = true
-            statusMessage = "正在開始雲端雙向同步（${config.activeProvider.label}）…"
-            val res = syncManager.syncNow(
-                config = config,
-                onConfigUpdated = { config = it },
-                onProgress = { statusMessage = it }
-            )
-            statusMessage = res.fold(
-                onSuccess = { report ->
-                    onDataRestoredOrSynced()
-                    val errNote = if (report.errors.isNotEmpty()) "\n注意：${report.errors.joinToString("；")}" else ""
-                    "同步完成！${report.toDisplaySummary()}$errNote"
-                },
-                onFailure = { "同步失敗：${it.message}" }
-            )
-            isBusy = false
-        }
+        if (isBusy || bgSyncState.isSyncing || !config.isActiveProviderConfigured) return
+        syncCoordinator.startManualSync(config)
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(cs.background)) {
@@ -209,7 +213,10 @@ fun CloudSyncScreen(
                                         color = cs.onSecondaryContainer
                                     )
                                     if (!isBusy) {
-                                        TextButton(onClick = { statusMessage = null }) { Text("關閉", fontSize = 12.sp) }
+                                        TextButton(onClick = {
+                                            statusMessage = null
+                                            syncCoordinator.clearStatusMessage()
+                                        }) { Text("關閉", fontSize = 12.sp) }
                                     }
                                 }
                             }
@@ -773,7 +780,7 @@ fun CloudSyncScreen(
                                 }
 
                                 SyncToggleRow(
-                                    label = "開啟與關閉書籍時自動雙向同步進度",
+                                    label = "新增書籍、開啟與關閉書籍時自動於背景雙向同步",
                                     checked = config.autoSyncOnBookOpenClose,
                                     onCheckedChange = { saveCfg(config.copy(autoSyncOnBookOpenClose = it)) }
                                 )

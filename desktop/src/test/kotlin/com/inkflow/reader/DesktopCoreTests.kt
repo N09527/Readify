@@ -41,6 +41,34 @@ class DesktopCoreTests {
     }
 
     @Test
+    fun `auto dual page mode defaults to single page in portrait and dual page in landscape across phone and tablet sizes`() {
+        // Tablet / iPad portrait (820x1180): width >= 720dp, but portrait -> MUST be single page!
+        assertFalse(
+            ReaderLayoutMetrics.computeDualPage(widthPx = 820, heightPx = 1180, density = 1f, mode = DualPageMode.AUTO),
+            "Portrait tablet/iPad must default to single page"
+        )
+        // Tablet / iPad landscape (1180x820): landscape -> MUST be dual page!
+        assertTrue(
+            ReaderLayoutMetrics.computeDualPage(widthPx = 1180, heightPx = 820, density = 1f, mode = DualPageMode.AUTO),
+            "Landscape tablet/iPad must default to dual page"
+        )
+        // Phone portrait (390x844): single page
+        assertFalse(
+            ReaderLayoutMetrics.computeDualPage(widthPx = 390, heightPx = 844, density = 1f, mode = DualPageMode.AUTO),
+            "Portrait phone must default to single page"
+        )
+        // Phone landscape (480x360 compact landscape >= 340dp): dual page
+        assertTrue(
+            ReaderLayoutMetrics.computeDualPage(widthPx = 480, heightPx = 360, density = 1f, mode = DualPageMode.AUTO),
+            "Landscape phone must default to dual page"
+        )
+        // Ultra-narrow mini window (< 340dp): single page guard
+        assertFalse(
+            ReaderLayoutMetrics.computeDualPage(widthPx = 300, heightPx = 240, density = 1f, mode = DualPageMode.AUTO)
+        )
+    }
+
+    @Test
     fun `comic spread math preserves odd and even starting pages without snapping`() {
         // Page 3 (0-based index 2) -> pages 3 & 4 (indices 2 to 3)
         assertEquals(2 to 3, ComicSpreadMath.spreadIndices(startIdx = 2, totalPages = 20, isDualPage = true))

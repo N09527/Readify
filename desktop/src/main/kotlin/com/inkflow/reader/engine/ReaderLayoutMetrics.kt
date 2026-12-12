@@ -32,7 +32,7 @@ object ReaderLayoutMetrics {
             DualPageMode.SINGLE -> false
             // Guard against ultra-narrow windows (< 340dp) making dual-page unreadable
             DualPageMode.DUAL -> widthDp >= 340f
-            DualPageMode.AUTO -> (widthPx > heightPx && widthDp >= 560f) || widthDp >= 780f
+            DualPageMode.AUTO -> widthPx > heightPx && widthDp >= 340f
         }
     }
 

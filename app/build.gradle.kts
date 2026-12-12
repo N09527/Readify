@@ -13,14 +13,36 @@ android {
         applicationId = "com.inkflow.reader"
         minSdk = 33
         targetSdk = 36
-        versionCode = 25
-        versionName = "1.5.1"
+        versionCode = 26
+        versionName = "1.5.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    val persistentKeystorePath = System.getenv("READIFY_KEYSTORE_FILE")
+        ?.takeIf { it.isNotBlank() && file(it).isFile }
+    val persistentSigning = if (persistentKeystorePath != null) {
+        signingConfigs.create("persistent") {
+            storeFile = file(persistentKeystorePath)
+            storePassword = System.getenv("READIFY_KEYSTORE_PASSWORD").orEmpty()
+            keyAlias = System.getenv("READIFY_KEY_ALIAS").orEmpty()
+            keyPassword = System.getenv("READIFY_KEY_PASSWORD").orEmpty()
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+        }
+    } else null
+
     buildTypes {
+        debug {
+            if (persistentSigning != null) {
+                signingConfig = persistentSigning
+            }
+        }
         release {
+            if (persistentSigning != null) {
+                signingConfig = persistentSigning
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
