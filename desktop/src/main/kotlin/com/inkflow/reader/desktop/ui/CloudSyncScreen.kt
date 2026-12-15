@@ -75,7 +75,7 @@ fun CloudSyncScreen(
     var showGoogleClientSecret by remember { mutableStateOf(false) }
 
     // Progressive disclosure for advanced OAuth fields when already authorized
-    var showGoogleAdvanced by remember { mutableStateOf(!config.googleDrive.isAuthorized) }
+    var showGoogleAdvanced by remember { mutableStateOf(!config.googleDrive.isAuthorized && !BuiltInGoogleOAuth.isAvailable) }
     var showOneDriveAdvanced by remember { mutableStateOf(!config.oneDrive.isAuthorized) }
 
     // Manual OAuth callback fallback
@@ -472,6 +472,14 @@ fun CloudSyncScreen(
 
                                     CloudProviderType.GOOGLE_DRIVE -> {
                                         val gd = config.googleDrive
+                                        // Release builds carry Readify's own OAuth client, so users only sign in; the client fields become an advanced option.
+                                        val builtInGoogle = BuiltInGoogleOAuth.isAvailable
+                                        val showClientFields = if (builtInGoogle) showGoogleAdvanced else !gd.isAuthorized || showGoogleAdvanced
+                                        val advancedToggleLabel = if (builtInGoogle) {
+                                            if (showGoogleAdvanced) "收合進階設定 ▲" else "進階：自訂 OAuth 用戶端 ▼"
+                                        } else {
+                                            if (showGoogleAdvanced) "收合 OAuth 憑證 ▲" else "編輯 OAuth 憑證 ▼"
+                                        }
                                         if (gd.isAuthorized) {
                                             Surface(
                                                 shape = RoundedCornerShape(if (eInk) 6.dp else 10.dp),
@@ -496,10 +504,16 @@ fun CloudSyncScreen(
                                                         onClick = { showGoogleAdvanced = !showGoogleAdvanced },
                                                         modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
                                                     ) {
-                                                        Text(if (showGoogleAdvanced) "收合 OAuth 憑證 ▲" else "編輯 OAuth 憑證 ▼", fontSize = 12.sp)
+                                                        Text(advancedToggleLabel, fontSize = 12.sp)
                                                     }
                                                 }
                                             }
+                                        } else if (builtInGoogle) {
+                                            Text(
+                                                "點下方按鈕，在瀏覽器登入 Google 帳號即可，不需要自己申請 API。",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = cs.onSurfaceVariant
+                                            )
                                         }
 
                                         OutlinedTextField(
@@ -510,9 +524,22 @@ fun CloudSyncScreen(
                                             modifier = Modifier.fillMaxWidth()
                                         )
 
-                                        if (!gd.isAuthorized || showGoogleAdvanced) {
+                                        if (builtInGoogle && !gd.isAuthorized) {
+                                            TextButton(
+                                                onClick = { showGoogleAdvanced = !showGoogleAdvanced },
+                                                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                                            ) {
+                                                Text(advancedToggleLabel, fontSize = 12.sp)
+                                            }
+                                        }
+
+                                        if (showClientFields) {
                                             Text(
-                                                "請使用「桌面應用程式 (Desktop app)」類型的 Google OAuth Client ID，Redirect URI 預設為 http://127.0.0.1:48123/callback。",
+                                                if (builtInGoogle) {
+                                                    "留空就使用 Readify 內建的登入；填入自己的「桌面應用程式 (Desktop app)」Client ID 會改用你的用戶端，改完請重新授權。"
+                                                } else {
+                                                    "請使用「桌面應用程式 (Desktop app)」類型的 Google OAuth Client ID，Redirect URI 預設為 http://127.0.0.1:48123/callback。"
+                                                },
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = cs.onSurfaceVariant
                                             )
@@ -583,16 +610,17 @@ fun CloudSyncScreen(
                                                     isBusy = false
                                                 }
                                             }
+                                            val hasGoogleClient = gd.resolveClient().clientId.isNotBlank()
                                             if (gd.isAuthorized) {
                                                 OutlinedButton(
-                                                    enabled = !isBusy && gd.clientId.isNotBlank(),
+                                                    enabled = !isBusy && hasGoogleClient,
                                                     border = cardBorder,
                                                     onClick = authAction,
                                                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
                                                 ) { Text("重新授權 Google Drive") }
                                             } else {
                                                 Button(
-                                                    enabled = !isBusy && gd.clientId.isNotBlank(),
+                                                    enabled = !isBusy && hasGoogleClient,
                                                     onClick = authAction,
                                                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
                                                 ) { Text("開啟瀏覽器登入 Google Drive") }

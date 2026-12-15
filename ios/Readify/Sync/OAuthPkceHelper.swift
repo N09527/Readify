@@ -20,7 +20,8 @@ enum OAuthPkceHelper {
 
     @MainActor
     static func authorizeGoogle(config: GoogleDriveConfig) async throws -> OAuthTokenResult {
-        let clientId = config.clientId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let client = config.resolveClient()
+        let clientId = client.clientId
         guard !clientId.isEmpty else {
             throw CloudSyncError("請先填寫 Google OAuth Client ID")
         }
@@ -59,9 +60,8 @@ enum OAuthPkceHelper {
             ("redirect_uri", redirect),
             ("code_verifier", verifier)
         ]
-        let secret = config.clientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !secret.isEmpty {
-            params.append(("client_secret", secret))
+        if !client.clientSecret.isEmpty {
+            params.append(("client_secret", client.clientSecret))
         }
         return try await postTokenRequest(tokenUrl: googleTokenEndpoint, params: params, fallbackRefreshToken: "")
     }
@@ -128,14 +128,14 @@ enum OAuthPkceHelper {
         guard !refresh.isEmpty else {
             throw CloudSyncError("Google Drive 缺少 Refresh Token，請重新授權登入")
         }
+        let client = config.resolveClient()
         var params: [(String, String)] = [
             ("grant_type", "refresh_token"),
-            ("client_id", config.clientId.trimmingCharacters(in: .whitespacesAndNewlines)),
+            ("client_id", client.clientId),
             ("refresh_token", refresh)
         ]
-        let secret = config.clientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !secret.isEmpty {
-            params.append(("client_secret", secret))
+        if !client.clientSecret.isEmpty {
+            params.append(("client_secret", client.clientSecret))
         }
         return try await postTokenRequest(tokenUrl: googleTokenEndpoint, params: params, fallbackRefreshToken: refresh)
     }

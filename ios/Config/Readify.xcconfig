@@ -1,0 +1,5 @@
+#include "JVM.xcconfig"
+
+// Built-in Google sign-in client (READIFY_GOOGLE_CLIENT_ID / READIFY_GOOGLE_CLIENT_SECRET).
+// CI writes OAuth.xcconfig from repository secrets; it is gitignored. Without it, users enter their own client.
+#include? "OAuth.xcconfig"

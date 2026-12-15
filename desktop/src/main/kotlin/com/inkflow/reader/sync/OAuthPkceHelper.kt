@@ -57,6 +57,7 @@ object OAuthPkceHelper {
 
     fun createGoogleSession(config: GoogleDriveConfig): PendingOAuthSession {
         cancelActiveSession()
+        val client = config.resolveClient()
         val verifier = generateCodeVerifier()
         val challenge = generateCodeChallenge(verifier)
         val state = generateRandomState()
@@ -65,7 +66,7 @@ object OAuthPkceHelper {
         val authUrl = buildUrlWithParams(
             GOOGLE_AUTH_ENDPOINT,
             linkedMapOf(
-                "client_id" to config.clientId.trim(),
+                "client_id" to client.clientId,
                 "redirect_uri" to redirect,
                 "response_type" to "code",
                 "scope" to GOOGLE_DRIVE_SCOPE,
@@ -82,8 +83,8 @@ object OAuthPkceHelper {
             codeVerifier = verifier,
             state = state,
             redirectUri = redirect,
-            clientId = config.clientId.trim(),
-            clientSecret = config.clientSecret.trim(),
+            clientId = client.clientId,
+            clientSecret = client.clientSecret,
             tenantId = "",
             authUrl = authUrl,
             deferredCode = CompletableDeferred()
@@ -278,13 +279,14 @@ object OAuthPkceHelper {
         if (config.refreshToken.isBlank()) {
             return@withContext Result.failure(IllegalStateException("Google Drive 缺少 Refresh Token，請重新授權登入"))
         }
+        val client = config.resolveClient()
         val params = linkedMapOf(
             "grant_type" to "refresh_token",
-            "client_id" to config.clientId.trim(),
+            "client_id" to client.clientId,
             "refresh_token" to config.refreshToken.trim()
         )
-        if (config.clientSecret.isNotBlank()) {
-            params["client_secret"] = config.clientSecret.trim()
+        if (client.clientSecret.isNotBlank()) {
+            params["client_secret"] = client.clientSecret
         }
         postTokenRequest(GOOGLE_TOKEN_ENDPOINT, params, fallbackRefreshToken = config.refreshToken.trim())
     }

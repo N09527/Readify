@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "發佈版本號標籤（例如 v1.5.4）"
+        description: "發佈版本號標籤（例如 v1.5.5）"
         required: true
-        default: "v1.5.4"
+        default: "v1.5.5"
       prerelease:
         description: "標記為預覽版（Pre-release）"
         required: false
@@ -68,8 +68,11 @@ jobs:
           READIFY_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           READIFY_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           READIFY_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          READIFY_GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          READIFY_GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
         run: |
           set -o pipefail
+          [ -n "${READIFY_GOOGLE_CLIENT_ID:-}" ] || echo "::warning title=Google Sign-in::GOOGLE_OAUTH_CLIENT_ID not set; this APK has no built-in Google sign-in"
           gradle :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee gradle-build.log
 
       - name: Clean up temporary keystore
@@ -212,6 +215,17 @@ jobs:
             exit 1
           fi
           echo "::notice title=Embedded JVM::Restored ($(du -sh ios/Vendor/oneechan-runtime/build/embedded | cut -f1))"
+
+      - name: Write built-in Google sign-in config
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
+        run: |
+          if [ -n "${GOOGLE_CLIENT_ID:-}" ]; then
+            printf 'READIFY_GOOGLE_CLIENT_ID = %s\nREADIFY_GOOGLE_CLIENT_SECRET = %s\n' "$GOOGLE_CLIENT_ID" "$GOOGLE_CLIENT_SECRET" > ios/Config/OAuth.xcconfig
+          else
+            echo "::warning title=Google Sign-in::GOOGLE_OAUTH_CLIENT_ID not set; this IPA has no built-in Google sign-in"
+          fi
 
       - name: Generate Xcode project
         working-directory: ios
@@ -414,8 +428,12 @@ jobs:
 
       - name: Build Windows Distributable
         working-directory: desktop
+        env:
+          READIFY_GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          READIFY_GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
         run: |
           set -o pipefail
+          [ -n "${READIFY_GOOGLE_CLIENT_ID:-}" ] || echo "::warning title=Google Sign-in::GOOGLE_OAUTH_CLIENT_ID not set; this EXE has no built-in Google sign-in"
           gradle createDistributable --no-daemon --stacktrace --console=plain 2>&1 | tee "$GITHUB_WORKSPACE/desktop-release.log"
 
       - name: Report Desktop Gradle errors as annotations

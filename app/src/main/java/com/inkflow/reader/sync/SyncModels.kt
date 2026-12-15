@@ -1,5 +1,7 @@
 package com.inkflow.reader.sync
 
+import com.inkflow.reader.BuildConfig
+
 enum class CloudProviderType(val label: String) {
     WEBDAV("WebDAV"),
     GOOGLE_DRIVE("Google Drive"),
@@ -27,6 +29,26 @@ data class GoogleDriveConfig(
 ) {
     val isAuthorized: Boolean
         get() = accessToken.isNotBlank() || refreshToken.isNotBlank()
+
+    /** A Client ID the user typed in wins; otherwise the client built into this release is used. */
+    fun resolveClient(builtIn: OAuthClientCredentials = BuiltInGoogleOAuth.credentials): OAuthClientCredentials =
+        if (clientId.isNotBlank()) OAuthClientCredentials(clientId.trim(), clientSecret.trim()) else builtIn
+}
+
+data class OAuthClientCredentials(
+    val clientId: String,
+    val clientSecret: String
+)
+
+/** Google OAuth client injected at build time; blank in builds made without it. */
+object BuiltInGoogleOAuth {
+    val credentials = OAuthClientCredentials(
+        clientId = BuildConfig.GOOGLE_OAUTH_CLIENT_ID,
+        clientSecret = BuildConfig.GOOGLE_OAUTH_CLIENT_SECRET
+    )
+
+    val isAvailable: Boolean
+        get() = credentials.clientId.isNotBlank()
 }
 
 data class OneDriveConfig(

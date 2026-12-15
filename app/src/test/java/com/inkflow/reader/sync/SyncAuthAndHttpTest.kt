@@ -53,4 +53,19 @@ class SyncAuthAndHttpTest {
         assertEquals("abc_123", params["state"])
         assertEquals("4/0AfJohXk_test", params["code"])
     }
+
+    @Test
+    fun `resolveClient uses the built-in Google client unless the user entered one`() {
+        val builtIn = OAuthClientCredentials("builtin.apps.googleusercontent.com", "GOCSPX-builtin")
+
+        assertEquals(builtIn, GoogleDriveConfig().resolveClient(builtIn))
+        assertEquals(
+            OAuthClientCredentials("mine.apps.googleusercontent.com", "GOCSPX-mine"),
+            GoogleDriveConfig(clientId = " mine.apps.googleusercontent.com ", clientSecret = "GOCSPX-mine").resolveClient(builtIn)
+        )
+        // A leftover secret without a Client ID must not be paired with the built-in client.
+        assertEquals(builtIn, GoogleDriveConfig(clientSecret = "GOCSPX-stale").resolveClient(builtIn))
+        // Builds made without the secrets have nothing to fall back to.
+        assertEquals("", GoogleDriveConfig().resolveClient(OAuthClientCredentials("", "")).clientId)
+    }
 }
