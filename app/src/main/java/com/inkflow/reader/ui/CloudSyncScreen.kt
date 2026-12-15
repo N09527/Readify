@@ -79,6 +79,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import com.inkflow.reader.data.AppRepository
+import com.inkflow.reader.sync.BuiltInGoogleOAuth
 import com.inkflow.reader.sync.CloudProviderType
 import com.inkflow.reader.sync.CloudSyncConfig
 import com.inkflow.reader.sync.CloudSyncCoordinator
@@ -625,23 +626,60 @@ fun CloudSyncScreen(
                             }
 
                             CloudProviderType.GOOGLE_DRIVE -> {
+                                // Release builds carry Readify's own OAuth client, so users only sign in; the client fields move under 進階.
+                                val builtInGoogle = BuiltInGoogleOAuth.isAvailable
+                                val googleClientFields: @Composable () -> Unit = {
+                                    OutlinedTextField(
+                                        value = config.googleDrive.clientId,
+                                        onValueChange = { updateConfig(config.copy(googleDrive = config.googleDrive.copy(clientId = it))) },
+                                        label = { Text("Google OAuth Client ID") },
+                                        placeholder = { Text("xxxx.apps.googleusercontent.com") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    OutlinedTextField(
+                                        value = config.googleDrive.clientSecret,
+                                        onValueChange = { updateConfig(config.copy(googleDrive = config.googleDrive.copy(clientSecret = it))) },
+                                        label = { Text("Client Secret（Desktop 憑證必填）") },
+                                        singleLine = true,
+                                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                        trailingIcon = {
+                                            IconButton(onClick = { showPassword = !showPassword }) {
+                                                Icon(
+                                                    imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                                    contentDescription = "顯示 Secret",
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Text("Google Drive 授權設定", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                    AssistChip(
-                                        onClick = { showGuide = !showGuide },
-                                        label = { Text(if (showGuide) "收合說明" else "申請步驟") },
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (eInkMode) Color.Black else scheme.outlineVariant,
-                                        ),
-                                    )
+                                    if (!builtInGoogle) {
+                                        AssistChip(
+                                            onClick = { showGuide = !showGuide },
+                                            label = { Text(if (showGuide) "收合說明" else "申請步驟") },
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (eInkMode) Color.Black else scheme.outlineVariant,
+                                            ),
+                                        )
+                                    }
                                 }
 
-                                if (showGuide) {
+                                if (builtInGoogle) {
+                                    Text(
+                                        text = "點下方按鈕，在瀏覽器登入 Google 帳號即可，不需要自己申請 API。",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = subTextColor,
+                                    )
+                                } else if (showGuide) {
                                     Surface(
                                         color = if (eInkMode) Color(0xFFF5F5F5) else scheme.surfaceContainer,
                                         border = if (eInkMode) BorderStroke(1.dp, Color.Black) else null,
@@ -650,7 +688,7 @@ fun CloudSyncScreen(
                                     ) {
                                         Text(
                                             text = "1. 前往 Google Cloud Console 建立專案並啟用「Google Drive API」。\n" +
-                                                "2. 在「OAuth 同意畫面」加入你自己的 Gmail 為測試使用者。\n" +
+                                                "2. 在「OAuth 同意畫面」把發布狀態改為「實際運作中」（只用 drive.file 權限不需送審；停在「測試中」的話，授權 7 天就會失效）。\n" +
                                                 "3. 到「憑證 → 建立憑證 → OAuth 用戶端 ID」，類型選「電腦版應用程式 (Desktop app)」（免填 SHA-1，支援本機迴路 http://127.0.0.1:48123/callback）。\n" +
                                                 "4. 貼上 Client ID 與 Client Secret 後點「瀏覽器授權登入 Google」即可。",
                                             style = MaterialTheme.typography.bodySmall,
@@ -672,30 +710,9 @@ fun CloudSyncScreen(
                                     color = if (config.googleDrive.isAuthorized) scheme.primary else subTextColor,
                                 )
 
-                                OutlinedTextField(
-                                    value = config.googleDrive.clientId,
-                                    onValueChange = { updateConfig(config.copy(googleDrive = config.googleDrive.copy(clientId = it))) },
-                                    label = { Text("Google OAuth Client ID") },
-                                    placeholder = { Text("xxxx.apps.googleusercontent.com") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                OutlinedTextField(
-                                    value = config.googleDrive.clientSecret,
-                                    onValueChange = { updateConfig(config.copy(googleDrive = config.googleDrive.copy(clientSecret = it))) },
-                                    label = { Text("Client Secret（Desktop 憑證必填）") },
-                                    singleLine = true,
-                                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                                    trailingIcon = {
-                                        IconButton(onClick = { showPassword = !showPassword }) {
-                                            Icon(
-                                                imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                                contentDescription = "顯示 Secret",
-                                            )
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
+                                if (!builtInGoogle) {
+                                    googleClientFields()
+                                }
                                 OutlinedTextField(
                                     value = config.googleDrive.remoteFolder,
                                     onValueChange = { updateConfig(config.copy(googleDrive = config.googleDrive.copy(remoteFolder = it))) },
@@ -715,7 +732,7 @@ fun CloudSyncScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        text = "進階 OAuth 參數（Redirect URI）",
+                                        text = if (builtInGoogle) "進階：自訂 OAuth 用戶端與 Redirect URI" else "進階 OAuth 參數（Redirect URI）",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = scheme.primary,
                                     )
@@ -728,6 +745,14 @@ fun CloudSyncScreen(
                                 }
 
                                 if (showAdvancedOAuth) {
+                                    if (builtInGoogle) {
+                                        Text(
+                                            text = "留空就使用 Readify 內建的登入；填入自己的 Client ID 會改用你的用戶端，改完請重新登入。",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = subTextColor,
+                                        )
+                                        googleClientFields()
+                                    }
                                     OutlinedTextField(
                                         value = config.googleDrive.redirectUri,
                                         onValueChange = { updateConfig(config.copy(googleDrive = config.googleDrive.copy(redirectUri = it))) },
@@ -742,7 +767,7 @@ fun CloudSyncScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Button(
-                                        enabled = !isBusy && config.googleDrive.clientId.isNotBlank(),
+                                        enabled = !isBusy && config.googleDrive.resolveClient().clientId.isNotBlank(),
                                         onClick = {
                                             scope.launch {
                                                 OAuthPkceHelper.clearFinishedState()

@@ -20,9 +20,9 @@ on:
         required: false
         default: ""
       exe_version:
-        description: "（選填）安裝檔版本號標籤（例如 v1.5.4，將輸出 Readify-v1.5.4-windows-x64-setup.exe）"
+        description: "（選填）安裝檔版本號標籤（例如 v1.5.5，將輸出 Readify-v1.5.5-windows-x64-setup.exe）"
         required: false
-        default: "v1.5.4"
+        default: "v1.5.5"
 
 permissions:
   contents: write
@@ -108,8 +108,12 @@ jobs:
 
       - name: Run Desktop Unit Tests & Create Windows Distributable
         working-directory: desktop
+        env:
+          READIFY_GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          READIFY_GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
         run: |
           set -o pipefail
+          [ -n "${READIFY_GOOGLE_CLIENT_ID:-}" ] || echo "::warning title=Google Sign-in::GOOGLE_OAUTH_CLIENT_ID not set; this EXE has no built-in Google sign-in"
           gradle test createDistributable --no-daemon --stacktrace --console=plain 2>&1 | tee "$GITHUB_WORKSPACE/desktop-build.log"
 
       - name: Report Desktop Gradle / Kotlin errors as annotations
@@ -149,7 +153,7 @@ jobs:
             exit 1
           fi
 
-          VERSION_LABEL="${EXE_VERSION:-v1.5.4}"
+          VERSION_LABEL="${EXE_VERSION:-v1.5.5}"
           VER_NUM="${VERSION_LABEL#v}"
           OUT_DIR="$(cygpath -w "$GITHUB_WORKSPACE/dist")"
           SRC_WIN="$(cygpath -w "$GITHUB_WORKSPACE/$APP_DIR")"

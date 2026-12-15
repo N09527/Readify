@@ -40,6 +40,36 @@ struct GoogleDriveConfig: Equatable, Sendable {
         !accessToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
             !refreshToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+
+    /// A Client ID the user typed in wins; otherwise the client built into this release is used.
+    func resolveClient(builtIn: OAuthClientCredentials = BuiltInGoogleOAuth.credentials) -> OAuthClientCredentials {
+        let ownId = clientId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !ownId.isEmpty else { return builtIn }
+        return OAuthClientCredentials(
+            clientId: ownId,
+            clientSecret: clientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+    }
+}
+
+struct OAuthClientCredentials: Equatable, Sendable {
+    var clientId: String
+    var clientSecret: String
+}
+
+/// Google OAuth client injected at build time through Info.plist (Config/OAuth.xcconfig); blank in builds made without it.
+enum BuiltInGoogleOAuth {
+    static let credentials = OAuthClientCredentials(
+        clientId: infoValue("ReadifyGoogleClientID"),
+        clientSecret: infoValue("ReadifyGoogleClientSecret")
+    )
+
+    static var isAvailable: Bool { !credentials.clientId.isEmpty }
+
+    private static func infoValue(_ key: String) -> String {
+        let value = Bundle.main.object(forInfoDictionaryKey: key) as? String ?? ""
+        return value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 
 struct OneDriveConfig: Equatable, Sendable {

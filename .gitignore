@@ -27,6 +27,7 @@ local.properties
 Thumbs.db
 
 # iOS / Xcode 產物與暫存
+ios/Config/OAuth.xcconfig
 ios/build/
 ios/DerivedData/
 ios/*.xcodeproj/

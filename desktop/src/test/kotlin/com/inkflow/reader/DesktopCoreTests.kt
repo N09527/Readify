@@ -5,10 +5,13 @@ import com.inkflow.reader.desktop.ui.sortDesktopShelfBooks
 import com.inkflow.reader.engine.ReaderLayoutMetrics
 import com.inkflow.reader.extensions.OnlineKeys
 import com.inkflow.reader.model.*
+import com.inkflow.reader.sync.BuiltInGoogleOAuth
 import com.inkflow.reader.sync.CloudProviderType
 import com.inkflow.reader.sync.CloudStorageClient
 import com.inkflow.reader.sync.CloudSyncConfig
 import com.inkflow.reader.sync.CloudSyncManager
+import com.inkflow.reader.sync.GoogleDriveConfig
+import com.inkflow.reader.sync.OAuthClientCredentials
 import com.inkflow.reader.sync.RemoteFileEntry
 import com.inkflow.reader.sync.WebDavConfig
 import kotlinx.coroutines.runBlocking
@@ -18,6 +21,21 @@ import org.junit.jupiter.api.io.TempDir
 import java.io.File
 
 class DesktopCoreTests {
+
+    @Test
+    fun `Google sign-in uses the built-in client unless the user entered one`() {
+        val builtIn = OAuthClientCredentials("builtin.apps.googleusercontent.com", "GOCSPX-builtin")
+
+        assertEquals(builtIn, GoogleDriveConfig().resolveClient(builtIn))
+        assertEquals(
+            OAuthClientCredentials("mine.apps.googleusercontent.com", "GOCSPX-mine"),
+            GoogleDriveConfig(clientId = " mine.apps.googleusercontent.com ", clientSecret = "GOCSPX-mine").resolveClient(builtIn)
+        )
+        // A leftover secret without a Client ID must not be paired with the built-in client.
+        assertEquals(builtIn, GoogleDriveConfig(clientSecret = "GOCSPX-stale").resolveClient(builtIn))
+        // The build always packages the generated file, even when it carries no client.
+        assertNotNull(BuiltInGoogleOAuth::class.java.getResource("/readify-oauth.properties"))
+    }
 
     @Test
     fun `narrow 280px window layout metrics protect readable text width and fall back to single page`() {

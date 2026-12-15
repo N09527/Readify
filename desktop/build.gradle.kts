@@ -1,5 +1,6 @@
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
 
 plugins {
     kotlin("jvm") version "2.1.20"
@@ -9,7 +10,7 @@ plugins {
 }
 
 group = "com.inkflow.reader"
-version = "1.5.4"
+version = "1.5.5"
 
 java {
     sourceCompatibility = JavaVersion.VERSION_21
@@ -49,6 +50,30 @@ tasks.test {
     systemProperty("java.awt.headless", "true")
 }
 
+// Built-in Google sign-in client. CI passes it from repository secrets; a local build can pass
+// -Preadify.googleClientId=… -Preadify.googleClientSecret=…. Without it, users enter their own client.
+val builtInOAuthDir = layout.buildDirectory.dir("generated/builtInOAuth")
+val generateBuiltInOAuth by tasks.registering {
+    val clientId = providers.environmentVariable("READIFY_GOOGLE_CLIENT_ID")
+        .orElse(providers.gradleProperty("readify.googleClientId")).orElse("")
+    val clientSecret = providers.environmentVariable("READIFY_GOOGLE_CLIENT_SECRET")
+        .orElse(providers.gradleProperty("readify.googleClientSecret")).orElse("")
+    inputs.property("googleClientId", clientId)
+    inputs.property("googleClientSecret", clientSecret)
+    outputs.dir(builtInOAuthDir)
+    doLast {
+        val props = Properties()
+        props["googleClientId"] = clientId.get().trim()
+        props["googleClientSecret"] = clientSecret.get().trim()
+        val file = builtInOAuthDir.get().file("readify-oauth.properties").asFile
+        file.parentFile.mkdirs()
+        file.outputStream().use { props.store(it, null) }
+    }
+}
+sourceSets.main {
+    resources.srcDir(generateBuiltInOAuth)
+}
+
 compose.desktop {
     application {
         mainClass = "com.inkflow.reader.desktop.MainKt"
@@ -56,13 +81,13 @@ compose.desktop {
         jvmArgs += listOf(
             "-Xmx2048m",
             "-Dfile.encoding=UTF-8",
-            "-Dreadify.version=1.5.4",
+            "-Dreadify.version=1.5.5",
         )
 
         nativeDistributions {
             targetFormats(TargetFormat.Exe, TargetFormat.Msi)
             packageName = "Readify"
-            packageVersion = "1.5.4"
+            packageVersion = "1.5.5"
             description = "Readify 電子書與漫畫閱讀器（支援直排、雙頁、擴充來源與跨裝置雲端同步）"
             vendor = "Readify"
             copyright = "Copyright (c) 2026 Readify"

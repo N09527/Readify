@@ -1,8 +1,21 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
+}
+
+// Built-in Google sign-in client. CI passes it from repository secrets; a local build can set
+// readify.googleClientId / readify.googleClientSecret in local.properties. Without it, users enter their own client.
+val localProperties = Properties().apply {
+    rootProject.file("local.properties").takeIf { it.isFile }?.inputStream()?.use { load(it) }
+}
+
+fun builtInOAuthField(envName: String, propertyName: String): String {
+    val value = System.getenv(envName)?.takeIf { it.isNotBlank() } ?: localProperties.getProperty(propertyName).orEmpty()
+    return "\"" + value.trim().replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 }
 
 android {
@@ -13,8 +26,11 @@ android {
         applicationId = "com.inkflow.reader"
         minSdk = 33
         targetSdk = 36
-        versionCode = 28
-        versionName = "1.5.4"
+        versionCode = 29
+        versionName = "1.5.5"
+
+        buildConfigField("String", "GOOGLE_OAUTH_CLIENT_ID", builtInOAuthField("READIFY_GOOGLE_CLIENT_ID", "readify.googleClientId"))
+        buildConfigField("String", "GOOGLE_OAUTH_CLIENT_SECRET", builtInOAuthField("READIFY_GOOGLE_CLIENT_SECRET", "readify.googleClientSecret"))
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

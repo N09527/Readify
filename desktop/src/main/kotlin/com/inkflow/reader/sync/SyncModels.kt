@@ -27,6 +27,30 @@ data class GoogleDriveConfig(
 ) {
     val isAuthorized: Boolean
         get() = accessToken.isNotBlank() || refreshToken.isNotBlank()
+
+    /** A Client ID the user typed in wins; otherwise the client built into this release is used. */
+    fun resolveClient(builtIn: OAuthClientCredentials = BuiltInGoogleOAuth.credentials): OAuthClientCredentials =
+        if (clientId.isNotBlank()) OAuthClientCredentials(clientId.trim(), clientSecret.trim()) else builtIn
+}
+
+data class OAuthClientCredentials(
+    val clientId: String,
+    val clientSecret: String
+)
+
+/** Google OAuth client injected at build time (readify-oauth.properties); blank in builds made without it. */
+object BuiltInGoogleOAuth {
+    val credentials: OAuthClientCredentials by lazy {
+        val props = java.util.Properties()
+        BuiltInGoogleOAuth::class.java.getResourceAsStream("/readify-oauth.properties")?.use { props.load(it) }
+        OAuthClientCredentials(
+            clientId = props.getProperty("googleClientId").orEmpty().trim(),
+            clientSecret = props.getProperty("googleClientSecret").orEmpty().trim()
+        )
+    }
+
+    val isAvailable: Boolean
+        get() = credentials.clientId.isNotBlank()
 }
 
 data class OneDriveConfig(

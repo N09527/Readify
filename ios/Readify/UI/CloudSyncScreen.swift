@@ -73,7 +73,7 @@ struct CloudSyncScreen: View {
         .onAppear {
             let loaded = repository.loadCloudSyncConfig()
             config = loaded
-            showAdvancedOAuth = !isCurrentOAuthAuthorized(loaded)
+            showAdvancedOAuth = shouldExpandOAuthFields(loaded)
             isBusy = syncCoordinator.isSyncing
             if let bgMsg = syncCoordinator.statusMessage {
                 statusMessage = bgMsg
@@ -123,6 +123,12 @@ struct CloudSyncScreen: View {
         case .GOOGLE_DRIVE: return cfg.googleDrive.isAuthorized
         case .ONEDRIVE: return cfg.oneDrive.isAuthorized
         }
+    }
+
+    /// Credential fields start open until the provider is signed in; a built-in Google client needs none.
+    private func shouldExpandOAuthFields(_ cfg: CloudSyncConfig) -> Bool {
+        if cfg.activeProvider == .GOOGLE_DRIVE && BuiltInGoogleOAuth.isAvailable { return false }
+        return !isCurrentOAuthAuthorized(cfg)
     }
 
     private func updateConfig(_ updated: CloudSyncConfig) {
@@ -287,7 +293,7 @@ struct CloudSyncScreen: View {
                         var copy = config
                         copy.activeProvider = provider
                         updateConfig(copy)
-                        showAdvancedOAuth = !isCurrentOAuthAuthorized(copy)
+                        showAdvancedOAuth = shouldExpandOAuthFields(copy)
                     } label: {
                         Text(provider.label)
                             .font(.subheadline.weight(selected ? .semibold : .medium))
@@ -418,23 +424,32 @@ struct CloudSyncScreen: View {
     private var googleDriveFields: some View {
         let p = palette
         let authorized = config.googleDrive.isAuthorized
+        // Release builds carry Readify's own OAuth client, so users only sign in; the client fields become an advanced option.
+        let builtIn = BuiltInGoogleOAuth.isAvailable
+        let showClientFields = builtIn ? showAdvancedOAuth : (!authorized || showAdvancedOAuth)
 
         HStack {
             Text("Google Drive 授權設定")
                 .font(.subheadline.weight(.bold))
                 .foregroundStyle(p.textPrimary)
             Spacer()
-            Button(showGuide ? "收合申請說明" : "申請步驟說明") {
-                showGuide.toggle()
+            if !builtIn {
+                Button(showGuide ? "收合申請說明" : "申請步驟說明") {
+                    showGuide.toggle()
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.bordered)
             }
-            .font(.caption.weight(.semibold))
-            .buttonStyle(.bordered)
         }
 
-        if showGuide {
+        if builtIn {
+            Text("點下方按鈕，在瀏覽器登入 Google 帳號即可，不需要自己申請 API。")
+                .font(.caption)
+                .foregroundStyle(p.textSecondary)
+        } else if showGuide {
             guideCallout(
                 "1. 前往 Google Cloud Console 建立專案並啟用「Google Drive API」。\n" +
-                "2. 在「OAuth 同意畫面」加入你自己的 Gmail 為測試使用者。\n" +
+                "2. 在「OAuth 同意畫面」把發布狀態改為「實際運作中」（只用 drive.file 權限不需送審；停在「測試中」的話，授權 7 天就會失效）。\n" +
                 "3. 到「憑證 → 建立憑證 → OAuth 用戶端 ID」，可直接選用與 Android 相同的「電腦版應用程式 (Desktop app)」（Redirect URI 維持 http://127.0.0.1:48123/callback），或建立「iOS」憑證。\n" +
                 "4. 貼上 Client ID 與 Client Secret 後點「授權登入 Google」，完成後自動返回 Readify。"
             )
@@ -449,15 +464,19 @@ struct CloudSyncScreen: View {
             )
         )
 
-        if authorized {
+        if authorized || builtIn {
             Button {
                 showAdvancedOAuth.toggle()
             } label: {
                 HStack {
                     Image(systemName: "key")
                         .font(.caption.weight(.semibold))
-                    Text(showAdvancedOAuth ? "收合進階 OAuth 憑證設定" : "展開進階 OAuth 憑證設定（已儲存）")
-                        .font(.caption.weight(.semibold))
+                    Text(
+                        builtIn
+                            ? (showAdvancedOAuth ? "收合進階設定" : "進階：自訂 OAuth 用戶端")
+                            : (showAdvancedOAuth ? "收合進階 OAuth 憑證設定" : "展開進階 OAuth 憑證設定（已儲存）")
+                    )
+                    .font(.caption.weight(.semibold))
                     Spacer()
                     Image(systemName: showAdvancedOAuth ? "chevron.up" : "chevron.down")
                         .font(.caption2.weight(.bold))
@@ -472,7 +491,13 @@ struct CloudSyncScreen: View {
             .buttonStyle(.plain)
         }
 
-        if !authorized || showAdvancedOAuth {
+        if showClientFields {
+            if builtIn {
+                Text("留空就使用 Readify 內建的登入；填入自己的 Client ID 會改用你的用戶端，改完請重新登入。")
+                    .font(.caption)
+                    .foregroundStyle(p.textSecondary)
+            }
+
             labeledTextField(
                 label: "Google OAuth Client ID",
                 placeholder: "xxxx.apps.googleusercontent.com",
@@ -516,7 +541,7 @@ struct CloudSyncScreen: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(p.controlTint)
-            .disabled(isBusy || config.googleDrive.clientId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(isBusy || config.googleDrive.resolveClient().clientId.isEmpty)
 
             if authorized {
                 Button("登出") {
@@ -525,7 +550,7 @@ struct CloudSyncScreen: View {
                     c.googleDrive.refreshToken = ""
                     c.googleDrive.tokenExpiresAtMs = 0
                     updateConfig(c)
-                    showAdvancedOAuth = true
+                    showAdvancedOAuth = !builtIn
                     statusIsError = false
                     statusMessage = "已清除 Google Drive 登入憑證"
                 }

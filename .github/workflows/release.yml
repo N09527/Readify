@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "發佈版本號標籤（例如 v1.5.4）"
+        description: "發佈版本號標籤（例如 v1.5.5）"
         required: true
-        default: "v1.5.4"
+        default: "v1.5.5"
       prerelease:
         description: "標記為預覽版（Pre-release）"
         required: false
@@ -68,8 +68,11 @@ jobs:
           READIFY_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           READIFY_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           READIFY_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          READIFY_GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          READIFY_GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
         run: |
           set -o pipefail
+          [ -n "${READIFY_GOOGLE_CLIENT_ID:-}" ] || echo "::warning title=Google Sign-in::GOOGLE_OAUTH_CLIENT_ID not set; this APK has no built-in Google sign-in"
           gradle :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee gradle-build.log
 
       - name: Clean up temporary keystore
@@ -212,6 +215,17 @@ jobs:
             exit 1
           fi
           echo "::notice title=Embedded JVM::Restored ($(du -sh ios/Vendor/oneechan-runtime/build/embedded | cut -f1))"
+
+      - name: Write built-in Google sign-in config
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
+        run: |
+          if [ -n "${GOOGLE_CLIENT_ID:-}" ]; then
+            printf 'READIFY_GOOGLE_CLIENT_ID = %s\nREADIFY_GOOGLE_CLIENT_SECRET = %s\n' "$GOOGLE_CLIENT_ID" "$GOOGLE_CLIENT_SECRET" > ios/Config/OAuth.xcconfig
+          else
+            echo "::warning title=Google Sign-in::GOOGLE_OAUTH_CLIENT_ID not set; this IPA has no built-in Google sign-in"
+          fi
 
       - name: Generate Xcode project
         working-directory: ios
@@ -414,8 +428,12 @@ jobs:
 
       - name: Build Windows Distributable
         working-directory: desktop
+        env:
+          READIFY_GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          READIFY_GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
         run: |
           set -o pipefail
+          [ -n "${READIFY_GOOGLE_CLIENT_ID:-}" ] || echo "::warning title=Google Sign-in::GOOGLE_OAUTH_CLIENT_ID not set; this EXE has no built-in Google sign-in"
           gradle createDistributable --no-daemon --stacktrace --console=plain 2>&1 | tee "$GITHUB_WORKSPACE/desktop-release.log"
 
       - name: Report Desktop Gradle errors as annotations
@@ -529,12 +547,10 @@ jobs:
 
           NOTES_HEADER=$(cat <<'EOF' | sed "s/__TAG__/${TAG}/g"
           ### ✨ 本次更新重點（__TAG__）
-          - **本機刪除書籍／檔案後自動雙向同步清理雲端資料與檔案**：
-            - 新增跨平台書籍刪除墓碑同步機制（`deletedBooks`）：於任一裝置刪除單本書籍、批次刪除多本書籍，或連同內部書籍一併刪除資料夾時，雙向同步會自動移除 WebDAV / Google Drive / OneDrive 雲端 `books/` 目錄下的對應書檔與關聯書籤，並同步清理其他裝置上的同本舊書檔，不再發生「雲端只增不減」或已刪除書籍被重新下載回本機的情況。
-            - 同步時自動清掃雲端 `books/` 目錄中已無書架參照的孤兒殘留書檔，以及已解除安裝擴充套件的雲端備份套件檔（`_ext_<pkg>.apk`）。
-            - 保留重新匯入復活機制：若日後再次手動匯入曾刪除過的同一書籍檔案，會自動清除舊刪除墓碑並重新同步上傳。
-          - **刪除書籍、資料夾、線上書架作品與擴充套件後自動背景同步**：
-            - 於書櫃刪除書籍／資料夾、將擴充線上作品移出書架，或解除安裝擴充套件／移除擴充儲存庫後，無須手動點按同步即可自動於背景排程執行雙向雲端同步與遠端清理。
+          - **Google Drive 同步改成直接登入，不需要自己申請 API**：
+            - 安裝檔已內建 Readify 的 Google OAuth 用戶端。在「雲端同步」選 Google Drive，點「瀏覽器授權登入 Google」並登入帳號即可，不必再到 Google Cloud Console 建立專案、申請 Client ID 與 Client Secret。
+            - 已經用自己 Client ID 登入的使用者不受影響，原本的設定照常同步。想改用內建登入，可到「進階：自訂 OAuth 用戶端」清空 Client ID 後重新登入；原本的雲端資料夾若是用其他 Google Cloud 專案建立的，改用內建登入後第一次同步會重新建立雲端資料夾並上傳書檔。
+            - 自訂 OAuth 用戶端的申請說明改為把發布狀態設為「實際運作中」，避免停在「測試中」時授權 7 天就失效。
 
           ### 📦 三平台安裝檔說明
           - **Windows PC 版 (`Readify-__TAG__-windows-x64-setup.exe`)**：適用於 Windows 10 / 11（64 位元），免系統管理員權限即可安裝，內建 Java 執行環境與擴充主機，支援鍵盤方向鍵／空白鍵翻頁、`Ctrl+滾輪` 縮放與拖放匯入。

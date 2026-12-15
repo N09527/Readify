@@ -106,7 +106,7 @@ object OAuthPkceHelper {
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val gd = currentConfig.googleDrive
-            if (gd.clientId.isBlank()) {
+            if (gd.resolveClient().clientId.isBlank()) {
                 throw IllegalArgumentException("請先填寫 Google OAuth Client ID")
             }
             repository.saveCloudSyncConfig(currentConfig)
@@ -168,6 +168,7 @@ object OAuthPkceHelper {
 
     fun createGoogleSession(config: GoogleDriveConfig): PendingOAuthSession {
         cancelActiveSession(resetState = false)
+        val client = config.resolveClient()
         val verifier = generateCodeVerifier()
         val challenge = generateCodeChallenge(verifier)
         val state = generateRandomState()
@@ -177,7 +178,7 @@ object OAuthPkceHelper {
         )
 
         val authUrl = Uri.parse(GOOGLE_AUTH_ENDPOINT).buildUpon()
-            .appendQueryParameter("client_id", config.clientId.trim())
+            .appendQueryParameter("client_id", client.clientId)
             .appendQueryParameter("redirect_uri", redirect)
             .appendQueryParameter("response_type", "code")
             .appendQueryParameter("scope", GOOGLE_DRIVE_SCOPE)
@@ -194,8 +195,8 @@ object OAuthPkceHelper {
             codeVerifier = verifier,
             state = state,
             redirectUri = redirect,
-            clientId = config.clientId.trim(),
-            clientSecret = config.clientSecret.trim(),
+            clientId = client.clientId,
+            clientSecret = client.clientSecret,
             tenantId = "",
             existingRefreshToken = config.refreshToken.trim(),
             authUrl = authUrl,
@@ -649,13 +650,14 @@ object OAuthPkceHelper {
                 IllegalStateException("Google Drive 存取權杖已到期且缺少 Refresh Token，請點「重新授權登入」完成重新授權")
             )
         }
+        val client = config.resolveClient()
         val params = linkedMapOf(
             "grant_type" to "refresh_token",
-            "client_id" to config.clientId.trim(),
+            "client_id" to client.clientId,
             "refresh_token" to config.refreshToken.trim()
         )
-        if (config.clientSecret.isNotBlank()) {
-            params["client_secret"] = config.clientSecret.trim()
+        if (client.clientSecret.isNotBlank()) {
+            params["client_secret"] = client.clientSecret
         }
         postTokenRequest(GOOGLE_TOKEN_ENDPOINT, params, fallbackRefreshToken = config.refreshToken.trim())
     }
