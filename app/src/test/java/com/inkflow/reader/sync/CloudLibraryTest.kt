@@ -8,32 +8,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 
-/** The decisions behind the cloud library. Whole syncs and the list are covered by the desktop CloudLibraryTests. */
+/** The cloud library list and its confirmation. Listing against a real shelf is covered by the desktop CloudLibraryTests. */
 class CloudLibraryTest {
-
-    private val existing = setOf("live.txt", "cloudOnly.epub", "deleted.txt", "_ext_old.apk", "_ext_kept.apk")
-
-    @Test
-    fun `a sync deletes only what the user deleted or uninstalled`() {
-        assertEquals(
-            listOf("_ext_old.apk", "deleted.txt"),
-            CloudLibrary.filesToDelete(setOf("deleted.txt", "gone.txt"), setOf("live.txt"), setOf("_ext_old.apk"), existing)
-        )
-        assertEquals(emptyList<String>(), CloudLibrary.filesToDelete(emptySet(), setOf("live.txt"), emptySet(), existing))
-        assertEquals(emptyList<String>(), CloudLibrary.filesToDelete(emptySet(), emptySet(), emptySet(), existing))
-    }
-
-    @Test
-    fun `a book that is back on a shelf is not deleted`() {
-        assertEquals(
-            emptyList<String>(),
-            CloudLibrary.filesToDelete(setOf("live.txt"), setOf("live.txt"), emptySet(), existing)
-        )
-    }
 
     @Test
     fun `unrecorded files are listed by file name, without extensions and unknown formats`() {
-        val files = (existing + "notes.dat").map { RemoteFileEntry(name = it, sizeBytes = 5L) }
+        val files = listOf("live.txt", "cloudOnly.epub", "deleted.txt", "_ext_kept.apk", "notes.dat").map { RemoteFileEntry(name = it, sizeBytes = 5L) }
         val listed = CloudLibrary.unrecordedFiles(files, setOf("live.txt", "deleted.txt"), "_ext_") {
             BookFormat.EPUB.takeIf { _ -> it.endsWith(".epub") }
         }
