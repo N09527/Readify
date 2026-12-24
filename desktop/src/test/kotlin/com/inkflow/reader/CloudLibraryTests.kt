@@ -310,6 +310,26 @@ class CloudLibraryTests {
             assertEquals(emptyList<String>(), setup.cloud.changes)
         }
 
+    @Test
+    fun `nothing is listed while this shelf cannot be read`(@TempDir root: File) {
+        val setup = Setup(root)
+        val a = setup.listed("A")
+        val shelfFile = File(setup.dataDir, "bookshelf.json")
+        val aside = File(root, "aside.json")
+        assertTrue(shelfFile.renameTo(aside))
+        File(shelfFile, "occupied").mkdirs()
+
+        val listed = runBlocking { setup.manager.listCloudOnlyBooks(setup.config) {} }
+        val deleted = setup.delete(a)
+        shelfFile.deleteRecursively()
+        aside.renameTo(shelfFile)
+
+        assertTrue(listed.isFailure, "讀不到書架時，所有雲端的書都會像是只存在雲端")
+        assertTrue(deleted.isFailure)
+        assertEquals(emptyList<String>(), setup.cloud.changes)
+        assertEquals(setOf(setup.local.id), setup.shelf())
+    }
+
     private companion object {
         const val STATE = "sync_state.json"
     }

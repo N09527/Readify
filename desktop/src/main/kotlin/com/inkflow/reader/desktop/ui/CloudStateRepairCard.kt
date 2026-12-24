@@ -55,7 +55,7 @@ fun CloudStateRepairCard(provider: CloudProviderType, enabled: Boolean, onRebuil
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("雲端同步狀態已損壞。若繼續，將以這台裝置目前的書架重建雲端狀態；其他裝置尚未同步到這台的變更可能遺失。")
-                    Text("雲端書檔中，不在這台書架上的，會在之後同步時刪除。如果別台裝置的書比較齊全，請改在那台裝置重建。")
+                    Text("不在這台書架上的雲端書檔會保留，之後可在「雲端書庫」取回或刪除。如果別台裝置的書比較齊全，請改在那台裝置重建。")
                     Text("損壞的舊紀錄會改名保留在雲端，不會刪除。")
                 }
             },

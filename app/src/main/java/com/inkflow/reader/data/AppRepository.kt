@@ -221,7 +221,15 @@ class AppRepository(private val context: Context) {
         SafeJsonFile.write(booksJsonFile, arr.toString(2))
     }
 
-    private fun resolveSupportedFormat(displayName: String): BookFormat? {
+    /** Puts a book downloaded from the cloud library on the shelf. */
+    fun addDownloadedBook(book: BookItem) = synchronized(ioLock) {
+        val current = loadBooks()
+        if (SafeJsonFile.isPaused(booksJsonFile)) throw StoragePausedException()
+        check(current.none { it.id == book.id }) { "這本書已在書架上" }
+        saveBooks(listOf(book) + current)
+    }
+
+    fun resolveSupportedFormat(displayName: String): BookFormat? {
         val ext = displayName.substringAfterLast('.', "").lowercase()
         return when (ext) {
             "txt" -> BookFormat.TXT

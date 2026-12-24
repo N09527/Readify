@@ -92,6 +92,24 @@ fun CloudSyncScreen(
         syncCoordinator.startManualSync(config)
     }
 
+    val latestConfig by rememberUpdatedState(config)
+    val cloudLibrary = remember(config.activeProvider) {
+        CloudLibraryModel(
+            list = { syncManager.listCloudOnlyBooks(latestConfig) { config = it } },
+            retrieve = { book ->
+                syncManager.retrieveCloudOnlyBook(latestConfig, book) { config = it }.onSuccess {
+                    onDataRestoredOrSynced()
+                    syncCoordinator.enqueueAutoSyncIfConfigured()
+                }
+            },
+            delete = { book -> syncManager.deleteCloudOnlyBook(latestConfig, book) { config = it } }
+        )
+    }
+    // A sync can put listed books on the shelf.
+    LaunchedEffect(cloudLibrary, bgSyncState.lastCompletedVersion) {
+        if (cloudLibrary.state.value.books != null) cloudLibrary.refresh(quiet = true)
+    }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(cs.background)) {
         val isNarrow = maxWidth < 620.dp
         val isUltraNarrow = maxWidth < 400.dp
@@ -385,6 +403,10 @@ fun CloudSyncScreen(
                                     }
                                 }
                             }
+                        }
+
+                        if (isConfigured) {
+                            CloudLibraryCard(model = cloudLibrary, enabled = !isBusy && !bgSyncState.isSyncing)
                         }
 
                         // Section 1: Cloud Provider Credentials Configuration

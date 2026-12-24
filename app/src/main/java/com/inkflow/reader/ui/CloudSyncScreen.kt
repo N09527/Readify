@@ -65,6 +65,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,6 +81,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import com.inkflow.reader.data.AppRepository
 import com.inkflow.reader.sync.BuiltInGoogleOAuth
+import com.inkflow.reader.sync.CloudLibraryModel
 import com.inkflow.reader.sync.CloudProviderType
 import com.inkflow.reader.sync.CloudSyncConfig
 import com.inkflow.reader.sync.CloudSyncCoordinator
@@ -291,6 +293,24 @@ fun CloudSyncScreen(
         statusMessage = null
         statusIsError = false
         syncCoordinator.startManualSync(config)
+    }
+
+    val latestConfig by rememberUpdatedState(config)
+    val cloudLibrary = remember(config.activeProvider) {
+        CloudLibraryModel(
+            list = { syncManager.listCloudOnlyBooks(latestConfig) { config = it } },
+            retrieve = { book ->
+                syncManager.retrieveCloudOnlyBook(latestConfig, book) { config = it }.onSuccess {
+                    onSyncCompleted()
+                    syncCoordinator.enqueueAutoSyncIfConfigured()
+                }
+            },
+            delete = { book -> syncManager.deleteCloudOnlyBook(latestConfig, book) { config = it } }
+        )
+    }
+    // A sync can put listed books on the shelf.
+    LaunchedEffect(cloudLibrary, bgSyncState.lastCompletedVersion) {
+        if (cloudLibrary.state.value.books != null) cloudLibrary.refresh(quiet = true)
     }
 
     val bgColor = if (eInkMode) Color.White else scheme.background
@@ -1065,6 +1085,10 @@ fun CloudSyncScreen(
                             Text("檢視雲端資料夾檔案清單")
                         }
                     }
+                }
+
+                if (isProviderReady) {
+                    CloudLibraryCard(model = cloudLibrary, enabled = !isBusy)
                 }
 
                 // ---------------- Cloud Files Preview List ----------------
