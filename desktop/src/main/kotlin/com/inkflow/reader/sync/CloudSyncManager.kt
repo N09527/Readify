@@ -123,8 +123,15 @@ class CloudSyncManager(
 
                 onProgress("正在下載雲端同步紀錄 ($STATE_FILE)…")
                 val remoteStateBytes = client.downloadBytes(STATE_FILE).getOrThrow()
+                // null means the file does not exist (first sync). A file that exists but cannot be parsed must
+                // stop here: continuing would overwrite the cloud record with this device's data.
                 val remoteJson = remoteStateBytes?.let { bytes ->
-                    runCatching { JSONObject(String(bytes, Charsets.UTF_8)) }.getOrNull()
+                    runCatching { JSONObject(String(bytes, Charsets.UTF_8)) }.getOrElse { cause ->
+                        throw IllegalStateException(
+                            "雲端同步紀錄 ($STATE_FILE) 損壞或下載不完整，無法解析；已中止同步，未寫入本機與雲端，請稍後再試",
+                            cause
+                        )
+                    }
                 }
 
                 val remoteSupportsFolders = remoteJson?.let {
