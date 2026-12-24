@@ -16,7 +16,10 @@ import kotlinx.coroutines.launch
  * Process-scoped background cloud sync coordinator for Windows Desktop.
  * Continues running when leaving CloudSyncScreen or minimizing the window while the app remains open.
  */
-class CloudSyncCoordinator private constructor(private val repository: AppRepository) {
+class CloudSyncCoordinator internal constructor(
+    private val repository: AppRepository,
+    val syncManager: CloudSyncManager = CloudSyncManager(repository),
+) {
 
     data class UiState(
         val isSyncing: Boolean = false,
@@ -27,9 +30,10 @@ class CloudSyncCoordinator private constructor(private val repository: AppReposi
         val lastTriggerWasManual: Boolean = false,
         val lastSettingsUpdatedFromRemote: Boolean = false,
         val lastTriggerWasSilentSettings: Boolean = false,
+        /** Cloud service whose sync state could not be parsed, i.e. where the user may choose to rebuild it. */
+        val corruptStateProvider: CloudProviderType? = null,
     )
 
-    val syncManager = CloudSyncManager(repository)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _state = MutableStateFlow(UiState())
@@ -52,6 +56,10 @@ class CloudSyncCoordinator private constructor(private val repository: AppReposi
     fun startManualSync(config: CloudSyncConfig) {
         settingsDebounceJob?.cancel()
         repository.saveCloudSyncConfig(config)
+        enqueueInternal(isManual = true, fullBookFiles = true, isSettingsOnly = false)
+    }
+
+    fun rebuildCorruptCloudState() {
         enqueueInternal(isManual = true, fullBookFiles = true, isSettingsOnly = false)
     }
 
