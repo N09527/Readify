@@ -10,6 +10,7 @@ import com.inkflow.reader.sync.DeletedBookTombstone
 import com.inkflow.reader.sync.GoogleDriveConfig
 import com.inkflow.reader.sync.LocalSyncSnapshot
 import com.inkflow.reader.sync.OneDriveConfig
+import com.inkflow.reader.sync.SyncCommitAbortedException
 import com.inkflow.reader.sync.WebDavConfig
 import com.inkflow.reader.sync.mergeForCommit
 import kotlinx.coroutines.Dispatchers
@@ -100,14 +101,27 @@ class AppRepository(
             .distinct()
     }
 
+    // ---------------- State Files ----------------
+
+    /** One damaged record costs only itself. Throws if none is usable, so that the backup is used. */
+    private fun <T> parseRecords(text: String, parse: (JSONObject) -> T): SafeJsonFile.Parsed<List<T>> {
+        val arr = JSONArray(text)
+        val records = (0 until arr.length()).mapNotNull { i -> runCatching { parse(arr.getJSONObject(i)) }.getOrNull() }
+        check(records.isNotEmpty() || arr.length() == 0) { "no usable record" }
+        return SafeJsonFile.Parsed(records, skippedRecords = records.size < arr.length())
+    }
+
+    /** Throws if any file a sync reads and writes is unreadable. Call right after reading them. */
+    private fun requireStateReadable(onlineRepo: OnlineLibraryRepository) {
+        val paused = listOf(booksJsonFile, bookmarksJsonFile, syncMetaFile).any(SafeJsonFile::isPaused)
+        if (paused || onlineRepo.isWritePaused) throw StoragePausedException()
+    }
+
     // ---------------- Bookshelf ----------------
 
     fun loadBooks(): List<BookItem> = synchronized(ioLock) {
-        if (!booksJsonFile.exists()) return emptyList()
-        return runCatching {
-            val arr = JSONArray(booksJsonFile.readText(Charsets.UTF_8))
-            (0 until arr.length()).map { i ->
-                val obj = arr.getJSONObject(i)
+        SafeJsonFile.read(booksJsonFile, emptyList(), StorageHealth.reporter("書架"), { text ->
+            parseRecords(text) { obj ->
                 val fmt = runCatching { BookFormat.valueOf(obj.optString("format", "TXT")) }
                     .getOrDefault(BookFormat.TXT)
                 val defaultContentType = when (fmt) {
@@ -159,8 +173,8 @@ class AppRepository(
                     isRead = isRead,
                     hasStartedReading = hasStarted
                 )
-            }.filter { it.format == BookFormat.ONLINE || File(it.localPath).exists() }
-        }.getOrDefault(emptyList())
+            }
+        }).filter { it.format == BookFormat.ONLINE || File(it.localPath).exists() }
     }
 
     fun saveBooks(books: List<BookItem>) = synchronized(ioLock) {
@@ -305,6 +319,8 @@ class AppRepository(
         if (expanded.isEmpty()) return@withContext BatchImportResult(0, 0, 0, 0)
 
         val currentBooks = loadBooks().toMutableList()
+        // Importing copies files for minutes; saving that list later would drop the unread shelf.
+        if (SafeJsonFile.isPaused(booksJsonFile)) return@withContext BatchImportResult(0, 0, 0, expanded.size)
         var imported = 0
         var skippedDup = 0
         var unsupported = 0
@@ -787,11 +803,8 @@ class AppRepository(
     // ---------------- Bookmarks ----------------
 
     fun loadAllBookmarksPublic(): List<BookmarkItem> = synchronized(ioLock) {
-        if (!bookmarksJsonFile.exists()) return emptyList()
-        return runCatching {
-            val arr = JSONArray(bookmarksJsonFile.readText(Charsets.UTF_8))
-            (0 until arr.length()).map { i ->
-                val obj = arr.getJSONObject(i)
+        SafeJsonFile.read(bookmarksJsonFile, emptyList(), StorageHealth.reporter("書籤"), { text ->
+            parseRecords(text) { obj ->
                 BookmarkItem(
                     id = obj.getString("id"),
                     bookId = obj.getString("bookId"),
@@ -802,7 +815,7 @@ class AppRepository(
                     createdAt = obj.optLong("createdAt", System.currentTimeMillis())
                 )
             }
-        }.getOrDefault(emptyList())
+        })
     }
 
     fun saveAllBookmarksPublic(items: List<BookmarkItem>) = synchronized(ioLock) {
@@ -841,10 +854,10 @@ class AppRepository(
 
     // ---------------- Sync Meta ----------------
 
-    private fun loadSyncMetaJson(): JSONObject {
-        if (!syncMetaFile.exists()) return JSONObject()
-        return runCatching { JSONObject(syncMetaFile.readText(Charsets.UTF_8)) }.getOrDefault(JSONObject())
-    }
+    private fun loadSyncMetaJson(): JSONObject =
+        SafeJsonFile.read(syncMetaFile, JSONObject(), StorageHealth.reporter("刪除紀錄與資料夾"), { text ->
+            SafeJsonFile.Parsed(JSONObject(text))
+        })
 
     private fun saveSyncMetaJson(obj: JSONObject) {
         SafeJsonFile.write(syncMetaFile, obj.toString(2))
@@ -989,9 +1002,14 @@ class AppRepository(
                 deletedFolders = loadDeletedFolderTimestamps(),
                 onlineWorks = onlineRepo.getAllWorks(),
                 deletedOnlineKeys = onlineRepo.getDeletedWorkKeys(),
-            )
+                replacementCount = replacementCount(onlineRepo),
+            ).also { requireStateReadable(onlineRepo) }
         }
     }
+
+    private fun replacementCount(onlineRepo: OnlineLibraryRepository): Int =
+        listOf(booksJsonFile, bookmarksJsonFile, syncMetaFile).sumOf(SafeJsonFile::replacementCount) +
+            onlineRepo.replacementCount
 
     /**
      * Writes a sync result without losing local changes made since [base] was read.
@@ -1004,7 +1022,12 @@ class AppRepository(
         onlineRepo: OnlineLibraryRepository,
     ): LocalSyncSnapshot = onlineRepo.withLibraryLock {
         synchronized(ioLock) {
-            val merged = mergeForCommit(base, synced, readSyncSnapshot(onlineRepo), bookIdRemap)
+            val current = readSyncSnapshot(onlineRepo)
+            if (current.replacementCount != base.replacementCount) {
+                // Older values from a backup would look like local changes and overwrite newer cloud data.
+                throw SyncCommitAbortedException("同步期間本機資料檔損壞並已處理；已中止同步，請再同步一次")
+            }
+            val merged = mergeForCommit(base, synced, current, bookIdRemap)
             saveSavedFolderTimestamps(merged.savedFolders)
             saveDeletedFolderTimestamps(merged.deletedFolders)
             // Tombstones before the shelf: an interruption in between must not bring deleted books back.

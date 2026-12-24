@@ -128,6 +128,7 @@ class CloudSyncManager(
                 val localDeletedFolders = repository.loadDeletedFolderTimestamps()
                 val localSettings = repository.loadSettings()
                 val localSettingsUpdatedAt = repository.loadSettingsUpdatedAtMs()
+                repository.checkStateReadable(onlineRepo)
 
                 onProgress("正在下載雲端同步紀錄 ($STATE_FILE)…")
                 val remoteStateBytes = client.downloadBytes(STATE_FILE).getOrThrow()
@@ -464,6 +465,7 @@ class CloudSyncManager(
             }
 
             // Step F: Persist merged state locally
+            repository.checkStateReadable(onlineRepo)
             repository.saveSavedFolderTimestamps(mergedSavedFolders)
             repository.saveDeletedFolderTimestamps(mergedDeletedFolders)
             repository.saveDeletedBookTombstones(finalMergedDeletedBooks)

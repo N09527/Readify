@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.inkflow.reader.data.AppRepository
+import com.inkflow.reader.data.ReadingProgressSaver
 import com.inkflow.reader.data.FontManager
 import com.inkflow.reader.desktop.FileDialogs
 import com.inkflow.reader.engine.InteractivePageTurnBox
@@ -192,6 +193,11 @@ fun ReaderScreen(
         }
     }
 
+    /** Off the UI thread: every save waits for the disk. */
+    fun saveProgress(chapter: Int, charOffset: Int, fraction: Float) {
+        ReadingProgressSaver.submit { repository.updateBookProgress(book.id, chapter, charOffset, fraction) }
+    }
+
     fun persistProgress(chIdx: Int, pgIdx: Int, pageList: List<PageContent> = pages) {
         if (chapters.isEmpty()) return
         val curPage = pageList.getOrNull(pgIdx)
@@ -200,7 +206,7 @@ fun ReaderScreen(
         val chCount = chapters.size.coerceAtLeast(1)
         val withinCh = if (pageList.size <= 1) 1f else (pgIdx + (if (isDualPage) 2 else 1)).coerceAtMost(pageList.size).toFloat() / pageList.size.toFloat()
         val overall = ((chIdx.toFloat() + withinCh) / chCount.toFloat()).coerceIn(0f, 1f)
-        repository.updateBookProgress(book.id, chIdx, offset, overall)
+        saveProgress(chIdx, offset, overall)
     }
 
     fun goNextSpread() {
@@ -215,9 +221,9 @@ fun ReaderScreen(
             chapterIndex = nextCh
             anchorCharOffset = 0
             pageStartIndex = 0
-            repository.updateBookProgress(book.id, nextCh, 0, ((nextCh + 0.01f) / chapters.size).coerceIn(0f, 1f))
+            saveProgress(nextCh, 0, ((nextCh + 0.01f) / chapters.size).coerceIn(0f, 1f))
         } else {
-            repository.updateBookProgress(book.id, chapterIndex, anchorCharOffset, 1f)
+            saveProgress(chapterIndex, anchorCharOffset, 1f)
             snackMessage = "已到達本書最後一頁"
         }
     }
@@ -902,8 +908,7 @@ fun ReaderScreen(
                                             chapterIndex = ch.index
                                             anchorCharOffset = 0
                                             pageStartIndex = 0
-                                            repository.updateBookProgress(
-                                                book.id,
+                                            saveProgress(
                                                 ch.index,
                                                 0,
                                                 ((ch.index + 0.01f) / chapters.size.coerceAtLeast(1)).coerceIn(0f, 1f)
