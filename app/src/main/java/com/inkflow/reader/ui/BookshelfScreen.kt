@@ -136,9 +136,15 @@ import com.inkflow.reader.model.ReadStatusFilter
 import com.inkflow.reader.model.ShelfCoverSize
 import com.inkflow.reader.model.ShelfSortField
 import com.inkflow.reader.parser.NaturalSort
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.SideEffect
+import com.inkflow.reader.ui.theme.LocalAnimationsEnabled
 import com.inkflow.reader.ui.theme.ReadifyBookCoverFallback
 import com.inkflow.reader.ui.theme.ReadifyLinearProgress
+import com.inkflow.reader.ui.theme.ReadifyMotionTokens
 import com.inkflow.reader.ui.theme.ReadifyProgressIndicator
+import com.inkflow.reader.ui.theme.ReadifySlidingFilterBar
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -460,6 +466,16 @@ fun BookshelfScreen(
         } else {
             filteredBooksAllLevels.filter { FolderPaths.isInsideOrEqual(it.folderPath, normalizedCurrentFolder) }
         }
+    }
+
+    val animationsEnabled = LocalAnimationsEnabled.current
+    val prevBookKeysRef = remember { object { var keys: List<String> = emptyList() } }
+    val currentBookKeys = remember(visibleBooks) { visibleBooks.map { it.id } }
+    val shouldAnimateBookDelta = remember(animationsEnabled, currentBookKeys) {
+        animationsEnabled && ReadifyMotionTokens.isSmallListDelta(prevBookKeysRef.keys, currentBookKeys)
+    }
+    SideEffect {
+        prevBookKeysRef.keys = currentBookKeys
     }
 
     val allVisibleSelected = remember(visibleBooks, selectedBookIds) {
@@ -856,21 +872,13 @@ fun BookshelfScreen(
             }
 
             // ---------------- Row 1: Reading Status Filter Strip ----------------
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                items(ReadStatusFilter.entries) { status ->
-                    val selected = selectedStatus == status
-                    FilterChip(
-                        selected = selected,
-                        onClick = { selectedStatus = status },
-                        label = { Text(status.label) },
-                        border = chipBorder(selected = selected),
-                    )
-                }
-            }
+            ReadifySlidingFilterBar(
+                items = ReadStatusFilter.entries,
+                selectedItem = selectedStatus,
+                itemLabel = { it.label },
+                onSelect = { selectedStatus = it },
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+            )
 
             // ---------------- Row 2: Multi-Tag Filter Row (Directly Below Reading Status) ----------------
             if (allAvailableTags.isNotEmpty()) {
@@ -1125,7 +1133,18 @@ fun BookshelfScreen(
                             val folderHint = if (trimmedQuery.isNotEmpty() && book.folderPath != normalizedCurrentFolder && book.folderPath.isNotBlank()) {
                                 "📁 ${book.folderPath} · ${book.author.ifBlank { "未知作者" }}"
                             } else null
-                            Box {
+                            Box(
+                                modifier = if (shouldAnimateBookDelta) {
+                                    Modifier.animateItem(
+                                        fadeInSpec = null,
+                                        placementSpec = tween(
+                                            durationMillis = ReadifyMotionTokens.ListItemMoveMs,
+                                            easing = FastOutSlowInEasing,
+                                        ),
+                                        fadeOutSpec = null,
+                                    )
+                                } else Modifier
+                            ) {
                                 BookGridCard(
                                     book = book,
                                     subtitleOverride = folderHint,
@@ -1217,7 +1236,18 @@ fun BookshelfScreen(
 
                     items(visibleBooks, key = { it.id }) { book ->
                         val isSelected = book.id in selectedBookIds
-                        Box {
+                        Box(
+                            modifier = if (shouldAnimateBookDelta) {
+                                Modifier.animateItem(
+                                    fadeInSpec = null,
+                                    placementSpec = tween(
+                                        durationMillis = ReadifyMotionTokens.ListItemMoveMs,
+                                        easing = FastOutSlowInEasing,
+                                    ),
+                                    fadeOutSpec = null,
+                                )
+                            } else Modifier
+                        ) {
                             BookListRow(
                                 book = book,
                                 showFolderBadge = trimmedQuery.isNotEmpty() && book.folderPath != normalizedCurrentFolder,

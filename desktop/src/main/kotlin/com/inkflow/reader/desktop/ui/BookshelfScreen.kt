@@ -1,5 +1,7 @@
 package com.inkflow.reader.desktop.ui
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -276,6 +278,16 @@ fun BookshelfScreen(
             isDefaultUnfiltered = isDefaultUnfiltered,
             statusFilter = statusFilter
         )
+    }
+
+    val animationsEnabled = LocalAnimationsEnabled.current
+    val prevBookKeysRef = remember { object { var keys: List<String> = emptyList() } }
+    val currentBookKeys = remember(filteredBooks) { filteredBooks.map { it.id } }
+    val shouldAnimateBookDelta = remember(animationsEnabled, currentBookKeys) {
+        animationsEnabled && ReadifyMotionTokens.isSmallListDelta(prevBookKeysRef.keys, currentBookKeys)
+    }
+    SideEffect {
+        prevBookKeysRef.keys = currentBookKeys
     }
 
     // Fixed SEPIA lock bug: explicitly picking Light / Dark / System always updates cleanly
@@ -722,28 +734,25 @@ fun BookshelfScreen(
                         }
 
                         // Row 1: Read Status Filter Strip
-                        LazyRow(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = contentSidePad, vertical = 3.dp),
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = contentSidePad, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            items(ReadStatusFilter.entries) { rf ->
-                                FilterChip(
-                                    selected = statusFilter == rf,
-                                    onClick = { statusFilter = rf },
-                                    label = { Text(rf.label, fontSize = 12.sp) },
-                                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
-                                )
-                            }
-                            item {
-                                Text(
-                                    text = "共 ${filteredBooks.size} 本" +
-                                        (if (directSubfolders.isNotEmpty()) " · ${directSubfolders.size} 資料夾" else ""),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(start = 6.dp)
-                                )
-                            }
+                            ReadifySlidingFilterBar(
+                                items = ReadStatusFilter.entries,
+                                selectedItem = statusFilter,
+                                itemLabel = { it.label },
+                                onSelect = { statusFilter = it },
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Text(
+                                text = "共 ${filteredBooks.size} 本" +
+                                    (if (directSubfolders.isNotEmpty()) " · ${directSubfolders.size} 資料夾" else ""),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
                         }
 
                         // Row 2: #Tag Filter Strip (Directly Below Reading Status)
@@ -1052,6 +1061,18 @@ fun BookshelfScreen(
                             items(filteredBooks, key = { it.id }) { book ->
                                 val onlineWork = if (book.format == BookFormat.ONLINE) onlineWorksMap[book.localPath] else null
                                 val isSelected = book.id in selectedBookIds
+                                Box(
+                                    modifier = if (shouldAnimateBookDelta) {
+                                        Modifier.animateItem(
+                                            fadeInSpec = null,
+                                            placementSpec = tween(
+                                                durationMillis = ReadifyMotionTokens.ListItemMoveMs,
+                                                easing = FastOutSlowInEasing
+                                            ),
+                                            fadeOutSpec = null
+                                        )
+                                    } else Modifier
+                                ) {
                                     BookGridCard(
                                         book = book,
                                         onlineWork = onlineWork,
@@ -1085,6 +1106,7 @@ fun BookshelfScreen(
                                     onToggleContentType = { onToggleBookContentType(book) },
                                     onRequestDelete = { booksPendingDelete = setOf(book.id) }
                                 )
+                                }
                             }
                         }
                         ReadifyVerticalScrollbar(
@@ -1118,39 +1140,52 @@ fun BookshelfScreen(
                             items(filteredBooks, key = { it.id }) { book ->
                                 val onlineWork = if (book.format == BookFormat.ONLINE) onlineWorksMap[book.localPath] else null
                                 val isSelected = book.id in selectedBookIds
-                                BookListRow(
-                                    book = book,
-                                    onlineWork = onlineWork,
-                                    selectionMode = selectionMode,
-                                    isSelected = isSelected,
-                                    onClick = {
-                                        if (selectionMode) {
+                                Box(
+                                    modifier = if (shouldAnimateBookDelta) {
+                                        Modifier.animateItem(
+                                            fadeInSpec = null,
+                                            placementSpec = tween(
+                                                durationMillis = ReadifyMotionTokens.ListItemMoveMs,
+                                                easing = FastOutSlowInEasing
+                                            ),
+                                            fadeOutSpec = null
+                                        )
+                                    } else Modifier
+                                ) {
+                                    BookListRow(
+                                        book = book,
+                                        onlineWork = onlineWork,
+                                        selectionMode = selectionMode,
+                                        isSelected = isSelected,
+                                        onClick = {
+                                            if (selectionMode) {
+                                                selectedBookIds = if (isSelected) selectedBookIds - book.id else selectedBookIds + book.id
+                                            } else {
+                                                onOpenBook(book)
+                                            }
+                                        },
+                                        onToggleSelect = {
                                             selectedBookIds = if (isSelected) selectedBookIds - book.id else selectedBookIds + book.id
-                                        } else {
-                                            onOpenBook(book)
-                                        }
-                                    },
-                                    onToggleSelect = {
-                                        selectedBookIds = if (isSelected) selectedBookIds - book.id else selectedBookIds + book.id
-                                    },
-                                    onSelectBatch = {
-                                        selectionMode = true
-                                        selectedBookIds = selectedBookIds + book.id
-                                    },
-                                    onCreateFolder = {
-                                        newFolderInput = ""
-                                        showCreateFolderDialog = true
-                                    },
-                                    createFolderLabel = if (normCurrentFolder.isEmpty()) "新增資料夾…" else "新增子資料夾…",
-                                    onMoveToFolder = { booksToMoveFolder = setOf(book.id) },
-                                    onEditTags = {
-                                        bookForTagEdit = book
-                                        tagEditorInput = book.tags.joinToString(", ")
-                                    },
-                                    onToggleRead = { onSetBooksReadStatus(setOf(book.id), !book.isMarkedOrFinishedRead) },
-                                    onToggleContentType = { onToggleBookContentType(book) },
-                                    onRequestDelete = { booksPendingDelete = setOf(book.id) }
-                                )
+                                        },
+                                        onSelectBatch = {
+                                            selectionMode = true
+                                            selectedBookIds = selectedBookIds + book.id
+                                        },
+                                        onCreateFolder = {
+                                            newFolderInput = ""
+                                            showCreateFolderDialog = true
+                                        },
+                                        createFolderLabel = if (normCurrentFolder.isEmpty()) "新增資料夾…" else "新增子資料夾…",
+                                        onMoveToFolder = { booksToMoveFolder = setOf(book.id) },
+                                        onEditTags = {
+                                            bookForTagEdit = book
+                                            tagEditorInput = book.tags.joinToString(", ")
+                                        },
+                                        onToggleRead = { onSetBooksReadStatus(setOf(book.id), !book.isMarkedOrFinishedRead) },
+                                        onToggleContentType = { onToggleBookContentType(book) },
+                                        onRequestDelete = { booksPendingDelete = setOf(book.id) }
+                                    )
+                                }
                             }
                         }
                         ReadifyVerticalScrollbar(
