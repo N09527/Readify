@@ -164,6 +164,7 @@ class CloudSyncManager(
                     CloudStateRepair.backUp(client, STATE_FILE, damaged)
                 }
 
+                val rebuiltMark = remoteJson?.has(OrphanCleanup.REBUILT_MARK) == true
                 val remoteSupportsFolders = remoteJson?.let {
                     it.has("folderTimestamps") || it.has("deletedFolderTimestamps")
                 } ?: false
@@ -503,6 +504,9 @@ class CloudSyncManager(
                     settingsUpdatedAtMs = effectiveSettingsUpdatedAt,
                     extensionsBackup = mergedExtensionsObj
                 )
+                if (OrphanCleanup.markNextState(damagedState != null, rebuiltMark, remoteListSucceeded)) {
+                    statePayload.put(OrphanCleanup.REBUILT_MARK, true)
+                }
                 val stateBytes = statePayload.toString(2).toByteArray(Charsets.UTF_8)
                 val damaged = damagedState
                 if (damaged != null) {
@@ -532,9 +536,7 @@ class CloudSyncManager(
                         val explicitExisting = (explicitRemoteFilesToDelete - expectedLiveBookFiles)
                             .filter { it in existingRemoteBookFiles }
                         val orphanedBooks = if (remoteJson != null) {
-                            existingRemoteBookFiles.filter { name ->
-                                !name.startsWith(EXT_APK_CLOUD_PREFIX) && name !in expectedLiveBookFiles
-                            }
+                            OrphanCleanup.orphans(existingRemoteBookFiles, expectedLiveBookFiles, EXT_APK_CLOUD_PREFIX, rebuiltMark)
                         } else emptyList()
                         val uninstalledExts = uninstalledExtApkFiles.filter { it in existingRemoteBookFiles }
                         (explicitExisting + orphanedBooks + uninstalledExts).distinct().sorted()
