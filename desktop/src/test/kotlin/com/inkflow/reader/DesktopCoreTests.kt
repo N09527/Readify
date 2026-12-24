@@ -444,16 +444,16 @@ class DesktopCoreTests {
         }
         assertTrue(orphanCloudFile.exists())
 
-        // 3. Device A deletes Alpha -> syncs -> cloud file & orphan file are physically deleted, Alpha is NOT re-downloaded!
+        // 3. Device A deletes Alpha -> syncs -> its cloud file is deleted, the orphan is kept, Alpha is NOT re-downloaded!
         repoA.deleteBook(alphaBook.id)
         assertEquals(1, repoA.loadBooks().size)
         assertEquals(1, repoA.loadDeletedBookTombstones().size)
 
         val report3 = syncA.syncNow(syncCfg, onConfigUpdated = {}, onProgress = {}).getOrThrow()
         assertEquals(0, report3.downloadedBooks, "Deleted book must NEVER be re-downloaded from cloud")
-        assertEquals(2, report3.deletedBooks, "Both deleted Alpha file and legacy orphan file must be deleted from cloud")
+        assertEquals(1, report3.deletedBooks, "Only the deleted Alpha file may be deleted from cloud")
         assertFalse(File(cloudRoot, "books/${alphaBook.id}.txt").exists(), "Cloud Alpha book file must be deleted")
-        assertFalse(orphanCloudFile.exists(), "Orphaned cloud file must be cleaned up")
+        assertTrue(orphanCloudFile.exists(), "A sync must never delete a file that exists only in the cloud")
         assertTrue(File(cloudRoot, "books/${betaBook.id}.txt").exists(), "Remaining Beta book file must stay intact on cloud")
         assertEquals(listOf(betaBook.id), repoA.loadBooks().map { it.id })
 

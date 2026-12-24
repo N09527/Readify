@@ -77,6 +77,23 @@ class CloudSyncManager(
         }
     }
 
+    suspend fun listCloudOnlyBooks(
+        config: CloudSyncConfig,
+        onConfigUpdated: (CloudSyncConfig) -> Unit
+    ): Result<List<CloudOnlyBook>> = Result.failure(NotImplementedError())
+
+    suspend fun retrieveCloudOnlyBook(
+        config: CloudSyncConfig,
+        book: CloudOnlyBook,
+        onConfigUpdated: (CloudSyncConfig) -> Unit
+    ): Result<BookItem> = Result.failure(NotImplementedError())
+
+    suspend fun deleteCloudOnlyBook(
+        config: CloudSyncConfig,
+        book: CloudOnlyBook,
+        onConfigUpdated: (CloudSyncConfig) -> Unit
+    ): Result<Unit> = Result.failure(NotImplementedError())
+
     suspend fun syncNow(
         config: CloudSyncConfig,
         syncBookFilesOverride: Boolean? = null,
