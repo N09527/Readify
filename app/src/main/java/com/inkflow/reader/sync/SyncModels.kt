@@ -113,7 +113,9 @@ data class SyncReport(
     val mergedBookmarksCount: Int,
     val settingsSynced: Boolean,
     val extensionsSynced: Boolean = false,
-    val errors: List<String> = emptyList()
+    val errors: List<String> = emptyList(),
+    /** Set when the cloud state was corrupt and has been rebuilt: the name the damaged file was kept under. */
+    val corruptStateBackup: String? = null
 ) {
     fun toDisplaySummary(): String {
         val parts = mutableListOf<String>()

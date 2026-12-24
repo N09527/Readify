@@ -31,6 +31,8 @@ class CloudSyncCoordinator private constructor(private val appContext: Context) 
         val lastSettingsUpdatedFromRemote: Boolean = false,
         val shouldShowCompletionNotification: Boolean = false,
         val lastTriggerWasSilentSettings: Boolean = false,
+        /** Cloud service whose sync state could not be parsed, i.e. where the user may choose to rebuild it. */
+        val corruptStateProvider: CloudProviderType? = null,
     )
 
     private val repository = AppRepository(appContext)
@@ -46,6 +48,7 @@ class CloudSyncCoordinator private constructor(private val appContext: Context) 
     private var pendingFullBookFiles = false
     private var pendingManual = false
     private var pendingNonSettingsSync = false
+    private var pendingRebuildProvider: CloudProviderType? = null
     private var settingsDebounceJob: Job? = null
 
     fun hasPendingOrActiveWork(): Boolean = synchronized(queueLock) {
@@ -61,6 +64,17 @@ class CloudSyncCoordinator private constructor(private val appContext: Context) 
     fun startManualSync(config: CloudSyncConfig) {
         settingsDebounceJob?.cancel()
         repository.saveCloudSyncConfig(config)
+        enqueueInternal(isManual = true, fullBookFiles = true, isSettingsOnly = false)
+    }
+
+    /**
+     * Rebuilds the corrupt cloud state from this device. Call only after the user has confirmed; the consent holds
+     * for one run against the service that was reported corrupt.
+     */
+    fun rebuildCorruptCloudState() {
+        val provider = _state.value.corruptStateProvider ?: return
+        settingsDebounceJob?.cancel()
+        synchronized(queueLock) { pendingRebuildProvider = provider }
         enqueueInternal(isManual = true, fullBookFiles = true, isSettingsOnly = false)
     }
 
@@ -133,6 +147,7 @@ class CloudSyncCoordinator private constructor(private val appContext: Context) 
             val runFullBooks: Boolean
             val runManual: Boolean
             val runNonSettings: Boolean
+            val runRebuildProvider: CloudProviderType?
             synchronized(queueLock) {
                 if (!pendingRun) {
                     workerRunning = false
@@ -142,10 +157,12 @@ class CloudSyncCoordinator private constructor(private val appContext: Context) 
                 runFullBooks = pendingFullBookFiles
                 runManual = pendingManual
                 runNonSettings = pendingNonSettingsSync
+                runRebuildProvider = pendingRebuildProvider
                 pendingRun = false
                 pendingFullBookFiles = false
                 pendingManual = false
                 pendingNonSettingsSync = false
+                pendingRebuildProvider = null
             }
 
             val currentConfig = repository.loadCloudSyncConfig()
@@ -163,17 +180,22 @@ class CloudSyncCoordinator private constructor(private val appContext: Context) 
 
             val beforeLocalSettingsTs = repository.loadSettingsUpdatedAtMs()
             val syncOverride: Boolean? = if (runFullBooks) null else false
-            val result = syncManager.syncNow(
-                config = currentConfig,
-                syncBookFilesOverride = syncOverride,
-                onConfigUpdated = {},
-                onProgress = { msg ->
-                    _state.update { cur ->
-                        cur.copy(isSyncing = true, isError = false, statusMessage = msg)
-                    }
-                    CloudSyncForegroundService.startOrUpdate(appContext, msg)
+            val onProgress: suspend (String) -> Unit = { msg ->
+                _state.update { cur ->
+                    cur.copy(isSyncing = true, isError = false, statusMessage = msg)
                 }
-            )
+                CloudSyncForegroundService.startOrUpdate(appContext, msg)
+            }
+            val result = if (runRebuildProvider == currentConfig.activeProvider) {
+                syncManager.rebuildCorruptCloudState(currentConfig, onConfigUpdated = {}, onProgress = onProgress)
+            } else {
+                syncManager.syncNow(
+                    config = currentConfig,
+                    syncBookFilesOverride = syncOverride,
+                    onConfigUpdated = {},
+                    onProgress = onProgress
+                )
+            }
             val afterLocalSettingsTs = repository.loadSettingsUpdatedAtMs()
             val remoteUpdatedLocalSettings = afterLocalSettingsTs > beforeLocalSettingsTs
 
@@ -183,7 +205,7 @@ class CloudSyncCoordinator private constructor(private val appContext: Context) 
             result.onSuccess { report ->
                 val hasWarnings = report.errors.isNotEmpty()
                 val transferredFiles = report.uploadedBooks > 0 || report.downloadedBooks > 0 || report.deletedBooks > 0
-                val msg = if (!hasWarnings) {
+                val msg = rebuiltNote(report) + if (!hasWarnings) {
                     "同步完成！${report.toDisplaySummary()}"
                 } else {
                     "同步已完成（部分異常）：${report.toDisplaySummary()}\n${report.errors.take(3).joinToString("\n")}"
@@ -199,6 +221,7 @@ class CloudSyncCoordinator private constructor(private val appContext: Context) 
                         lastSettingsUpdatedFromRemote = remoteUpdatedLocalSettings,
                         shouldShowCompletionNotification = !hasMoreQueued && (runManual || transferredFiles || hasWarnings),
                         lastTriggerWasSilentSettings = wasSilentSettingsOnly && !transferredFiles && !hasWarnings,
+                        corruptStateProvider = null,
                     )
                 }
             }.onFailure { err ->
@@ -214,11 +237,15 @@ class CloudSyncCoordinator private constructor(private val appContext: Context) 
                         lastSettingsUpdatedFromRemote = false,
                         shouldShowCompletionNotification = !hasMoreQueued && (runManual || !wasSilentSettingsOnly),
                         lastTriggerWasSilentSettings = wasSilentSettingsOnly,
+                        corruptStateProvider = if (err is CorruptCloudStateException) currentConfig.activeProvider else cur.corruptStateProvider,
                     )
                 }
             }
         }
     }
+
+    private fun rebuiltNote(report: SyncReport): String =
+        report.corruptStateBackup?.let { "已重建雲端狀態，損壞的舊檔保留為 $it。\n" }.orEmpty()
 
     companion object {
         @Volatile
