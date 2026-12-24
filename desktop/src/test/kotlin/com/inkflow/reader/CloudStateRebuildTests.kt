@@ -7,6 +7,7 @@ import com.inkflow.reader.sync.CloudStorageClient
 import com.inkflow.reader.sync.CloudSyncCoordinator
 import com.inkflow.reader.sync.CloudSyncManager
 import com.inkflow.reader.sync.OneDriveConfig
+import com.inkflow.reader.sync.RemoteFileEntry
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -33,12 +34,18 @@ class CloudStateRebuildTests {
         var failUpload: (String) -> Boolean = { false }
         var dropUpload: (String) -> Boolean = { false }
         var afterUpload: (String) -> Unit = {}
+        var failAfterUpload: (String) -> Boolean = { false }
+        var failList = false
+
+        override suspend fun listFiles(subFolder: String): Result<List<RemoteFileEntry>> =
+            if (failList) Result.failure(IOException("模擬列檔失敗")) else fake.listFiles(subFolder)
 
         override suspend fun uploadBytes(remotePath: String, data: ByteArray, contentType: String): Result<Unit> {
             if (failUpload(remotePath)) return Result.failure(IOException("模擬上傳失敗"))
             changes += "uploadBytes $remotePath"
             if (dropUpload(remotePath)) return Result.success(Unit)
-            return fake.uploadBytes(remotePath, data, contentType).also { afterUpload(remotePath) }
+            val result = fake.uploadBytes(remotePath, data, contentType).also { afterUpload(remotePath) }
+            return if (failAfterUpload(remotePath)) Result.failure(IOException("模擬回應遺失")) else result
         }
 
         override suspend fun uploadFile(remotePath: String, sourceFile: File, contentType: String): Result<Unit> {
@@ -82,6 +89,10 @@ class CloudStateRebuildTests {
 
         fun sync() = run { coordinator.startManualSync(SyncOverwriteWindowTests.CONFIG) }
         fun autoSync() = run { assertTrue(coordinator.enqueueAutoSyncIfConfigured()) }
+        fun lightSync() = run { assertTrue(coordinator.enqueueAutoSyncIfConfigured(fullBookFiles = false)) }
+
+        /** The same device after closing and reopening the app: nothing but the files on disk is carried over. */
+        fun restarted(): SyncOverwriteWindowTests.Device = SyncOverwriteWindowTests.Device(root, "this", fake)
         fun confirmRebuild() = run { coordinator.rebuildCorruptCloudState() }
 
         /** Damages the cloud state and lets a sync run into it. */
@@ -171,17 +182,121 @@ class CloudStateRebuildTests {
         )
     }
 
-    /** The confirmation dialog warns about this; if it ever changes, the text has to change too. */
+    private fun Setup.ownFiles() = setOf("${local.id}.txt")
+    private fun Setup.rebuilt() = apply { damage(); confirmRebuild(); assertEquals(4, fake.bookFiles().size) }
+
+    /** The confirmation dialog warns about the later removal; if it ever changes, the text has to change too. */
     @Test
-    fun `the sync after a rebuild removes cloud book files this shelf does not have`(@TempDir root: File) {
+    fun `the first sync after a rebuild keeps cloud-only book files and the second cleans up again`(@TempDir root: File) {
+        val setup = Setup(root).rebuilt()
+        val all = setup.fake.bookFiles()
+
+        setup.sync()
+        assertFalse(setup.state.isError, setup.state.statusMessage)
+        assertEquals(all, setup.fake.bookFiles(), "首輪同步不得刪除只存在雲端的書檔")
+        assertEquals(emptyList<String>(), setup.cloud.changes.filter { it.startsWith("delete") })
+
+        setup.sync()
+        assertEquals(setup.ownFiles(), setup.fake.bookFiles(), "次輪起恢復清理")
+    }
+
+    @Test
+    fun `the first sync keeps cloud-only book files when another device runs it`(@TempDir root: File) {
+        val setup = Setup(root).rebuilt()
+        val all = setup.fake.bookFiles()
+
+        // A device that has none of the books and took no part in the rebuild.
+        val third = SyncOverwriteWindowTests.Device(root, "device_c", setup.fake)
+        third.sync()
+        assertEquals(all, setup.fake.bookFiles())
+
+        third.sync()
+        assertEquals(setup.ownFiles(), setup.fake.bookFiles())
+    }
+
+    @Test
+    fun `an aborted first sync does not use up the protection`(@TempDir root: File) {
+        val setup = Setup(root).rebuilt()
+        val all = setup.fake.bookFiles()
+
+        setup.cloud.failUpload = { it == STATE }
+        setup.sync()
+        assertTrue(setup.state.isError)
+        assertEquals(all, setup.fake.bookFiles())
+
+        setup.cloud.failUpload = { false }
+        setup.sync()
+        assertEquals(all, setup.fake.bookFiles(), "中止的同步不算首輪")
+
+        setup.sync()
+        assertEquals(setup.ownFiles(), setup.fake.bookFiles())
+    }
+
+    @Test
+    fun `the protection survives an app restart`(@TempDir root: File) {
+        val setup = Setup(root).rebuilt()
+        val all = setup.fake.bookFiles()
+
+        val restarted = setup.restarted()
+        restarted.sync()
+        assertEquals(all, setup.fake.bookFiles())
+
+        restarted.sync()
+        assertEquals(setup.ownFiles(), setup.fake.bookFiles())
+    }
+
+    @Test
+    fun `a sync that does not handle book files does not use up the protection`(@TempDir root: File) {
+        val setup = Setup(root).rebuilt()
+        val all = setup.fake.bookFiles()
+
+        setup.lightSync()
+        setup.cloud.failList = true
+        setup.sync()
+        setup.cloud.failList = false
+        setup.sync()
+        assertEquals(all, setup.fake.bookFiles(), "只同步進度或讀不到書檔清單的同步不算首輪")
+
+        setup.sync()
+        assertEquals(setup.ownFiles(), setup.fake.bookFiles())
+    }
+
+    @Test
+    fun `the protection holds when the rebuilt state arrived although its upload was reported as failed`(
+        @TempDir root: File,
+    ) {
         val setup = Setup(root)
         setup.damage()
+        setup.cloud.failAfterUpload = { it == STATE }
         setup.confirmRebuild()
-        assertEquals(4, setup.fake.bookFiles().size)
+        assertTrue(setup.state.isError)
+        val all = setup.fake.bookFiles()
+
+        setup.cloud.failAfterUpload = { false }
+        setup.sync()
+        assertEquals(all, setup.fake.bookFiles())
+    }
+
+    @Test
+    fun `a book the user deletes after a rebuild is still removed from the cloud by the first sync`(@TempDir root: File) {
+        val setup = Setup(root).rebuilt()
+        val all = setup.fake.bookFiles()
+
+        setup.repo.deleteBook(setup.local.id)
+        setup.sync()
+
+        assertEquals(all - setup.ownFiles(), setup.fake.bookFiles())
+    }
+
+    @Test
+    fun `control - without a rebuild unreferenced book files are cleaned up by the next sync`(@TempDir root: File) {
+        val setup = Setup(root)
+        File(setup.cloudDir, "books/stray.txt").writeText("stray")
 
         setup.sync()
 
-        assertEquals(setOf("${setup.local.id}.txt"), setup.fake.bookFiles())
+        assertFalse("stray.txt" in setup.fake.bookFiles())
+        assertEquals(4, setup.fake.bookFiles().size)
     }
 
     private fun Setup.assertUntouched(expectedState: ByteArray) = assertAll(
