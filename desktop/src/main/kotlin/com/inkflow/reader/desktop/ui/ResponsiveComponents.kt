@@ -183,7 +183,6 @@ val ReadifyDesktopTypography: Typography = Typography(
 /**
  * Root Desktop theme wrapper providing the Pine Ink / Archival Paper color scheme and [LocalEInkMode].
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ReadifyAppTheme(
     settings: ReaderSettings,
@@ -201,8 +200,7 @@ fun ReadifyAppTheme(
     CompositionLocalProvider(
         LocalEInkMode provides isEInk,
         LocalReducedMotion provides reducedMotion,
-        LocalAnimationsEnabled provides animationsEnabled,
-        LocalOverscrollConfiguration provides null
+        LocalAnimationsEnabled provides animationsEnabled
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
@@ -216,7 +214,6 @@ fun ReadifyAppTheme(
  * Reader-scoped theme wrapper that harmonizes HUD bars, inspector drawers, and dialogs with
  * Day (Archival Paper), Sepia (羊皮紙), Night (玄墨青瓷), and E-Ink (電子紙純白黑框).
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ReadifyReaderTheme(
     resolvedTheme: ReaderTheme,
@@ -235,8 +232,7 @@ fun ReadifyReaderTheme(
     CompositionLocalProvider(
         LocalEInkMode provides isEInk,
         LocalReducedMotion provides reducedMotion,
-        LocalAnimationsEnabled provides animationsEnabled,
-        LocalOverscrollConfiguration provides null
+        LocalAnimationsEnabled provides animationsEnabled
     ) {
         MaterialTheme(
             colorScheme = scheme,

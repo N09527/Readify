@@ -20,7 +20,7 @@
 7. 正文區任何裝飾動畫
 8. shimmer 掃光骨架
 9. 即時背景模糊／毛玻璃（Backdrop Blur／Acrylic）——一律改用純色底（`scheme.surface`／`cs.surface`／`Color.White`）
-10. Overscroll 回彈／拉伸變形（Android 以 `LocalOverscrollFactory provides null`、Desktop 1.7.3 以 `LocalOverscrollConfiguration provides null` 全域關閉）
+10. Overscroll 回彈／拉伸變形（Android 以 `LocalOverscrollFactory provides null` 全域關閉；Desktop JVM／Compose Multiplatform 1.7.3 無此拉伸特效亦無 `LocalOverscrollConfiguration` API，升級 CMP 1.8+ 後再複核）
 
 ## 3. 已刪除提案（不實作、若有類似效果應移除）
 
