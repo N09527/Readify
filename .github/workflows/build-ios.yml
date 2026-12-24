@@ -175,8 +175,9 @@ jobs:
 
   unit-tests:
     name: Unit Tests (iOS Simulator)
-    runs-on: macos-26
-    timeout-minutes: 35
+    # Same runner as build-ipa: arm64 macos-26 jobs were cancelled without ever getting a runner.
+    runs-on: macos-26-intel
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
