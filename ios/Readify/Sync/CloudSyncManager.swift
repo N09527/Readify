@@ -162,9 +162,8 @@ final class CloudSyncManager {
 
         await onProgress("正在下載雲端同步紀錄 (\(Self.stateFile))…")
         let remoteStateBytes = try await client.downloadBytes(remotePath: Self.stateFile)
-        let remoteJson: [String: Any]? = remoteStateBytes.flatMap { bytes in
-            (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any]
-        }
+        // Must throw before anything below merges, uploads or deletes.
+        let remoteJson = try CloudStateReader.read(remoteStateBytes, fileName: Self.stateFile)
 
         let remoteSupportsFolders = (remoteJson?["folderTimestamps"] != nil) || (remoteJson?["deletedFolderTimestamps"] != nil)
         let rawRemoteBooks = parseRemoteBooks(remoteJson).filter { $0.format != .ONLINE }
