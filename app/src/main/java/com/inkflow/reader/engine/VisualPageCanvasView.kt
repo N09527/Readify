@@ -190,6 +190,13 @@ class VisualPageCanvasView(context: Context) : View(context) {
         }
     }
 
+    private fun isMotionAllowed(): Boolean {
+        return com.inkflow.reader.ui.theme.ReadifyMotionTokens.isMotionAllowed(
+            eInkMode = settings.eInkMode,
+            reducedMotion = com.inkflow.reader.ui.theme.isSystemAnimatorScaleZero(context),
+        )
+    }
+
     fun triggerTurnNextAnimated() {
         if (isAnimating) return
         resetZoom()
@@ -198,7 +205,7 @@ class VisualPageCanvasView(context: Context) : View(context) {
             listener?.onBoundaryReached(isEnd = true)
             return
         }
-        if (settings.effectiveAnimation == PageTurnAnimation.NONE) {
+        if (settings.effectiveAnimation == PageTurnAnimation.NONE || !isMotionAllowed()) {
             listener?.onRequestNextSpread()
             return
         }
@@ -213,7 +220,7 @@ class VisualPageCanvasView(context: Context) : View(context) {
             listener?.onBoundaryReached(isEnd = false)
             return
         }
-        if (settings.effectiveAnimation == PageTurnAnimation.NONE) {
+        if (settings.effectiveAnimation == PageTurnAnimation.NONE || !isMotionAllowed()) {
             listener?.onRequestPrevSpread()
             return
         }
@@ -235,7 +242,15 @@ class VisualPageCanvasView(context: Context) : View(context) {
             val endX = if (fromLeft) w else 0f
             touchX = startX
             touchY = h * 0.72f
-            animateTurnXY(startX, touchY, endX, touchY, arcLift = 0f, commit = true, durationMs = 440L)
+            animateTurnXY(
+                startX,
+                touchY,
+                endX,
+                touchY,
+                arcLift = 0f,
+                commit = true,
+                durationMs = com.inkflow.reader.ui.theme.ReadifyMotionTokens.VisualPageTurnSlideTapMs,
+            )
         } else {
             val startX = if (fromLeft) w * 0.05f else w * 0.95f
             val endX = if (fromLeft) w * 2.15f else -w * 1.15f
@@ -243,7 +258,15 @@ class VisualPageCanvasView(context: Context) : View(context) {
             val endY = h - 22f
             touchX = startX
             touchY = startY
-            animateTurnXY(startX, startY, endX, endY, arcLift = h * 0.22f, commit = true, durationMs = 520L)
+            animateTurnXY(
+                startX,
+                startY,
+                endX,
+                endY,
+                arcLift = h * 0.22f,
+                commit = true,
+                durationMs = com.inkflow.reader.ui.theme.ReadifyMotionTokens.VisualPageTurnCurlTapMs,
+            )
         }
     }
 
@@ -549,7 +572,7 @@ class VisualPageCanvasView(context: Context) : View(context) {
                 if (isDragging && turnDirection != TurnDirection.NONE) {
                     touchX = event.x.coerceIn(0f, width.toFloat())
                     touchY = event.y.coerceIn(1f, height - 1f)
-                    if (settings.effectiveAnimation != PageTurnAnimation.NONE) invalidate()
+                    if (settings.effectiveAnimation != PageTurnAnimation.NONE && isMotionAllowed()) invalidate()
                 }
                 return true
             }
@@ -577,7 +600,7 @@ class VisualPageCanvasView(context: Context) : View(context) {
                     val flickedEnough = if (curlFromLeft) vx > 380f else vx < -380f
                     val shouldCommit = (event.actionMasked == MotionEvent.ACTION_UP) && (movedEnough || flickedEnough)
 
-                    if (settings.effectiveAnimation == PageTurnAnimation.NONE) {
+                    if (settings.effectiveAnimation == PageTurnAnimation.NONE || !isMotionAllowed()) {
                         val dir = turnDirection
                         resetTurnState()
                         if (shouldCommit) {
@@ -597,7 +620,9 @@ class VisualPageCanvasView(context: Context) : View(context) {
                             endX = endX, endY = touchY,
                             arcLift = 0f,
                             commit = shouldCommit,
-                            durationMs = (420L * remainRatio).toLong().coerceAtLeast(200L)
+                            durationMs = (com.inkflow.reader.ui.theme.ReadifyMotionTokens.PageTurnSlideDragMaxMs * remainRatio)
+                                .toLong()
+                                .coerceAtLeast(com.inkflow.reader.ui.theme.ReadifyMotionTokens.PageTurnSlideDragMinMs)
                         )
                     } else {
                         val fx = if (curlFromLeft) 0f else w
@@ -607,7 +632,16 @@ class VisualPageCanvasView(context: Context) : View(context) {
                         val endY = if (cornerY > 0f) height - 22f else 22f
                         val totalTravel = (w * 2.15f).coerceAtLeast(1f)
                         val remainRatio = (abs(endX - touchX) / totalTravel).coerceIn(0.45f, 1f)
-                        val dur = if (shouldCommit) (460L * remainRatio).toLong().coerceIn(260L, 480L) else 280L
+                        val dur = if (shouldCommit) {
+                            (com.inkflow.reader.ui.theme.ReadifyMotionTokens.PageTurnCurlCommitMaxMs * remainRatio)
+                                .toLong()
+                                .coerceIn(
+                                    com.inkflow.reader.ui.theme.ReadifyMotionTokens.PageTurnCurlCommitMinMs,
+                                    com.inkflow.reader.ui.theme.ReadifyMotionTokens.PageTurnCurlCommitMaxMs
+                                )
+                        } else {
+                            com.inkflow.reader.ui.theme.ReadifyMotionTokens.PageTurnCurlCancelMs
+                        }
                         animateTurnXY(
                             startX = touchX, startY = touchY,
                             endX = endX, endY = endY,
@@ -714,7 +748,7 @@ class VisualPageCanvasView(context: Context) : View(context) {
             return
         }
 
-        if (turnDirection == TurnDirection.NONE || settings.effectiveAnimation == PageTurnAnimation.NONE) {
+        if (turnDirection == TurnDirection.NONE || settings.effectiveAnimation == PageTurnAnimation.NONE || !isMotionAllowed()) {
             canvas.drawBitmap(curBmp, 0f, 0f, null)
             return
         }

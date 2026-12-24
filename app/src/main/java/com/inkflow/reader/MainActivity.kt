@@ -66,6 +66,8 @@ import com.inkflow.reader.ui.extensions.ExtensionsHubScreen
 import com.inkflow.reader.ui.extensions.OnlineReaderScreen
 import com.inkflow.reader.ui.extensions.OnlineWorkScreen
 import com.inkflow.reader.ui.extensions.SourceBrowseScreen
+import com.inkflow.reader.ui.theme.LocalAnimationsEnabled
+import com.inkflow.reader.ui.theme.ReadifyMotionTokens
 import com.inkflow.reader.ui.theme.ReadifyProgressIndicator
 import com.inkflow.reader.ui.theme.ReadifyTheme
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
@@ -380,11 +382,8 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    Crossfade(
-                        targetState = activeRoute,
-                        animationSpec = tween(durationMillis = if (settings.eInkMode) 0 else 180),
-                        label = "readify_root_transition"
-                    ) { route ->
+                val animationsEnabled = LocalAnimationsEnabled.current
+                val renderRoute: @Composable (String) -> Unit = { route ->
                         val currentReaderPair = activeOnlineReader
                         val currentWorkDetail = activeOnlineWork
                         val currentBrowseSource = activeBrowseSource
@@ -755,8 +754,19 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                        }
                     }
+                }
+                if (animationsEnabled) {
+                    Crossfade(
+                        targetState = activeRoute,
+                        animationSpec = tween(durationMillis = ReadifyMotionTokens.ScreenCrossfadeMs),
+                        label = "readify_root_transition",
+                    ) { route ->
+                        renderRoute(route)
+                    }
+                } else {
+                    renderRoute(activeRoute)
+                }
                 }
 
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {

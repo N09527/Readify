@@ -648,18 +648,55 @@ fun UnifiedComicReaderScreen(
             }
 
             // Subtle Top-Edge Mouse Hover Affordance
-            AnimatedVisibility(
-                visible = !eInk && !showMenuOverlay && isCursorNearTopEdge,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
-            ) {
+            if (LocalAnimationsEnabled.current) {
+                AnimatedVisibility(
+                    visible = !eInk && !showMenuOverlay && isCursorNearTopEdge,
+                    enter = fadeIn(androidx.compose.animation.core.tween(ReadifyMotionTokens.PanelToggleMs)),
+                    exit = fadeOut(androidx.compose.animation.core.tween(ReadifyMotionTokens.PanelToggleMs)),
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = cs.surface.copy(alpha = 0.94f),
+                        tonalElevation = 4.dp,
+                        shadowElevation = 6.dp,
+                        border = BorderStroke(1.dp, cs.outlineVariant)
+                    ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        TextButton(
+                            onClick = onBack,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(28.dp).pointerHoverIcon(PointerIcon.Hand)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("返回", fontSize = 12.sp)
+                        }
+                        VerticalDivider(modifier = Modifier.height(14.dp))
+                        TextButton(
+                            onClick = { showMenuOverlay = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(28.dp).pointerHoverIcon(PointerIcon.Hand)
+                        ) {
+                            Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("漫畫閱讀選單", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+            } else if (!eInk && !showMenuOverlay && isCursorNearTopEdge) {
                 Surface(
                     shape = CircleShape,
                     color = cs.surface.copy(alpha = 0.94f),
                     tonalElevation = 4.dp,
                     shadowElevation = 6.dp,
-                    border = BorderStroke(1.dp, cs.outlineVariant)
+                    border = BorderStroke(1.dp, cs.outlineVariant),
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),

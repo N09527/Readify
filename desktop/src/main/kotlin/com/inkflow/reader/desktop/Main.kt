@@ -463,11 +463,8 @@ fun main(args: Array<String>) {
                     modifier = Modifier.fillMaxSize()
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
-                        Crossfade(
-                            targetState = currentRoute,
-                            animationSpec = tween(durationMillis = if (settings.eInkMode) 0 else 150),
-                            label = "DesktopScreenCrossfade"
-                        ) { route ->
+                        val animationsEnabled = LocalAnimationsEnabled.current
+                        val renderDesktopRoute: @Composable (DesktopTopRoute) -> Unit = { route ->
                             when (route) {
                                 is DesktopTopRoute.OnlineReader -> {
                                     val freshWork = onlineWorksMap[route.work.workKey] ?: route.work
@@ -673,6 +670,17 @@ fun main(args: Array<String>) {
                                     )
                                 }
                             }
+                        }
+                        if (animationsEnabled) {
+                            Crossfade(
+                                targetState = currentRoute,
+                                animationSpec = tween(durationMillis = ReadifyMotionTokens.ScreenCrossfadeMs),
+                                label = "DesktopScreenCrossfade"
+                            ) { route ->
+                                renderDesktopRoute(route)
+                            }
+                        } else {
+                            renderDesktopRoute(currentRoute)
                         }
 
                         StorageNoticeBar(modifier = Modifier.align(Alignment.BottomCenter))

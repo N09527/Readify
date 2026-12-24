@@ -1,6 +1,8 @@
 package com.inkflow.reader.ui.theme
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -276,18 +278,26 @@ val ReadifyTypography = Typography(
     ),
 )
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ReadifyTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     eInkMode: Boolean = false,
     content: @Composable () -> Unit,
 ) {
+    val reducedMotion = rememberSystemReducedMotion()
+    val animationsEnabled = ReadifyMotionTokens.isMotionAllowed(eInkMode, reducedMotion)
     val colorScheme = when {
         eInkMode -> ReadifyEInkColorScheme
         darkTheme -> ReadifyDarkColorScheme
         else -> ReadifyLightColorScheme
     }
-    CompositionLocalProvider(LocalEInkMode provides eInkMode) {
+    CompositionLocalProvider(
+        LocalEInkMode provides eInkMode,
+        LocalReducedMotion provides reducedMotion,
+        LocalAnimationsEnabled provides animationsEnabled,
+        LocalOverscrollFactory provides null,
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             shapes = ReadifyShapes,
@@ -297,6 +307,7 @@ fun ReadifyTheme(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ReadifyReaderTheme(
     readerTheme: ReaderTheme,
@@ -305,6 +316,8 @@ fun ReadifyReaderTheme(
     content: @Composable () -> Unit,
 ) {
     val effectiveEInk = eInkMode || readerTheme == ReaderTheme.EINK
+    val reducedMotion = rememberSystemReducedMotion()
+    val animationsEnabled = ReadifyMotionTokens.isMotionAllowed(effectiveEInk, reducedMotion)
     val resolved = when {
         effectiveEInk -> ReaderTheme.EINK
         readerTheme == ReaderTheme.SYSTEM -> if (systemDark) ReaderTheme.NIGHT else ReaderTheme.DAY
@@ -316,7 +329,12 @@ fun ReadifyReaderTheme(
         ReaderTheme.SEPIA -> ReadifySepiaColorScheme
         ReaderTheme.EINK -> ReadifyEInkColorScheme
     }
-    CompositionLocalProvider(LocalEInkMode provides effectiveEInk) {
+    CompositionLocalProvider(
+        LocalEInkMode provides effectiveEInk,
+        LocalReducedMotion provides reducedMotion,
+        LocalAnimationsEnabled provides animationsEnabled,
+        LocalOverscrollFactory provides null,
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             shapes = ReadifyShapes,

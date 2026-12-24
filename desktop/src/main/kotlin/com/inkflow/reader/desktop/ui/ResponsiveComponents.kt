@@ -161,6 +161,7 @@ val LocalEInkMode = compositionLocalOf { false }
 /**
  * Root Desktop theme wrapper providing the Pine Ink / Archival Paper color scheme and [LocalEInkMode].
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ReadifyAppTheme(
     settings: ReaderSettings,
@@ -168,12 +169,19 @@ fun ReadifyAppTheme(
     content: @Composable () -> Unit
 ) {
     val isEInk = settings.eInkMode
+    val reducedMotion = rememberSystemReducedMotion()
+    val animationsEnabled = ReadifyMotionTokens.isMotionAllowed(isEInk, reducedMotion)
     val colorScheme = when {
         isEInk -> ReadifyEInkScheme
         settings.isEffectiveDarkTheme(systemDark) -> ReadifyDarkScheme
         else -> ReadifyLightScheme
     }
-    CompositionLocalProvider(LocalEInkMode provides isEInk) {
+    CompositionLocalProvider(
+        LocalEInkMode provides isEInk,
+        LocalReducedMotion provides reducedMotion,
+        LocalAnimationsEnabled provides animationsEnabled,
+        LocalOverscrollConfiguration provides null
+    ) {
         MaterialTheme(colorScheme = colorScheme, content = content)
     }
 }
@@ -182,6 +190,7 @@ fun ReadifyAppTheme(
  * Reader-scoped theme wrapper that harmonizes HUD bars, inspector drawers, and dialogs with
  * Day (Archival Paper), Sepia (羊皮紙), Night (玄墨青瓷), and E-Ink (電子紙純白黑框).
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ReadifyReaderTheme(
     resolvedTheme: ReaderTheme,
@@ -189,13 +198,20 @@ fun ReadifyReaderTheme(
     content: @Composable () -> Unit
 ) {
     val isEInk = eInkMode || resolvedTheme == ReaderTheme.EINK
+    val reducedMotion = rememberSystemReducedMotion()
+    val animationsEnabled = ReadifyMotionTokens.isMotionAllowed(isEInk, reducedMotion)
     val scheme = when {
         isEInk -> ReadifyEInkScheme
         resolvedTheme == ReaderTheme.SEPIA -> ReadifySepiaScheme
         resolvedTheme == ReaderTheme.NIGHT -> ReadifyDarkScheme
         else -> ReadifyLightScheme
     }
-    CompositionLocalProvider(LocalEInkMode provides isEInk) {
+    CompositionLocalProvider(
+        LocalEInkMode provides isEInk,
+        LocalReducedMotion provides reducedMotion,
+        LocalAnimationsEnabled provides animationsEnabled,
+        LocalOverscrollConfiguration provides null
+    ) {
         MaterialTheme(colorScheme = scheme, content = content)
     }
 }
@@ -367,10 +383,11 @@ fun ReadifyTooltipIconButton(
 @Composable
 private fun rememberReadifyScrollbarStyle(): ScrollbarStyle {
     val eInk = LocalEInkMode.current
+    val animationsEnabled = LocalAnimationsEnabled.current
     val base = LocalScrollbarStyle.current
     val onSurface = MaterialTheme.colorScheme.onSurfaceVariant
     val primary = MaterialTheme.colorScheme.primary
-    return remember(eInk, base, onSurface, primary) {
+    return remember(eInk, animationsEnabled, base, onSurface, primary) {
         if (eInk) {
             base.copy(
                 thickness = 8.dp,
@@ -381,7 +398,7 @@ private fun rememberReadifyScrollbarStyle(): ScrollbarStyle {
         } else {
             base.copy(
                 thickness = 7.dp,
-                hoverDurationMillis = 180,
+                hoverDurationMillis = if (animationsEnabled) ReadifyMotionTokens.ScrollbarHoverMs else 0,
                 unhoverColor = onSurface.copy(alpha = 0.28f),
                 hoverColor = primary.copy(alpha = 0.72f)
             )

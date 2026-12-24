@@ -37,6 +37,8 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.sp
 import com.inkflow.reader.data.FontManager
+import com.inkflow.reader.desktop.ui.LocalAnimationsEnabled
+import com.inkflow.reader.desktop.ui.ReadifyMotionTokens
 import com.inkflow.reader.model.PageTurnAnimation
 import com.inkflow.reader.model.ReaderSettings
 import com.inkflow.reader.model.TapAction
@@ -135,6 +137,8 @@ fun InteractivePageTurnBox(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
+    val animationsEnabled = LocalAnimationsEnabled.current
+    val effectiveAnimation = if (animationsEnabled) animationMode else PageTurnAnimation.NONE
     val scope = rememberCoroutineScope()
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
 
@@ -144,14 +148,17 @@ fun InteractivePageTurnBox(
     var dragOffsetPx by remember { mutableFloatStateOf(0f) }
     var prevKey by remember { mutableStateOf(stateKey) }
 
-    LaunchedEffect(stateKey) {
+    LaunchedEffect(stateKey, effectiveAnimation) {
         if (prevKey != stateKey) {
             prevKey = stateKey
-            if (animationMode != PageTurnAnimation.NONE && boxSize.width > 40) {
+            if (effectiveAnimation != PageTurnAnimation.NONE && boxSize.width > 40) {
                 transitionProgress.snapTo(1f)
                 transitionProgress.animateTo(
                     targetValue = 0f,
-                    animationSpec = tween(durationMillis = 270, easing = FastOutSlowInEasing)
+                    animationSpec = tween(
+                        durationMillis = ReadifyMotionTokens.PageTurnDesktopMs,
+                        easing = FastOutSlowInEasing
+                    )
                 )
             } else {
                 transitionProgress.snapTo(0f)
@@ -176,8 +183,8 @@ fun InteractivePageTurnBox(
 
     // Slide offset calculation
     val slideTranslationX = when {
-        abs(dragOffsetPx) > 1f && animationMode != PageTurnAnimation.NONE -> dragOffsetPx
-        animationMode == PageTurnAnimation.SLIDE && transitionProgress.value > 0.001f -> {
+        abs(dragOffsetPx) > 1f && effectiveAnimation != PageTurnAnimation.NONE -> dragOffsetPx
+        effectiveAnimation == PageTurnAnimation.SLIDE && transitionProgress.value > 0.001f -> {
             val sign = if (isRtlDirection) {
                 if (lastDirection > 0) -1f else 1f
             } else {
@@ -233,7 +240,7 @@ fun InteractivePageTurnBox(
                     }
                 )
             }
-            .pointerInput(gestureEnabled, isRtlDirection, animationMode) {
+            .pointerInput(gestureEnabled, isRtlDirection, effectiveAnimation) {
                 if (!gestureEnabled) return@pointerInput
                 detectDragGestures(
                     onDragEnd = {
@@ -268,7 +275,7 @@ fun InteractivePageTurnBox(
 
         // Simulation page-curl visual overlay during drag or page transition
         val activeCurlProgress = when {
-            animationMode != PageTurnAnimation.SIMULATION -> 0f
+            effectiveAnimation != PageTurnAnimation.SIMULATION -> 0f
             abs(dragFraction) > 0.01f -> abs(dragFraction)
             transitionProgress.value > 0.01f -> transitionProgress.value * 0.65f
             else -> 0f
