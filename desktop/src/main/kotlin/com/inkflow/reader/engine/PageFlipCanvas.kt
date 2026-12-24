@@ -37,6 +37,8 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.sp
 import com.inkflow.reader.data.FontManager
+import com.inkflow.reader.desktop.ui.LocalAnimationsEnabled
+import com.inkflow.reader.desktop.ui.ReadifyMotionTokens
 import com.inkflow.reader.model.PageTurnAnimation
 import com.inkflow.reader.model.ReaderSettings
 import com.inkflow.reader.model.TapAction
@@ -52,18 +54,19 @@ fun SpineShadowOverlay(
     showSpineShadow: Boolean,
     eInkMode: Boolean,
     backgroundColor: Color,
+    spineFractionX: Float = 0.5f,
     modifier: Modifier = Modifier
 ) {
     if (!showSpineShadow && !eInkMode) return
     Canvas(modifier = modifier.fillMaxSize()) {
-        val centerX = size.width / 2f
+        val spineX = size.width * spineFractionX.coerceIn(0.05f, 0.95f)
         if (showSpineShadow && !eInkMode) {
-            drawCenterSpineOnScope(centerX, size.height, density, backgroundColor)
+            drawCenterSpineOnScope(spineX, size.height, density, backgroundColor)
         } else if (eInkMode) {
             drawLine(
                 color = Color(0xFFCCCCCC),
-                start = Offset(centerX, 24f),
-                end = Offset(centerX, (size.height - 24f).coerceAtLeast(24f)),
+                start = Offset(spineX, 24f),
+                end = Offset(spineX, (size.height - 24f).coerceAtLeast(24f)),
                 strokeWidth = 1f * density
             )
         }
@@ -126,6 +129,9 @@ fun InteractivePageTurnBox(
     pageBackColor: Color,
     isRtlDirection: Boolean,
     tapZones: List<TapAction>,
+    isDualPage: Boolean = false,
+    showSpineShadow: Boolean = false,
+    spineFractionX: Float = 0.5f,
     gestureEnabled: Boolean = true,
     enableWheelTurn: Boolean = true,
     onPrevPage: () -> Unit,
@@ -135,6 +141,8 @@ fun InteractivePageTurnBox(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
+    val animationsEnabled = LocalAnimationsEnabled.current
+    val effectiveAnimation = if (animationsEnabled) animationMode else PageTurnAnimation.NONE
     val scope = rememberCoroutineScope()
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
 
@@ -144,14 +152,17 @@ fun InteractivePageTurnBox(
     var dragOffsetPx by remember { mutableFloatStateOf(0f) }
     var prevKey by remember { mutableStateOf(stateKey) }
 
-    LaunchedEffect(stateKey) {
+    LaunchedEffect(stateKey, effectiveAnimation) {
         if (prevKey != stateKey) {
             prevKey = stateKey
-            if (animationMode != PageTurnAnimation.NONE && boxSize.width > 40) {
+            if (effectiveAnimation != PageTurnAnimation.NONE && boxSize.width > 40) {
                 transitionProgress.snapTo(1f)
                 transitionProgress.animateTo(
                     targetValue = 0f,
-                    animationSpec = tween(durationMillis = 270, easing = FastOutSlowInEasing)
+                    animationSpec = tween(
+                        durationMillis = ReadifyMotionTokens.PageTurnDesktopMs,
+                        easing = FastOutSlowInEasing
+                    )
                 )
             } else {
                 transitionProgress.snapTo(0f)
@@ -176,8 +187,8 @@ fun InteractivePageTurnBox(
 
     // Slide offset calculation
     val slideTranslationX = when {
-        abs(dragOffsetPx) > 1f && animationMode != PageTurnAnimation.NONE -> dragOffsetPx
-        animationMode == PageTurnAnimation.SLIDE && transitionProgress.value > 0.001f -> {
+        abs(dragOffsetPx) > 1f && effectiveAnimation != PageTurnAnimation.NONE -> dragOffsetPx
+        effectiveAnimation == PageTurnAnimation.SLIDE && transitionProgress.value > 0.001f -> {
             val sign = if (isRtlDirection) {
                 if (lastDirection > 0) -1f else 1f
             } else {
@@ -233,7 +244,7 @@ fun InteractivePageTurnBox(
                     }
                 )
             }
-            .pointerInput(gestureEnabled, isRtlDirection, animationMode) {
+            .pointerInput(gestureEnabled, isRtlDirection, effectiveAnimation) {
                 if (!gestureEnabled) return@pointerInput
                 detectDragGestures(
                     onDragEnd = {
@@ -268,23 +279,127 @@ fun InteractivePageTurnBox(
 
         // Simulation page-curl visual overlay during drag or page transition
         val activeCurlProgress = when {
-            animationMode != PageTurnAnimation.SIMULATION -> 0f
+            effectiveAnimation != PageTurnAnimation.SIMULATION -> 0f
             abs(dragFraction) > 0.01f -> abs(dragFraction)
             transitionProgress.value > 0.01f -> transitionProgress.value * 0.65f
             else -> 0f
         }
         if (activeCurlProgress > 0.01f) {
-            val fromRightEdge = when {
-                abs(dragFraction) > 0.01f -> dragFraction < 0f
-                isRtlDirection -> lastDirection < 0
-                else -> lastDirection > 0
+            if (isDualPage && showSpineShadow) {
+                val fromLeft = when {
+                    abs(dragFraction) > 0.01f -> dragFraction > 0f
+                    isRtlDirection -> lastDirection > 0
+                    else -> lastDirection < 0
+                }
+                val flipProgress = when {
+                    abs(dragFraction) > 0.01f -> abs(dragFraction).coerceIn(0f, 1f)
+                    else -> (1f - transitionProgress.value).coerceIn(0.01f, 0.99f)
+                }
+                DualPageSpineFlipOverlay(
+                    progress = flipProgress,
+                    fromLeft = fromLeft,
+                    spineFractionX = spineFractionX,
+                    pageBackColor = pageBackColor
+                )
+            } else {
+                val fromRightEdge = when {
+                    abs(dragFraction) > 0.01f -> dragFraction < 0f
+                    isRtlDirection -> lastDirection < 0
+                    else -> lastDirection > 0
+                }
+                SimulationCurlOverlay(
+                    progress = activeCurlProgress.coerceIn(0f, 0.96f),
+                    fromRightEdge = fromRightEdge,
+                    pageBackColor = pageBackColor
+                )
             }
-            SimulationCurlOverlay(
-                progress = activeCurlProgress.coerceIn(0f, 0.96f),
-                fromRightEdge = fromRightEdge,
-                pageBackColor = pageBackColor
-            )
         }
+    }
+}
+
+/**
+ * Dual-page flip overlay hinged strictly at the book spine axis [spineFractionX].
+ * Note: Compose Desktop 1.7.3 single-tree container does not retain previous-spread offscreen bitmaps,
+ * so the turning leaf renders a paper-back plane with continuous cast shadow pinned at spineX.
+ */
+@Composable
+private fun DualPageSpineFlipOverlay(
+    progress: Float,
+    fromLeft: Boolean,
+    spineFractionX: Float,
+    pageBackColor: Color
+) {
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val w = size.width
+        val h = size.height
+        val spineX = w * spineFractionX.coerceIn(0.05f, 0.95f)
+        val frame = SpineFlipGeometry.computeFrame(progress, w, h, spineX, fromLeft)
+
+        // 1. Continuous cast shadow radiating from spineX onto the moving-leaf half
+        val shadowW = frame.castShadowWidthPx
+        if (frame.castShadowAlpha > 0.005f) {
+            if (frame.isLeafOnRightSide) {
+                val endX = (frame.spineX + shadowW).coerceAtMost(w)
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        0f to Color.Black.copy(alpha = frame.castShadowAlpha),
+                        1f to Color.Transparent,
+                        startX = frame.spineX,
+                        endX = endX
+                    ),
+                    topLeft = Offset(frame.spineX, 0f),
+                    size = Size((endX - frame.spineX).coerceAtLeast(1f), h)
+                )
+            } else {
+                val startX = (frame.spineX - shadowW).coerceAtLeast(0f)
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        0f to Color.Transparent,
+                        1f to Color.Black.copy(alpha = frame.castShadowAlpha),
+                        startX = startX,
+                        endX = frame.spineX
+                    ),
+                    topLeft = Offset(startX, 0f),
+                    size = Size((frame.spineX - startX).coerceAtLeast(1f), h)
+                )
+            }
+        }
+
+        // 2. Hinged paper leaf strictly pinned to spineX (zero outer-edge tear)
+        if (frame.leafWidthPx >= 1.5f) {
+            val topY = frame.outerTopY.coerceIn(0f, h * 0.08f)
+            val botY = frame.outerBottomY.coerceIn(h * 0.92f, h)
+            val leafPath = Path().apply {
+                moveTo(frame.spineX, 0f)
+                lineTo(frame.outerX, topY)
+                lineTo(frame.outerX, botY)
+                lineTo(frame.spineX, h)
+                close()
+            }
+            drawPath(path = leafPath, color = pageBackColor.copy(alpha = 0.88f))
+            val clipLeft = if (frame.isLeafOnRightSide) frame.spineX else frame.outerX
+            val clipRight = if (frame.isLeafOnRightSide) frame.outerX else frame.spineX
+            if (frame.leafShadeAlpha > 0.005f && clipRight - clipLeft >= 1f) {
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        0f to Color.Black.copy(alpha = if (frame.isLeafOnRightSide) frame.leafShadeAlpha else 0f),
+                        1f to Color.Black.copy(alpha = if (frame.isLeafOnRightSide) 0f else frame.leafShadeAlpha),
+                        startX = clipLeft,
+                        endX = clipRight
+                    ),
+                    topLeft = Offset(clipLeft, 0f),
+                    size = Size(clipRight - clipLeft, h)
+                )
+            }
+        }
+
+        // 3. Persistent spine crease line anchored on spineX
+        drawLine(
+            color = Color.Black.copy(alpha = frame.creaseAlpha.coerceIn(0f, 0.85f)),
+            start = Offset(frame.spineX, 0f),
+            end = Offset(frame.spineX, h),
+            strokeWidth = 1.25f * density
+        )
     }
 }
 
@@ -462,7 +577,7 @@ fun TextSpreadCanvas(
                 writingMode = settings.writingMode
             )
         } else {
-            val centerX = size.width / 2f
+            val spineX = SpineFlipGeometry.computeGutterSpineX(metrics.leftRect.right, metrics.rightRect.left)
             when (settings.writingMode) {
                 WritingMode.HORIZONTAL -> {
                     firstPage?.let {
@@ -483,12 +598,12 @@ fun TextSpreadCanvas(
             }
 
             if (settings.effectiveSpineShadow) {
-                drawCenterSpineOnScope(centerX, size.height, dens, bgColor)
+                drawCenterSpineOnScope(spineX, size.height, dens, bgColor)
             } else if (settings.eInkMode) {
                 drawLine(
                     color = Color(0xFFCCCCCC),
-                    start = Offset(centerX, metrics.effectiveMarginV),
-                    end = Offset(centerX, size.height - metrics.effectiveMarginV),
+                    start = Offset(spineX, metrics.effectiveMarginV),
+                    end = Offset(spineX, size.height - metrics.effectiveMarginV),
                     strokeWidth = 1f * dens
                 )
             }

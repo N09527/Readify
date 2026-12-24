@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -158,6 +159,27 @@ val ReadifyEInkScheme: ColorScheme = lightColorScheme(
 
 val LocalEInkMode = compositionLocalOf { false }
 
+val ReadifyDesktopTypography: Typography = Typography(
+    labelLarge = TextStyle(
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        fontFeatureSettings = "tnum"
+    ),
+    labelMedium = TextStyle(
+        fontWeight = FontWeight.Medium,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        fontFeatureSettings = "tnum"
+    ),
+    labelSmall = TextStyle(
+        fontWeight = FontWeight.Medium,
+        fontSize = 11.sp,
+        lineHeight = 14.sp,
+        fontFeatureSettings = "tnum"
+    )
+)
+
 /**
  * Root Desktop theme wrapper providing the Pine Ink / Archival Paper color scheme and [LocalEInkMode].
  */
@@ -168,13 +190,23 @@ fun ReadifyAppTheme(
     content: @Composable () -> Unit
 ) {
     val isEInk = settings.eInkMode
+    val reducedMotion = rememberSystemReducedMotion()
+    val animationsEnabled = ReadifyMotionTokens.isMotionAllowed(isEInk, reducedMotion)
     val colorScheme = when {
         isEInk -> ReadifyEInkScheme
         settings.isEffectiveDarkTheme(systemDark) -> ReadifyDarkScheme
         else -> ReadifyLightScheme
     }
-    CompositionLocalProvider(LocalEInkMode provides isEInk) {
-        MaterialTheme(colorScheme = colorScheme, content = content)
+    CompositionLocalProvider(
+        LocalEInkMode provides isEInk,
+        LocalReducedMotion provides reducedMotion,
+        LocalAnimationsEnabled provides animationsEnabled
+    ) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = ReadifyDesktopTypography,
+            content = content
+        )
     }
 }
 
@@ -189,14 +221,24 @@ fun ReadifyReaderTheme(
     content: @Composable () -> Unit
 ) {
     val isEInk = eInkMode || resolvedTheme == ReaderTheme.EINK
+    val reducedMotion = rememberSystemReducedMotion()
+    val animationsEnabled = ReadifyMotionTokens.isMotionAllowed(isEInk, reducedMotion)
     val scheme = when {
         isEInk -> ReadifyEInkScheme
         resolvedTheme == ReaderTheme.SEPIA -> ReadifySepiaScheme
         resolvedTheme == ReaderTheme.NIGHT -> ReadifyDarkScheme
         else -> ReadifyLightScheme
     }
-    CompositionLocalProvider(LocalEInkMode provides isEInk) {
-        MaterialTheme(colorScheme = scheme, content = content)
+    CompositionLocalProvider(
+        LocalEInkMode provides isEInk,
+        LocalReducedMotion provides reducedMotion,
+        LocalAnimationsEnabled provides animationsEnabled
+    ) {
+        MaterialTheme(
+            colorScheme = scheme,
+            typography = ReadifyDesktopTypography,
+            content = content
+        )
     }
 }
 
@@ -367,10 +409,11 @@ fun ReadifyTooltipIconButton(
 @Composable
 private fun rememberReadifyScrollbarStyle(): ScrollbarStyle {
     val eInk = LocalEInkMode.current
+    val animationsEnabled = LocalAnimationsEnabled.current
     val base = LocalScrollbarStyle.current
     val onSurface = MaterialTheme.colorScheme.onSurfaceVariant
     val primary = MaterialTheme.colorScheme.primary
-    return remember(eInk, base, onSurface, primary) {
+    return remember(eInk, animationsEnabled, base, onSurface, primary) {
         if (eInk) {
             base.copy(
                 thickness = 8.dp,
@@ -381,7 +424,7 @@ private fun rememberReadifyScrollbarStyle(): ScrollbarStyle {
         } else {
             base.copy(
                 thickness = 7.dp,
-                hoverDurationMillis = 180,
+                hoverDurationMillis = if (animationsEnabled) ReadifyMotionTokens.ScrollbarHoverMs else 0,
                 unhoverColor = onSurface.copy(alpha = 0.28f),
                 hoverColor = primary.copy(alpha = 0.72f)
             )

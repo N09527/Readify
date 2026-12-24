@@ -59,7 +59,7 @@ object SpreadRenderer {
                 writingMode = settings.writingMode
             )
         } else {
-            val centerX = width / 2f
+            val spineX = SpineFlipGeometry.computeGutterSpineX(metrics.leftRect.right, metrics.rightRect.left)
 
             when (settings.writingMode) {
                 WritingMode.HORIZONTAL -> {
@@ -73,13 +73,13 @@ object SpreadRenderer {
             }
 
             if (settings.effectiveSpineShadow) {
-                drawCenterSpineShadow(canvas, centerX, height.toFloat(), density, theme.bgColor)
+                drawCenterSpineShadow(canvas, spineX, height.toFloat(), density, theme.bgColor)
             } else if (settings.eInkMode) {
                 val dividerPaint = Paint().apply {
                     color = Color.parseColor("#CCCCCC")
                     strokeWidth = 1f * density
                 }
-                canvas.drawLine(centerX, metrics.effectiveMarginV, centerX, height - metrics.effectiveMarginV, dividerPaint)
+                canvas.drawLine(spineX, metrics.effectiveMarginV, spineX, height - metrics.effectiveMarginV, dividerPaint)
             }
 
             val pageLabel = when {

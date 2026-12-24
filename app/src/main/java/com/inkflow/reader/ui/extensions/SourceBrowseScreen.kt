@@ -435,17 +435,15 @@ fun SourceBrowseScreen(
                 }
             }
 
+            val showInitialSkeleton = com.inkflow.reader.ui.theme.rememberDelayedLoading(isLoading && results.isEmpty())
             if (isLoading && results.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        ReadifyProgressIndicator(eInkLabel = "載入清單中")
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = "正在載入作品清單…",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (eInkMode) Color.Black else scheme.onSurfaceVariant,
-                        )
-                    }
+                if (showInitialSkeleton) {
+                    com.inkflow.reader.ui.theme.CalmBrowseSkeletonGrid(
+                        minColWidth = coverSize.minWidthDp.dp,
+                        statusText = "正在載入作品清單…",
+                    )
+                } else {
+                    Box(modifier = Modifier.fillMaxSize())
                 }
             } else if (errorMessage != null && results.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

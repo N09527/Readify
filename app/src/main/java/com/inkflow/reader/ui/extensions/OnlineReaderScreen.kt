@@ -59,8 +59,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.focusable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -150,6 +152,14 @@ fun OnlineReaderScreen(
     var isSpreadOffsetPlusOne by remember(currentChapter.url) { mutableStateOf(false) }
     var bitmapCache by remember { mutableStateOf<Map<Int, Bitmap>>(emptyMap()) }
     var canvasViewRef by remember { mutableStateOf<VisualPageCanvasView?>(null) }
+    val rootFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    var sessionBrightness by remember(currentWork.workKey) { mutableStateOf<Float?>(null) }
+    com.inkflow.reader.ui.ApplySessionBrightnessEffect(brightness = sessionBrightness, eInkMode = settings.eInkMode)
+    LaunchedEffect(showSettingsSheet) {
+        if (!showSettingsSheet) {
+            runCatching { rootFocusRequester.requestFocus() }
+        }
+    }
 
     val verticalListState = rememberLazyListState()
 
@@ -469,20 +479,25 @@ fun OnlineReaderScreen(
     ) {
         val scheme = MaterialTheme.colorScheme
 
+        val showLoadingOverlay = com.inkflow.reader.ui.theme.rememberDelayedLoading(isLoading)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(canvasBg)
+                .focusRequester(rootFocusRequester)
+                .focusable()
         ) {
             when {
                 isLoading -> {
-                    Column(
-                        modifier = Modifier.align(Alignment.Center),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        ReadifyProgressIndicator(eInkLabel = "載入中", color = canvasFg)
-                        Spacer(Modifier.height(12.dp))
-                        Text("正在載入章節頁面…", color = canvasFg)
+                    if (showLoadingOverlay) {
+                        Column(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            ReadifyProgressIndicator(eInkLabel = "載入中", color = canvasFg)
+                            Spacer(Modifier.height(12.dp))
+                            Text("正在載入章節頁面…", color = canvasFg)
+                        }
                     }
                 }
                 errorMessage != null -> {
@@ -706,7 +721,7 @@ fun OnlineReaderScreen(
             }
 
             if (showMenu && !showSettingsSheet) {
-                val barBg = if (eInk) Color.White else scheme.surface.copy(alpha = 0.97f)
+                val barBg = if (eInk) Color.White else scheme.surface
                 val barFg = if (eInk) Color.Black else scheme.onSurface
                 val barSubFg = if (eInk) Color(0xFF222222) else scheme.onSurfaceVariant
 
@@ -1047,6 +1062,8 @@ fun OnlineReaderScreen(
                     onSwitchToPdfReflow = null,
                     isVerticalScrollMode = isVerticalScrollMode,
                     onToggleVerticalScrollMode = { isVerticalScrollMode = it },
+                    sessionBrightness = sessionBrightness,
+                    onSessionBrightnessChange = { sessionBrightness = it },
                     onDismiss = {
                         showSettingsSheet = false
                         showQuickChips = false

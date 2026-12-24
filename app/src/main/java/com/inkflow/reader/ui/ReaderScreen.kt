@@ -83,10 +83,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -224,6 +231,17 @@ fun ReaderScreen(
     var hasAllFilesPermission by remember { mutableStateOf(FontManager.hasAllFilesAccess()) }
 
     var canvasViewRef by remember { mutableStateOf<ReaderCanvasView?>(null) }
+    val rootFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    val panelFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    var sessionBrightness by remember(book.id) { mutableStateOf<Float?>(null) }
+    ApplySessionBrightnessEffect(brightness = sessionBrightness, eInkMode = settings.eInkMode)
+    LaunchedEffect(showSettingsSheet) {
+        if (showSettingsSheet) {
+            runCatching { panelFocusRequester.requestFocus() }
+        } else {
+            runCatching { rootFocusRequester.requestFocus() }
+        }
+    }
 
     LaunchedEffect(showSettingsSheet, settings.customFontFolderUri, fontScanVersion) {
         hasAllFilesPermission = FontManager.hasAllFilesAccess()
@@ -641,7 +659,12 @@ fun ReaderScreen(
         val scheme = MaterialTheme.colorScheme
         val eInk = settings.eInkMode || resolvedReaderTheme == ReaderTheme.EINK
 
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .focusRequester(rootFocusRequester)
+                .focusable()
+        ) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
@@ -677,6 +700,7 @@ fun ReaderScreen(
                 },
             )
 
+            val showLoadingOverlay = com.inkflow.reader.ui.theme.rememberDelayedLoading(isLoading)
             if (isLoading) {
                 Box(
                     modifier = Modifier
@@ -684,14 +708,16 @@ fun ReaderScreen(
                         .background(Color(resolvedReaderTheme.bgColor)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        ReadifyProgressIndicator(eInkLabel = "解析中")
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = if (book.format == BookFormat.PDF) "正在擷取 PDF 文字重排…" else "正在解析電子書…",
-                            color = Color(resolvedReaderTheme.textColor),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
+                    if (showLoadingOverlay) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            ReadifyProgressIndicator(eInkLabel = "解析中")
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = if (book.format == BookFormat.PDF) "正在擷取 PDF 文字重排…" else "正在解析電子書…",
+                                color = Color(resolvedReaderTheme.textColor),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
                     }
                 }
             }
@@ -720,7 +746,7 @@ fun ReaderScreen(
             }
 
             if (showMenu && !showSettingsSheet) {
-                val barBg = if (eInk) Color.White else scheme.surface.copy(alpha = 0.97f)
+                val barBg = if (eInk) Color.White else scheme.surface
                 val barFg = if (eInk) Color.Black else scheme.onSurface
                 val barSubFg = if (eInk) Color(0xFF222222) else scheme.onSurfaceVariant
 
@@ -1067,6 +1093,16 @@ fun ReaderScreen(
                         .fillMaxWidth()
                         .widthIn(max = 640.dp)
                         .heightIn(max = 480.dp)
+                        .focusRequester(panelFocusRequester)
+                        .focusable()
+                        .onPreviewKeyEvent { evt ->
+                            if (evt.type == KeyEventType.KeyDown && evt.key == Key.Escape) {
+                                showSettingsSheet = false
+                                showQuickSwitchRow = false
+                                showMenu = false
+                                true
+                            } else false
+                        }
                         .pointerInput(Unit) {
                             detectTapGestures { /* consume taps inside adjustment panel */ }
                         },
@@ -1232,6 +1268,13 @@ fun ReaderScreen(
                                     checked = settings.eInkMode,
                                     onCheckedChange = { toggleEInkCleanly(it) },
                                 )
+
+                                if (!eInk) {
+                                    SessionBrightnessControlRow(
+                                        brightness = sessionBrightness,
+                                        onBrightnessChange = { sessionBrightness = it },
+                                    )
+                                }
 
                                 SettingSwitchRow(
                                     title = "實體音量鍵翻頁",

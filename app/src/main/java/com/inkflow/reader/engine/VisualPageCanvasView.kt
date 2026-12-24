@@ -74,6 +74,12 @@ class VisualPageCanvasView(context: Context) : View(context) {
     private val path0 = Path()
     private val path1 = Path()
     private val reflectMatrix = Matrix()
+    private val flipMatrix = Matrix()
+    private val srcPoly = FloatArray(8)
+    private val dstPoly = FloatArray(8)
+    private val creasePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var lastSpineX = 0f
+    private var animFlipProgress = 0f
     private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val backFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val backTintPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -190,6 +196,13 @@ class VisualPageCanvasView(context: Context) : View(context) {
         }
     }
 
+    private fun isMotionAllowed(): Boolean {
+        return com.inkflow.reader.ui.theme.ReadifyMotionTokens.isMotionAllowed(
+            eInkMode = settings.eInkMode,
+            reducedMotion = com.inkflow.reader.ui.theme.isSystemAnimatorScaleZero(context),
+        )
+    }
+
     fun triggerTurnNextAnimated() {
         if (isAnimating) return
         resetZoom()
@@ -198,7 +211,7 @@ class VisualPageCanvasView(context: Context) : View(context) {
             listener?.onBoundaryReached(isEnd = true)
             return
         }
-        if (settings.effectiveAnimation == PageTurnAnimation.NONE) {
+        if (settings.effectiveAnimation == PageTurnAnimation.NONE || !isMotionAllowed()) {
             listener?.onRequestNextSpread()
             return
         }
@@ -213,7 +226,7 @@ class VisualPageCanvasView(context: Context) : View(context) {
             listener?.onBoundaryReached(isEnd = false)
             return
         }
-        if (settings.effectiveAnimation == PageTurnAnimation.NONE) {
+        if (settings.effectiveAnimation == PageTurnAnimation.NONE || !isMotionAllowed()) {
             listener?.onRequestPrevSpread()
             return
         }
@@ -235,7 +248,15 @@ class VisualPageCanvasView(context: Context) : View(context) {
             val endX = if (fromLeft) w else 0f
             touchX = startX
             touchY = h * 0.72f
-            animateTurnXY(startX, touchY, endX, touchY, arcLift = 0f, commit = true, durationMs = 440L)
+            animateTurnXY(
+                startX,
+                touchY,
+                endX,
+                touchY,
+                arcLift = 0f,
+                commit = true,
+                durationMs = com.inkflow.reader.ui.theme.ReadifyMotionTokens.VisualPageTurnSlideTapMs,
+            )
         } else {
             val startX = if (fromLeft) w * 0.05f else w * 0.95f
             val endX = if (fromLeft) w * 2.15f else -w * 1.15f
@@ -243,7 +264,15 @@ class VisualPageCanvasView(context: Context) : View(context) {
             val endY = h - 22f
             touchX = startX
             touchY = startY
-            animateTurnXY(startX, startY, endX, endY, arcLift = h * 0.22f, commit = true, durationMs = 520L)
+            animateTurnXY(
+                startX,
+                startY,
+                endX,
+                endY,
+                arcLift = h * 0.22f,
+                commit = true,
+                durationMs = com.inkflow.reader.ui.theme.ReadifyMotionTokens.VisualPageTurnCurlTapMs,
+            )
         }
     }
 
@@ -338,6 +367,7 @@ class VisualPageCanvasView(context: Context) : View(context) {
             val centerX = width / 2f
             val leftRect = RectF(0f, 0f, centerX, drawHeight)
             val rightRect = RectF(centerX, 0f, width.toFloat(), drawHeight)
+            lastSpineX = SpineFlipGeometry.computeGutterSpineX(leftRect.right, rightRect.left)
 
             if (isRtlFlow) {
                 val first = spread.firstBitmap
@@ -370,13 +400,13 @@ class VisualPageCanvasView(context: Context) : View(context) {
             }
 
             if (settings.effectiveSpineShadow) {
-                drawCenterSpineShadow(canvas, centerX, drawHeight, density)
+                drawCenterSpineShadow(canvas, lastSpineX, drawHeight, density)
             } else if (settings.eInkMode) {
                 val div = Paint().apply {
                     color = Color.parseColor("#CCCCCC")
                     strokeWidth = 1f * density
                 }
-                canvas.drawLine(centerX, 0f, centerX, drawHeight, div)
+                canvas.drawLine(lastSpineX, 0f, lastSpineX, drawHeight, div)
             }
         }
 
@@ -549,7 +579,7 @@ class VisualPageCanvasView(context: Context) : View(context) {
                 if (isDragging && turnDirection != TurnDirection.NONE) {
                     touchX = event.x.coerceIn(0f, width.toFloat())
                     touchY = event.y.coerceIn(1f, height - 1f)
-                    if (settings.effectiveAnimation != PageTurnAnimation.NONE) invalidate()
+                    if (settings.effectiveAnimation != PageTurnAnimation.NONE && isMotionAllowed()) invalidate()
                 }
                 return true
             }
@@ -577,7 +607,7 @@ class VisualPageCanvasView(context: Context) : View(context) {
                     val flickedEnough = if (curlFromLeft) vx > 380f else vx < -380f
                     val shouldCommit = (event.actionMasked == MotionEvent.ACTION_UP) && (movedEnough || flickedEnough)
 
-                    if (settings.effectiveAnimation == PageTurnAnimation.NONE) {
+                    if (settings.effectiveAnimation == PageTurnAnimation.NONE || !isMotionAllowed()) {
                         val dir = turnDirection
                         resetTurnState()
                         if (shouldCommit) {
@@ -597,7 +627,9 @@ class VisualPageCanvasView(context: Context) : View(context) {
                             endX = endX, endY = touchY,
                             arcLift = 0f,
                             commit = shouldCommit,
-                            durationMs = (420L * remainRatio).toLong().coerceAtLeast(200L)
+                            durationMs = (com.inkflow.reader.ui.theme.ReadifyMotionTokens.PageTurnSlideDragMaxMs * remainRatio)
+                                .toLong()
+                                .coerceAtLeast(com.inkflow.reader.ui.theme.ReadifyMotionTokens.PageTurnSlideDragMinMs)
                         )
                     } else {
                         val fx = if (curlFromLeft) 0f else w
@@ -607,13 +639,28 @@ class VisualPageCanvasView(context: Context) : View(context) {
                         val endY = if (cornerY > 0f) height - 22f else 22f
                         val totalTravel = (w * 2.15f).coerceAtLeast(1f)
                         val remainRatio = (abs(endX - touchX) / totalTravel).coerceIn(0.45f, 1f)
-                        val dur = if (shouldCommit) (460L * remainRatio).toLong().coerceIn(260L, 480L) else 280L
+                        val dur = if (shouldCommit) {
+                            (com.inkflow.reader.ui.theme.ReadifyMotionTokens.PageTurnCurlCommitMaxMs * remainRatio)
+                                .toLong()
+                                .coerceIn(
+                                    com.inkflow.reader.ui.theme.ReadifyMotionTokens.PageTurnCurlCommitMinMs,
+                                    com.inkflow.reader.ui.theme.ReadifyMotionTokens.PageTurnCurlCommitMaxMs
+                                )
+                        } else {
+                            com.inkflow.reader.ui.theme.ReadifyMotionTokens.PageTurnCurlCancelMs
+                        }
+                        val dragProgress = (
+                            if (curlFromLeft) touchX / w.coerceAtLeast(1f)
+                            else (w - touchX) / w.coerceAtLeast(1f)
+                        ).coerceIn(0f, 1f)
                         animateTurnXY(
                             startX = touchX, startY = touchY,
                             endX = endX, endY = endY,
                             arcLift = 0f,
                             commit = shouldCommit,
-                            durationMs = dur
+                            durationMs = dur,
+                            startProgress = dragProgress,
+                            endProgress = if (shouldCommit) 1f else 0f
                         )
                     }
                 }
@@ -656,10 +703,13 @@ class VisualPageCanvasView(context: Context) : View(context) {
 
     private fun animateTurnXY(
         startX: Float, startY: Float, endX: Float, endY: Float,
-        arcLift: Float, commit: Boolean, durationMs: Long
+        arcLift: Float, commit: Boolean, durationMs: Long,
+        startProgress: Float = 0f,
+        endProgress: Float = if (commit) 1f else 0f
     ) {
         activeAnimator?.cancel()
         isAnimating = true
+        animFlipProgress = startProgress
         val dir = turnDirection
         val liftSign = if (cornerY > 0f) -1f else 1f
 
@@ -668,6 +718,7 @@ class VisualPageCanvasView(context: Context) : View(context) {
             interpolator = smoothTurnInterpolator
             addUpdateListener { anim ->
                 val p = anim.animatedValue as Float
+                animFlipProgress = startProgress + (endProgress - startProgress) * p
                 touchX = startX + (endX - startX) * p
                 val linearY = startY + (endY - startY) * p
                 touchY = linearY + liftSign * arcLift * sin(PI * p).toFloat()
@@ -695,6 +746,7 @@ class VisualPageCanvasView(context: Context) : View(context) {
     private fun resetTurnState() {
         isDragging = false
         isAnimating = false
+        animFlipProgress = 0f
         turnDirection = TurnDirection.NONE
         boundaryHitDir = TurnDirection.NONE
     }
@@ -714,7 +766,7 @@ class VisualPageCanvasView(context: Context) : View(context) {
             return
         }
 
-        if (turnDirection == TurnDirection.NONE || settings.effectiveAnimation == PageTurnAnimation.NONE) {
+        if (turnDirection == TurnDirection.NONE || settings.effectiveAnimation == PageTurnAnimation.NONE || !isMotionAllowed()) {
             canvas.drawBitmap(curBmp, 0f, 0f, null)
             return
         }
@@ -726,9 +778,135 @@ class VisualPageCanvasView(context: Context) : View(context) {
 
         when (settings.effectiveAnimation) {
             PageTurnAnimation.SLIDE -> drawSlideTransition(canvas, curBmp, tgtBmp)
-            PageTurnAnimation.SIMULATION -> drawRealisticBezierCurl(canvas, curBmp, tgtBmp)
+            PageTurnAnimation.SIMULATION -> {
+                if (isDualPage && settings.effectiveSpineShadow) {
+                    drawSpinePivotedFlip(canvas, curBmp, tgtBmp)
+                } else {
+                    drawRealisticBezierCurl(canvas, curBmp, tgtBmp)
+                }
+            }
             PageTurnAnimation.NONE -> canvas.drawBitmap(curBmp, 0f, 0f, null)
         }
+    }
+
+    /**
+     * Dual-page comic/PDF flip pivoted strictly on the book spine axis [lastSpineX] with continuous cast shadow.
+     */
+    private fun drawSpinePivotedFlip(canvas: Canvas, curBmp: Bitmap, tgtBmp: Bitmap) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val density = resources.displayMetrics.density
+        val fromLeft = isCurlFromLeftEdge(turnDirection)
+        val spineX = if (lastSpineX in 1f..(w - 1f)) lastSpineX else w / 2f
+        val rawProgress = if (isAnimating) {
+            animFlipProgress
+        } else {
+            if (fromLeft) touchX / w.coerceAtLeast(1f) else (w - touchX) / w.coerceAtLeast(1f)
+        }
+        val frame = SpineFlipGeometry.computeFrame(rawProgress, w, h, spineX, fromLeft)
+
+        if (!fromLeft) {
+            canvas.save()
+            canvas.clipRect(0f, 0f, frame.spineX, h)
+            canvas.drawBitmap(curBmp, 0f, 0f, null)
+            canvas.restore()
+
+            canvas.save()
+            canvas.clipRect(frame.spineX, 0f, w, h)
+            canvas.drawBitmap(tgtBmp, 0f, 0f, null)
+            canvas.restore()
+        } else {
+            canvas.save()
+            canvas.clipRect(0f, 0f, frame.spineX, h)
+            canvas.drawBitmap(tgtBmp, 0f, 0f, null)
+            canvas.restore()
+
+            canvas.save()
+            canvas.clipRect(frame.spineX, 0f, w, h)
+            canvas.drawBitmap(curBmp, 0f, 0f, null)
+            canvas.restore()
+        }
+
+        val shadowAlphaInt = (frame.castShadowAlpha * 255f).toInt().coerceIn(0, 220)
+        if (shadowAlphaInt > 0) {
+            val shadowW = frame.castShadowWidthPx
+            if (frame.isLeafOnRightSide) {
+                val endX = (frame.spineX + shadowW).coerceAtMost(w)
+                shadowPaint.shader = LinearGradient(
+                    frame.spineX, 0f, endX, 0f,
+                    Color.argb(shadowAlphaInt, 0, 0, 0),
+                    Color.TRANSPARENT,
+                    Shader.TileMode.CLAMP,
+                )
+                canvas.drawRect(frame.spineX, 0f, endX, h, shadowPaint)
+            } else {
+                val startX = (frame.spineX - shadowW).coerceAtLeast(0f)
+                shadowPaint.shader = LinearGradient(
+                    startX, 0f, frame.spineX, 0f,
+                    Color.TRANSPARENT,
+                    Color.argb(shadowAlphaInt, 0, 0, 0),
+                    Shader.TileMode.CLAMP,
+                )
+                canvas.drawRect(startX, 0f, frame.spineX, h, shadowPaint)
+            }
+        }
+
+        if (frame.leafWidthPx >= 1.5f) {
+            val leafBmp = if (!frame.showBackFace) curBmp else tgtBmp
+            if (frame.isLeafOnRightSide) {
+                srcPoly[0] = frame.spineX; srcPoly[1] = 0f
+                srcPoly[2] = w;            srcPoly[3] = 0f
+                srcPoly[4] = w;            srcPoly[5] = h
+                srcPoly[6] = frame.spineX; srcPoly[7] = h
+
+                dstPoly[0] = frame.spineX; dstPoly[1] = 0f
+                dstPoly[2] = frame.outerX; dstPoly[3] = frame.outerTopY
+                dstPoly[4] = frame.outerX; dstPoly[5] = frame.outerBottomY
+                dstPoly[6] = frame.spineX; dstPoly[7] = h
+            } else {
+                srcPoly[0] = 0f;           srcPoly[1] = 0f
+                srcPoly[2] = frame.spineX; srcPoly[3] = 0f
+                srcPoly[4] = frame.spineX; srcPoly[5] = h
+                srcPoly[6] = 0f;           srcPoly[7] = h
+
+                dstPoly[0] = frame.outerX; dstPoly[1] = frame.outerTopY
+                dstPoly[2] = frame.spineX; dstPoly[3] = 0f
+                dstPoly[4] = frame.spineX; dstPoly[5] = h
+                dstPoly[6] = frame.outerX; dstPoly[7] = frame.outerBottomY
+            }
+            flipMatrix.reset()
+            if (flipMatrix.setPolyToPoly(srcPoly, 0, dstPoly, 0, 4)) {
+                canvas.save()
+                val clipLeft = if (frame.isLeafOnRightSide) frame.spineX else frame.outerX
+                val clipRight = if (frame.isLeafOnRightSide) frame.outerX else frame.spineX
+                canvas.clipRect(clipLeft, 0f, clipRight, h)
+                canvas.drawBitmap(leafBmp, flipMatrix, backTintPaint.apply { alpha = 255 })
+                val leafShadeInt = (frame.leafShadeAlpha * 255f).toInt().coerceIn(0, 140)
+                if (leafShadeInt > 0) {
+                    shadowPaint.shader = if (frame.isLeafOnRightSide) {
+                        LinearGradient(
+                            frame.spineX, 0f, frame.outerX, 0f,
+                            Color.argb(leafShadeInt, 0, 0, 0),
+                            Color.TRANSPARENT,
+                            Shader.TileMode.CLAMP,
+                        )
+                    } else {
+                        LinearGradient(
+                            frame.outerX, 0f, frame.spineX, 0f,
+                            Color.TRANSPARENT,
+                            Color.argb(leafShadeInt, 0, 0, 0),
+                            Shader.TileMode.CLAMP,
+                        )
+                    }
+                    canvas.drawRect(clipLeft, 0f, clipRight, h, shadowPaint)
+                }
+                canvas.restore()
+            }
+        }
+
+        creasePaint.color = Color.argb((frame.creaseAlpha * 255f).toInt().coerceIn(0, 220), 0, 0, 0)
+        creasePaint.strokeWidth = 1.25f * density
+        canvas.drawLine(frame.spineX, 0f, frame.spineX, h, creasePaint)
     }
 
     private fun drawSlideTransition(canvas: Canvas, curBmp: Bitmap, tgtBmp: Bitmap) {

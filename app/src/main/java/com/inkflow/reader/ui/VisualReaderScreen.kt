@@ -63,9 +63,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -146,6 +153,14 @@ fun VisualReaderScreen(
     var toastMessage by remember { mutableStateOf<String?>(null) }
 
     var canvasViewRef by remember { mutableStateOf<VisualPageCanvasView?>(null) }
+    val rootFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    var sessionBrightness by remember(book.id) { mutableStateOf<Float?>(null) }
+    ApplySessionBrightnessEffect(brightness = sessionBrightness, eInkMode = settings.eInkMode)
+    LaunchedEffect(showSettingsSheet) {
+        if (!showSettingsSheet) {
+            runCatching { rootFocusRequester.requestFocus() }
+        }
+    }
 
     var hasExited by remember(book.id) { mutableStateOf(false) }
 
@@ -380,7 +395,12 @@ fun VisualReaderScreen(
     ) {
         val scheme = MaterialTheme.colorScheme
 
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .focusRequester(rootFocusRequester)
+                .focusable()
+        ) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
@@ -416,6 +436,7 @@ fun VisualReaderScreen(
                 },
             )
 
+            val showLoadingOverlay = com.inkflow.reader.ui.theme.rememberDelayedLoading(isLoading)
             if (isLoading) {
                 Box(
                     modifier = Modifier
@@ -423,13 +444,15 @@ fun VisualReaderScreen(
                         .background(loadingBg),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        ReadifyProgressIndicator(eInkLabel = "載入中")
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = if (book.format == BookFormat.CBR) "正在解壓漫畫檔…" else "正在開啟頁面…",
-                            color = loadingFg,
-                        )
+                    if (showLoadingOverlay) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            ReadifyProgressIndicator(eInkLabel = "載入中")
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = if (book.format == BookFormat.CBR) "正在解壓漫畫檔…" else "正在開啟頁面…",
+                                color = loadingFg,
+                            )
+                        }
                     }
                 }
             } else if (totalPages == 0) {
@@ -474,7 +497,7 @@ fun VisualReaderScreen(
             }
 
             if (showMenu && !showSettingsSheet) {
-                val barBg = if (eInk) Color.White else scheme.surface.copy(alpha = 0.97f)
+                val barBg = if (eInk) Color.White else scheme.surface
                 val barFg = if (eInk) Color.Black else scheme.onSurface
                 val barSubFg = if (eInk) Color(0xFF222222) else scheme.onSurfaceVariant
 
@@ -773,6 +796,8 @@ fun VisualReaderScreen(
                     },
                     isVerticalScrollMode = null,
                     onToggleVerticalScrollMode = null,
+                    sessionBrightness = sessionBrightness,
+                    onSessionBrightnessChange = { sessionBrightness = it },
                     onDismiss = {
                         showSettingsSheet = false
                         showQuickChips = false
@@ -807,10 +832,16 @@ internal fun ComicReaderSettingsSheet(
     onSwitchToPdfReflow: (() -> Unit)?,
     isVerticalScrollMode: Boolean?,
     onToggleVerticalScrollMode: ((Boolean) -> Unit)?,
+    sessionBrightness: Float? = null,
+    onSessionBrightnessChange: ((Float?) -> Unit)? = null,
     onDismiss: () -> Unit,
     onOutsideTap: ((Offset) -> Unit)? = null,
 ) {
     val systemDark = isSystemInDarkTheme()
+    val panelFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { panelFocusRequester.requestFocus() }
+    }
     ReadifyReaderTheme(
         readerTheme = settings.theme,
         eInkMode = settings.eInkMode,
@@ -858,6 +889,14 @@ internal fun ComicReaderSettingsSheet(
                     .fillMaxWidth()
                     .widthIn(max = 640.dp)
                     .heightIn(max = 480.dp)
+                    .focusRequester(panelFocusRequester)
+                    .focusable()
+                    .onPreviewKeyEvent { evt ->
+                        if (evt.type == KeyEventType.KeyDown && evt.key == Key.Escape) {
+                            onDismiss()
+                            true
+                        } else false
+                    }
                     .pointerInput(Unit) {
                         detectTapGestures { /* consume taps inside adjustment panel */ }
                     },
@@ -1025,6 +1064,13 @@ internal fun ComicReaderSettingsSheet(
                 ) {
                     Text("電子紙（E-Ink）高對比模式（純黑白、零動畫）", modifier = Modifier.weight(1f))
                     Switch(checked = settings.eInkMode, onCheckedChange = { toggleEInkCleanly(it) })
+                }
+
+                if (!eInk && onSessionBrightnessChange != null) {
+                    SessionBrightnessControlRow(
+                        brightness = sessionBrightness,
+                        onBrightnessChange = onSessionBrightnessChange,
+                    )
                 }
 
                 Row(

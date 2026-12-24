@@ -83,6 +83,8 @@ fun UnifiedComicReaderScreen(
     val density = LocalDensity.current.density
     val systemDark = isSystemInDarkTheme()
     val focusRequester = remember { FocusRequester() }
+    val panelFocusRequester = remember { FocusRequester() }
+    var sessionDimLevel by remember(input) { mutableFloatStateOf(1f) }
 
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var isLoading by remember(input) { mutableStateOf(true) }
@@ -114,6 +116,13 @@ fun UnifiedComicReaderScreen(
 
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
+    }
+    LaunchedEffect(showMenuOverlay) {
+        if (showMenuOverlay) {
+            runCatching { panelFocusRequester.requestFocus() }
+        } else {
+            runCatching { focusRequester.requestFocus() }
+        }
     }
 
     DisposableEffect(input) {
@@ -406,10 +415,13 @@ fun UnifiedComicReaderScreen(
             val isWideInspectorLayout = winWidth >= 700.dp
             val isCompactWindow = winWidth < 520.dp
 
+            val showLoadingOverlay = rememberDelayedLoading(isLoading)
             when {
                 isLoading -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        ReadifyLoadingIndicator(label = "正在載入漫畫頁面…")
+                    if (showLoadingOverlay) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            ReadifyLoadingIndicator(label = "正在載入漫畫頁面…")
+                        }
                     }
                 }
                 loadError != null -> {
@@ -545,6 +557,9 @@ fun UnifiedComicReaderScreen(
                         pageBackColor = Color(resolvedTheme.pageBackColor),
                         isRtlDirection = effectiveRtl,
                         tapZones = activeTapZones,
+                        isDualPage = isDualPage && secondIdx != null,
+                        showSpineShadow = settings.effectiveSpineShadow,
+                        spineFractionX = 0.5f,
                         gestureEnabled = !showMenuOverlay && !isZoomed,
                         enableWheelTurn = !showMenuOverlay && !isZoomed,
                         onPrevPage = ::goPrev,
@@ -648,18 +663,55 @@ fun UnifiedComicReaderScreen(
             }
 
             // Subtle Top-Edge Mouse Hover Affordance
-            AnimatedVisibility(
-                visible = !eInk && !showMenuOverlay && isCursorNearTopEdge,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
-            ) {
+            if (LocalAnimationsEnabled.current) {
+                AnimatedVisibility(
+                    visible = !eInk && !showMenuOverlay && isCursorNearTopEdge,
+                    enter = fadeIn(androidx.compose.animation.core.tween(ReadifyMotionTokens.PanelToggleMs)),
+                    exit = fadeOut(androidx.compose.animation.core.tween(ReadifyMotionTokens.PanelToggleMs)),
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = cs.surface,
+                        tonalElevation = 4.dp,
+                        shadowElevation = 6.dp,
+                        border = BorderStroke(1.dp, cs.outlineVariant)
+                    ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        TextButton(
+                            onClick = onBack,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(28.dp).pointerHoverIcon(PointerIcon.Hand)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("返回", fontSize = 12.sp)
+                        }
+                        VerticalDivider(modifier = Modifier.height(14.dp))
+                        TextButton(
+                            onClick = { showMenuOverlay = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(28.dp).pointerHoverIcon(PointerIcon.Hand)
+                        ) {
+                            Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("漫畫閱讀選單", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+            } else if (!eInk && !showMenuOverlay && isCursorNearTopEdge) {
                 Surface(
                     shape = CircleShape,
-                    color = cs.surface.copy(alpha = 0.94f),
+                    color = cs.surface,
                     tonalElevation = 4.dp,
                     shadowElevation = 6.dp,
-                    border = BorderStroke(1.dp, cs.outlineVariant)
+                    border = BorderStroke(1.dp, cs.outlineVariant),
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -716,11 +768,14 @@ fun UnifiedComicReaderScreen(
                 )
 
                 Column(
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .focusRequester(panelFocusRequester)
+                        .focusable()
                 ) {
                     // Top HUD Header
                     Surface(
-                        color = if (eInk) Color.White else cs.surface.copy(alpha = 0.97f),
+                        color = if (eInk) Color.White else cs.surface,
                         tonalElevation = if (eInk) 0.dp else 3.dp,
                         shadowElevation = if (eInk) 0.dp else 4.dp,
                         modifier = Modifier
@@ -859,7 +914,7 @@ fun UnifiedComicReaderScreen(
                             Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                                 Surface(
                                     shape = RoundedCornerShape(if (eInk) 8.dp else 18.dp),
-                                    color = if (eInk) Color.White else cs.surface.copy(alpha = 0.96f),
+                                    color = if (eInk) Color.White else cs.surface,
                                     tonalElevation = if (eInk) 0.dp else 6.dp,
                                     shadowElevation = if (eInk) 0.dp else 10.dp,
                                     border = BorderStroke(
@@ -899,7 +954,7 @@ fun UnifiedComicReaderScreen(
 
                             if (showRightInspector) {
                                 Surface(
-                                    color = if (eInk) Color.White else cs.surface.copy(alpha = 0.98f),
+                                    color = if (eInk) Color.White else cs.surface,
                                     tonalElevation = if (eInk) 0.dp else 4.dp,
                                     shadowElevation = if (eInk) 0.dp else 10.dp,
                                     modifier = Modifier
@@ -917,6 +972,8 @@ fun UnifiedComicReaderScreen(
                                             isPdf = isPdf,
                                             isWebtoonStripMode = isWebtoonStripMode,
                                             zoomScale = zoomScale,
+                                            sessionDimLevel = sessionDimLevel,
+                                            onSessionDimChange = { sessionDimLevel = it },
                                             onToggleWebtoon = {
                                                 isWebtoonStripMode = !isWebtoonStripMode
                                                 zoomScale = 1f
@@ -995,6 +1052,8 @@ fun UnifiedComicReaderScreen(
                                     isPdf = isPdf,
                                     isWebtoonStripMode = isWebtoonStripMode,
                                     zoomScale = zoomScale,
+                                    sessionDimLevel = sessionDimLevel,
+                                    onSessionDimChange = { sessionDimLevel = it },
                                     onToggleWebtoon = {
                                         isWebtoonStripMode = !isWebtoonStripMode
                                         zoomScale = 1f
@@ -1048,6 +1107,14 @@ fun UnifiedComicReaderScreen(
                         fontWeight = FontWeight.Medium
                     )
                 }
+            }
+
+            if (!eInk && sessionDimLevel < 0.999f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = (1f - sessionDimLevel) * 0.55f))
+                )
             }
         }
 
@@ -1300,6 +1367,8 @@ private fun ComicInspectorContent(
     isPdf: Boolean,
     isWebtoonStripMode: Boolean,
     zoomScale: Float,
+    sessionDimLevel: Float = 1f,
+    onSessionDimChange: (Float) -> Unit = {},
     onToggleWebtoon: () -> Unit,
     onZoomChange: (Float) -> Unit,
     onUpdateSettings: (ReaderSettings) -> Unit,
@@ -1322,6 +1391,26 @@ private fun ComicInspectorContent(
                 settings = settings,
                 onUpdateSettings = onUpdateSettings
             )
+
+            if (!eInk) {
+                SettingStepperSliderRow(
+                    label = "閱讀調光（離開還原）",
+                    valueText = "${(sessionDimLevel * 100f).roundToInt()}%",
+                    value = sessionDimLevel,
+                    valueRange = 0.45f..1f,
+                    stepDelta = 0.05f,
+                    onValueChange = { onSessionDimChange(it.coerceIn(0.45f, 1f)) },
+                    trailingHeader = {
+                        if (sessionDimLevel < 0.999f) {
+                            TextButton(
+                                onClick = { onSessionDimChange(1f) },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                modifier = Modifier.height(24.dp).pointerHoverIcon(PointerIcon.Hand)
+                            ) { Text("100%", fontSize = 11.sp) }
+                        }
+                    }
+                )
+            }
 
             SettingStepperSliderRow(
                 label = "畫面縮放比例",
