@@ -29,7 +29,7 @@ import kotlin.concurrent.thread
  */
 class SyncOverwriteWindowTests {
 
-    private class FakeCloud(private val root: File) : CloudStorageClient {
+    internal class FakeCloud(private val root: File) : CloudStorageClient {
         var duringStateDownload: (() -> Unit)? = null
 
         override val providerType: CloudProviderType = CloudProviderType.WEBDAV
@@ -80,7 +80,7 @@ class SyncOverwriteWindowTests {
         fun bookFiles(): Set<String> = File(root, "books").list().orEmpty().toSet()
     }
 
-    private class Device(private val root: File, name: String, private val cloud: FakeCloud) {
+    internal class Device(private val root: File, name: String, private val cloud: FakeCloud) {
         val dataDir = File(root, "${name}_data").apply { mkdirs() }
         val repo = AppRepository(
             dataDir,
@@ -227,14 +227,19 @@ class SyncOverwriteWindowTests {
         val filesBefore = cloud.bookFiles()
         val shelfFile = File(device.dataDir, "bookshelf.json")
 
-        cloud.duringStateDownload = { shelfFile.writeText("[{\"id\":", Charsets.UTF_8) }
+        // Empty because the file and every backup are unreadable, not because the books were deleted.
+        cloud.duringStateDownload = {
+            device.dataDir.listFiles { f -> f.name.startsWith("bookshelf.json.bak") }!!.forEach { it.delete() }
+            shelfFile.writeText("[{\"id\":", Charsets.UTF_8)
+        }
         val result = device.trySync()
 
         assertAll(
             { assertTrue(result.isFailure, "應中止同步並回報失敗") },
             { assertArrayEquals(stateBefore, cloud.stateBytes(), "雲端紀錄不應改變") },
             { assertEquals(filesBefore, cloud.bookFiles(), "雲端書檔不應改變") },
-            { assertEquals("[{\"id\":", shelfFile.readText(Charsets.UTF_8), "本機書架檔不應被寫入") },
+            { assertFalse(shelfFile.exists(), "同步不應寫出新的書架檔") },
+            { assertEquals(listOf("[{\"id\":"), corruptCopies(device.dataDir, "bookshelf.json"), "損壞的書架檔應另存") },
         )
     }
 
@@ -297,7 +302,10 @@ class SyncOverwriteWindowTests {
         )
     }
 
-    private companion object {
+    internal companion object {
+        fun corruptCopies(dir: File, name: String): List<String> =
+            dir.listFiles { f -> f.name.startsWith("$name.corrupt-") }!!.map { it.readText(Charsets.UTF_8) }
+
         val CONFIG = CloudSyncConfig(
             activeProvider = CloudProviderType.WEBDAV,
             syncBookFiles = true,

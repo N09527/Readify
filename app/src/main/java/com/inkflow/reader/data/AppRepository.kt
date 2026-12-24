@@ -6,6 +6,7 @@ import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.provider.Settings
+import com.inkflow.reader.extensions.OnlineLibraryRepository
 import com.inkflow.reader.model.*
 import com.inkflow.reader.parser.BookParser
 import com.inkflow.reader.parser.NaturalSort
@@ -104,14 +105,38 @@ class AppRepository(private val context: Context) {
             .distinct()
     }
 
+    // ---------------- State Files ----------------
+
+    /** One damaged record costs only itself. Throws if none is usable, so that the backup is used. */
+    private fun <T> parseRecords(text: String, parse: (JSONObject) -> T): SafeJsonFile.Parsed<List<T>> {
+        val arr = JSONArray(text)
+        val records = (0 until arr.length()).mapNotNull { i -> runCatching { parse(arr.getJSONObject(i)) }.getOrNull() }
+        check(records.isNotEmpty() || arr.length() == 0) { "no usable record" }
+        return SafeJsonFile.Parsed(records, skippedRecords = records.size < arr.length())
+    }
+
+    /** Throws if any file a sync reads and writes is unreadable. Call right after reading them. */
+    private fun requireStateReadable(onlineRepo: OnlineLibraryRepository) {
+        val paused = listOf(booksJsonFile, bookmarksJsonFile, syncMetaFile).any(SafeJsonFile::isPaused)
+        if (paused || onlineRepo.isWritePaused) throw StoragePausedException()
+    }
+
+    /** Reads every file a sync works on and throws if one of them is unreadable. */
+    fun checkStateReadable(onlineRepo: OnlineLibraryRepository) {
+        onlineRepo.getAllWorks()
+        synchronized(ioLock) {
+            loadBooks()
+            loadAllBookmarksPublic()
+            loadSyncMetaJson()
+            requireStateReadable(onlineRepo)
+        }
+    }
+
     // ---------------- Bookshelf ----------------
 
     fun loadBooks(): List<BookItem> = synchronized(ioLock) {
-        if (!booksJsonFile.exists()) return emptyList()
-        return runCatching {
-            val arr = JSONArray(booksJsonFile.readText())
-            (0 until arr.length()).map { i ->
-                val obj = arr.getJSONObject(i)
+        SafeJsonFile.read(booksJsonFile, emptyList(), StorageHealth.reporter("書架"), { text ->
+            parseRecords(text) { obj ->
                 val fmt = runCatching { BookFormat.valueOf(obj.optString("format", "TXT")) }
                     .getOrDefault(BookFormat.TXT)
                 val defaultContentType = when (fmt) {
@@ -163,8 +188,8 @@ class AppRepository(private val context: Context) {
                     isRead = isRead,
                     hasStartedReading = hasStarted
                 )
-            }.filter { it.format == BookFormat.ONLINE || File(it.localPath).exists() }
-        }.getOrDefault(emptyList())
+            }
+        }).filter { it.format == BookFormat.ONLINE || File(it.localPath).exists() }
     }
 
     fun saveBooks(books: List<BookItem>) = synchronized(ioLock) {
@@ -281,6 +306,8 @@ class AppRepository(private val context: Context) {
 
         val normTargetFolder = FolderPaths.normalize(targetFolderPath)
         val currentBooks = loadBooks().toMutableList()
+        // Importing copies files for minutes; saving that list later would drop the unread shelf.
+        if (SafeJsonFile.isPaused(booksJsonFile)) return@withContext BatchImportResult(0, 0, 0, uris.size)
         var imported = 0
         var skippedDup = 0
         var unsupported = 0
@@ -366,6 +393,8 @@ class AppRepository(private val context: Context) {
         candidates.sortWith(compareBy(NaturalSort.COMPARATOR) { it.relativePath })
 
         val currentBooks = loadBooks().toMutableList()
+        // Importing copies files for minutes; saving that list later would drop the unread shelf.
+        if (SafeJsonFile.isPaused(booksJsonFile)) return@withContext BatchImportResult(0, 0, 0, candidates.size)
         val touchedFolders = mutableSetOf<String>()
         if (baseFolderPath.isNotEmpty()) touchedFolders.add(baseFolderPath)
         var imported = 0
@@ -956,11 +985,8 @@ class AppRepository(private val context: Context) {
     // ---------------- Bookmarks ----------------
 
     fun loadAllBookmarksPublic(): List<BookmarkItem> = synchronized(ioLock) {
-        if (!bookmarksJsonFile.exists()) return emptyList()
-        return runCatching {
-            val arr = JSONArray(bookmarksJsonFile.readText())
-            (0 until arr.length()).map { i ->
-                val obj = arr.getJSONObject(i)
+        SafeJsonFile.read(bookmarksJsonFile, emptyList(), StorageHealth.reporter("書籤"), { text ->
+            parseRecords(text) { obj ->
                 BookmarkItem(
                     id = obj.getString("id"),
                     bookId = obj.getString("bookId"),
@@ -971,7 +997,7 @@ class AppRepository(private val context: Context) {
                     createdAt = obj.optLong("createdAt", System.currentTimeMillis())
                 )
             }
-        }.getOrDefault(emptyList())
+        })
     }
 
     fun saveAllBookmarksPublic(items: List<BookmarkItem>) = synchronized(ioLock) {
@@ -1009,10 +1035,10 @@ class AppRepository(private val context: Context) {
 
     // ---------------- Sync Metadata (Tombstones & Settings Timestamp) ----------------
 
-    private fun loadSyncMetaJson(): JSONObject {
-        if (!syncMetaFile.exists()) return JSONObject()
-        return runCatching { JSONObject(syncMetaFile.readText()) }.getOrDefault(JSONObject())
-    }
+    private fun loadSyncMetaJson(): JSONObject =
+        SafeJsonFile.read(syncMetaFile, JSONObject(), StorageHealth.reporter("刪除紀錄與資料夾"), { text ->
+            SafeJsonFile.Parsed(JSONObject(text))
+        })
 
     private fun saveSyncMetaJson(obj: JSONObject) {
         SafeJsonFile.write(syncMetaFile, obj.toString(2))

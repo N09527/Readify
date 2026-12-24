@@ -29,6 +29,7 @@ import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.inkflow.reader.data.AppRepository
+import com.inkflow.reader.data.ReadingProgressSaver
 import com.inkflow.reader.desktop.ui.*
 import com.inkflow.reader.desktop.ui.extensions.ExtensionsHubScreen
 import com.inkflow.reader.desktop.ui.extensions.OnlineWorkScreen
@@ -78,6 +79,8 @@ fun main(args: Array<String>) {
     val onlineRepository = OnlineLibraryRepository.getInstance()
     val syncCoordinator = CloudSyncCoordinator.getInstance(repository)
     val syncManager = syncCoordinator.syncManager
+    // Covers closing the window, logging off and being told to quit: progress still queued is written first.
+    Runtime.getRuntime().addShutdownHook(Thread { ReadingProgressSaver.flush() })
 
     val initialCliFiles = args.map { File(it) }.filter { it.exists() }
 
@@ -144,6 +147,8 @@ fun main(args: Array<String>) {
         var isDragHovering by remember { mutableStateOf(false) }
 
         fun reloadShelfState() {
+            // Leaving a reader comes through here, and so does the sync that follows it.
+            ReadingProgressSaver.flush()
             books = repository.loadBooks()
             savedFolders = repository.loadSavedFolders()
         }
@@ -471,7 +476,9 @@ fun main(args: Array<String>) {
                                         settings = settings,
                                         onUpdateSettings = ::updateAndSaveSettings,
                                         onSaveOnlineProgress = { wk, chUrl, pg, count ->
-                                            onlineRepository.saveChapterProgress(wk, chUrl, pg, count, repository)
+                                            ReadingProgressSaver.submit {
+                                                onlineRepository.saveChapterProgress(wk, chUrl, pg, count, repository)
+                                            }
                                         },
                                         onSwitchOnlineChapter = { nextChapter ->
                                             val savedPg = freshWork.chapterProgress[nextChapter.url]?.takeIf { !it.read }?.lastPageRead ?: 0
@@ -492,7 +499,9 @@ fun main(args: Array<String>) {
                                         settings = settings,
                                         onUpdateSettings = ::updateAndSaveSettings,
                                         onSaveLocalProgress = { pg, frac ->
-                                            repository.updateVisualBookProgress(targetBook.id, pg, frac)
+                                            ReadingProgressSaver.submit {
+                                                repository.updateVisualBookProgress(targetBook.id, pg, frac)
+                                            }
                                         },
                                         onSwitchPdfToReflow = if (targetBook.format == BookFormat.PDF) {
                                             { updateAndSaveSettings(settings.copy(pdfReflowMode = true)) }
@@ -665,6 +674,8 @@ fun main(args: Array<String>) {
                                 }
                             }
                         }
+
+                        StorageNoticeBar(modifier = Modifier.align(Alignment.BottomCenter))
 
                         // Interactive Drag-and-Drop Overlay
                         if (isDragHovering) {

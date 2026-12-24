@@ -3,6 +3,7 @@ package com.inkflow.reader.extensions
 import com.inkflow.reader.data.AppRepository
 import com.inkflow.reader.data.DesktopPaths
 import com.inkflow.reader.data.SafeJsonFile
+import com.inkflow.reader.data.StorageHealth
 import com.inkflow.reader.model.BookContentType
 import com.inkflow.reader.model.BookFormat
 import com.inkflow.reader.model.BookItem
@@ -13,6 +14,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import java.io.File
 
 @Serializable
@@ -51,18 +55,49 @@ class OnlineLibraryRepository private constructor(private val stateFile: File) {
         loadFromDisk()
     }
 
+    /** Writes are paused because the file could not be read; what is in memory is incomplete. */
+    val isWritePaused: Boolean get() = SafeJsonFile.isPaused(stateFile)
+
+    val replacementCount: Int get() = SafeJsonFile.replacementCount(stateFile)
+
     private fun loadFromDisk() {
         synchronized(lock) {
-            if (!stateFile.exists()) return@synchronized
-            runCatching {
-                val decoded = json.decodeFromString<OnlineLibraryDiskState>(stateFile.readText(Charsets.UTF_8))
-                _worksFlow.value = decoded.works.associateBy { it.workKey }
-                deletedWorkKeys = decoded.deletedWorkKeys
+            val disk = SafeJsonFile.read(stateFile, OnlineLibraryDiskState(), StorageHealth.reporter("線上作品"), ::parse)
+            // Memory is empty here, or holds what the user did while the file was unreadable.
+            val merged = disk.works.associateBy { it.workKey }.toMutableMap()
+            for ((key, work) in _worksFlow.value) {
+                val progress = merged[key]?.chapterProgress.orEmpty() + work.chapterProgress
+                merged[key] = work.copy(chapterProgress = progress)
             }
+            val addedAgain = _worksFlow.value.values.filter { it.inShelf }.map { it.syncKey }.toSet()
+            deletedWorkKeys = disk.deletedWorkKeys - addedAgain + deletedWorkKeys
+            _worksFlow.value = merged
         }
     }
 
+    /** One damaged work costs only itself. Throws if none is usable, so that the backup is used. */
+    private fun parse(text: String): SafeJsonFile.Parsed<OnlineLibraryDiskState> {
+        val root = json.parseToJsonElement(text).jsonObject
+        val records = root["works"]?.jsonArray.orEmpty()
+        val works = records.mapNotNull { runCatching { json.decodeFromJsonElement<OnlineWorkRecord>(it) }.getOrNull() }
+        check(works.isNotEmpty() || records.isEmpty()) { "no usable record" }
+        val deleted = root["deletedWorkKeys"]?.let { json.decodeFromJsonElement<Set<String>>(it) }.orEmpty()
+        return SafeJsonFile.Parsed(OnlineLibraryDiskState(works, deleted), skippedRecords = works.size < records.size)
+    }
+
+    /** This file is only read once per start, so a paused one needs its own retry. */
+    private fun retryIfPausedLocked() {
+        if (!isWritePaused) return
+        loadFromDisk()
+        if (!isWritePaused) writeToDiskLocked()
+    }
+
     private fun saveToDiskLocked() {
+        retryIfPausedLocked()
+        writeToDiskLocked()
+    }
+
+    private fun writeToDiskLocked() {
         runCatching {
             val payload = OnlineLibraryDiskState(
                 works = _worksFlow.value.values.sortedBy { it.workKey },
@@ -75,7 +110,10 @@ class OnlineLibraryRepository private constructor(private val stateFile: File) {
     /** Runs [block] under the library lock. Take this before AppRepository's file lock, never after. */
     fun <T> withLibraryLock(block: () -> T): T = synchronized(lock, block)
 
-    fun getAllWorks(): List<OnlineWorkRecord> = synchronized(lock) { _worksFlow.value.values.toList() }
+    fun getAllWorks(): List<OnlineWorkRecord> = synchronized(lock) {
+        retryIfPausedLocked()
+        _worksFlow.value.values.toList()
+    }
 
     fun getDeletedWorkKeys(): Set<String> = synchronized(lock) { deletedWorkKeys }
 
@@ -295,6 +333,9 @@ class OnlineLibraryRepository private constructor(private val stateFile: File) {
     }
 
     fun reconcileAllWithBookshelf(appRepository: AppRepository) = synchronized(lock) {
+        retryIfPausedLocked()
+        // Not knowing the works must not look like having none, or the shelf would lose them.
+        if (isWritePaused) return
         val currentBooks = appRepository.loadBooks()
         val nonOnlineBooks = currentBooks.filter { it.format != BookFormat.ONLINE }
         val existingOnlineById = currentBooks.filter { it.format == BookFormat.ONLINE }.associateBy { it.id }

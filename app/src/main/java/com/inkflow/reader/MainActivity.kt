@@ -19,8 +19,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -58,6 +60,7 @@ import com.inkflow.reader.ui.BookshelfScreen
 import com.inkflow.reader.ui.CloudSyncScreen
 import com.inkflow.reader.ui.ReaderScreen
 import com.inkflow.reader.ui.ReaderVolumeController
+import com.inkflow.reader.ui.StorageNoticeBar
 import com.inkflow.reader.ui.VisualReaderScreen
 import com.inkflow.reader.ui.extensions.ExtensionsHubScreen
 import com.inkflow.reader.ui.extensions.OnlineReaderScreen
@@ -754,6 +757,10 @@ class MainActivity : ComponentActivity() {
                     }
                         }
                     }
+                }
+
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                    StorageNoticeBar(modifier = Modifier.navigationBarsPadding())
                 }
 
                 if (isOpeningBook) {

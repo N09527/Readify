@@ -19,6 +19,8 @@ data class LocalSyncSnapshot(
     val deletedFolders: Map<String, Long> = emptyMap(),
     val onlineWorks: List<OnlineWorkRecord> = emptyList(),
     val deletedOnlineKeys: Set<String> = emptySet(),
+    /** Changes when a file was damaged and had to be restored, so its content may be older. */
+    val replacementCount: Int = 0,
 )
 
 class SyncCommitAbortedException(message: String) : IllegalStateException(message)
