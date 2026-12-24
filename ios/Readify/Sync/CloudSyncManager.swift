@@ -33,15 +33,19 @@ final class CloudSyncManager {
     private static let extApkCloudPrefix = "_ext_"
 
     private let repository: AppRepository
+    /// Lets tests supply a fake cloud; nil uses the configured provider.
+    private let clientFactory: ((CloudSyncConfig) -> CloudStorageClient)?
 
-    init(repository: AppRepository) {
+    init(repository: AppRepository, clientFactory: ((CloudSyncConfig) -> CloudStorageClient)? = nil) {
         self.repository = repository
+        self.clientFactory = clientFactory
     }
 
     func createClient(
         config: CloudSyncConfig,
         onConfigUpdated: @escaping @Sendable (CloudSyncConfig) -> Void
     ) -> CloudStorageClient {
+        if let clientFactory { return clientFactory(config) }
         let repo = repository
         switch config.activeProvider {
         case .WEBDAV:

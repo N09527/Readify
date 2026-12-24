@@ -35,6 +35,9 @@ targets:
   Readify:
     type: application
     platform: iOS
+    scheme:
+      testTargets:
+        - ReadifyTests
     deploymentTarget: "16.0"
     sources:
       - path: Readify
@@ -82,3 +85,17 @@ targets:
         product: Unrar
       - package: OpenCCSwift
         product: OpenCCSwift
+  ReadifyTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: ReadifyTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.inkflow.reader.tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
+        IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    dependencies:
+      - target: Readify
