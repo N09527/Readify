@@ -222,6 +222,14 @@ fun CloudSyncScreen(
                             }
                         }
 
+                        bgSyncState.corruptStateProvider?.takeIf { it == config.activeProvider }?.let { provider ->
+                            CloudStateRepairCard(
+                                provider = provider,
+                                enabled = !isBusy && !bgSyncState.isSyncing,
+                                onRebuild = syncCoordinator::rebuildCorruptCloudState
+                            )
+                        }
+
                         // Hero Card: Top Connection Status + Primary "立即雙向同步" CTA
                         val isConfigured = config.isActiveProviderConfigured
                         Surface(

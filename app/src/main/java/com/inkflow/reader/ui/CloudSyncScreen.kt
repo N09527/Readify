@@ -451,6 +451,19 @@ fun CloudSyncScreen(
                     }
                 }
 
+                bgSyncState.corruptStateProvider?.takeIf { it == config.activeProvider }?.let { provider ->
+                    CloudStateRepairCard(
+                        provider = provider,
+                        enabled = !isBusy,
+                        onRebuild = {
+                            OAuthPkceHelper.clearFinishedState()
+                            statusMessage = null
+                            statusIsError = false
+                            syncCoordinator.rebuildCorruptCloudState()
+                        },
+                    )
+                }
+
                 // ---------------- Live Status Banner ----------------
                 if (effectiveStatusMessage != null) {
                     Surface(

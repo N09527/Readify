@@ -82,6 +82,25 @@ class CloudSyncManager(
         syncBookFilesOverride: Boolean? = null,
         onConfigUpdated: (CloudSyncConfig) -> Unit,
         onProgress: suspend (String) -> Unit
+    ): Result<SyncReport> = runSync(config, syncBookFilesOverride, false, onConfigUpdated, onProgress)
+
+    /**
+     * Rebuilds a corrupt cloud sync state from this device, keeping the damaged file under a new name. Changes from
+     * other devices that never reached this one can be lost, so call this only after the user has confirmed.
+     * If the state turns out to be readable, this is an ordinary sync.
+     */
+    suspend fun rebuildCorruptCloudState(
+        config: CloudSyncConfig,
+        onConfigUpdated: (CloudSyncConfig) -> Unit,
+        onProgress: suspend (String) -> Unit
+    ): Result<SyncReport> = runSync(config, null, true, onConfigUpdated, onProgress)
+
+    private suspend fun runSync(
+        config: CloudSyncConfig,
+        syncBookFilesOverride: Boolean?,
+        rebuildCorruptState: Boolean,
+        onConfigUpdated: (CloudSyncConfig) -> Unit,
+        onProgress: suspend (String) -> Unit
     ): Result<SyncReport> = withContext(Dispatchers.IO) {
         syncMutex.withLock {
             runCatching {
@@ -124,14 +143,25 @@ class CloudSyncManager(
                 onProgress("正在下載雲端同步紀錄 ($STATE_FILE)…")
                 val remoteStateBytes = client.downloadBytes(STATE_FILE).getOrThrow()
                 // null means the file does not exist (first sync). A file that exists but cannot be parsed must
-                // stop here: continuing would overwrite the cloud record with this device's data.
+                // stop here: continuing would overwrite the cloud record with this device's data. Only when the user
+                // asked for a rebuild is it backed up and then treated as missing.
+                var damagedState: ByteArray? = null
                 val remoteJson = remoteStateBytes?.let { bytes ->
                     runCatching { JSONObject(String(bytes, Charsets.UTF_8)) }.getOrElse { cause ->
-                        throw IllegalStateException(
-                            "雲端同步紀錄 ($STATE_FILE) 損壞或下載不完整，無法解析；已中止同步，未寫入本機與雲端，請稍後再試",
-                            cause
-                        )
+                        if (!rebuildCorruptState) {
+                            throw CorruptCloudStateException(
+                                "雲端同步紀錄 ($STATE_FILE) 損壞或下載不完整，無法解析；已中止同步，未寫入本機與雲端。" +
+                                    "請稍後再試；若持續發生，可在雲端同步畫面重建雲端狀態",
+                                cause
+                            )
+                        }
+                        damagedState = bytes
+                        null
                     }
+                }
+                val corruptStateBackup = damagedState?.let { damaged ->
+                    onProgress("正在備份損壞的雲端同步紀錄…")
+                    CloudStateRepair.backUp(client, STATE_FILE, damaged)
                 }
 
                 val remoteSupportsFolders = remoteJson?.let {
@@ -473,11 +503,17 @@ class CloudSyncManager(
                     settingsUpdatedAtMs = effectiveSettingsUpdatedAt,
                     extensionsBackup = mergedExtensionsObj
                 )
-                client.uploadBytes(
-                    remotePath = STATE_FILE,
-                    data = statePayload.toString(2).toByteArray(Charsets.UTF_8),
-                    contentType = "application/json; charset=utf-8"
-                ).getOrThrow()
+                val stateBytes = statePayload.toString(2).toByteArray(Charsets.UTF_8)
+                val damaged = damagedState
+                if (damaged != null) {
+                    CloudStateRepair.replaceState(client, STATE_FILE, damaged, stateBytes)
+                } else {
+                    client.uploadBytes(
+                        remotePath = STATE_FILE,
+                        data = stateBytes,
+                        contentType = "application/json; charset=utf-8"
+                    ).getOrThrow()
+                }
 
                 if (effectiveSyncBookFiles) {
                     val expectedLiveBookFiles = allRemoteRecords.flatMap { r ->
@@ -531,7 +567,8 @@ class CloudSyncManager(
                     mergedBookmarksCount = committed.bookmarks.size,
                     settingsSynced = settingsSynced || config.syncReaderSettings,
                     extensionsSynced = config.syncExtensions,
-                    errors = errors
+                    errors = errors,
+                    corruptStateBackup = corruptStateBackup
                 )
 
                 val refreshedCfg = repository.loadCloudSyncConfig().copy(
