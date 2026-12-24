@@ -189,7 +189,7 @@ class AppRepository(
                 put("hasStartedReading", b.hasStartedReading)
             })
         }
-        booksJsonFile.writeText(arr.toString(2), Charsets.UTF_8)
+        SafeJsonFile.write(booksJsonFile, arr.toString(2))
     }
 
     fun resolveSupportedFormat(fileName: String): BookFormat? {
@@ -818,7 +818,7 @@ class AppRepository(
                 put("createdAt", bm.createdAt)
             })
         }
-        bookmarksJsonFile.writeText(arr.toString(2), Charsets.UTF_8)
+        SafeJsonFile.write(bookmarksJsonFile, arr.toString(2))
     }
 
     fun loadBookmarksForBook(bookId: String): List<BookmarkItem> =
@@ -847,7 +847,7 @@ class AppRepository(
     }
 
     private fun saveSyncMetaJson(obj: JSONObject) {
-        syncMetaFile.writeText(obj.toString(2), Charsets.UTF_8)
+        SafeJsonFile.write(syncMetaFile, obj.toString(2))
     }
 
     fun loadDeletedBookmarkIds(): Set<String> = synchronized(ioLock) {
@@ -965,7 +965,9 @@ class AppRepository(
         return byId.values.sortedByDescending { it.deletedAtMs }
     }
 
-    fun loadSettingsUpdatedAtMs(): Long = loadSyncMetaJson().optLong("settingsUpdatedAtMs", 0L)
+    fun loadSettingsUpdatedAtMs(): Long = synchronized(ioLock) {
+        loadSyncMetaJson().optLong("settingsUpdatedAtMs", 0L)
+    }
 
     private fun saveSettingsUpdatedAtMs(ts: Long) = synchronized(ioLock) {
         val meta = loadSyncMetaJson()
@@ -1097,12 +1099,12 @@ class AppRepository(
                 put("remoteFolder", config.oneDrive.remoteFolder)
             })
         }
-        cloudSyncConfigFile.writeText(obj.toString(2), Charsets.UTF_8)
+        SafeJsonFile.write(cloudSyncConfigFile, obj.toString(2))
     }
 
     // ---------------- Settings ----------------
 
-    fun loadSettings(): ReaderSettings {
+    fun loadSettings(): ReaderSettings = synchronized(ioLock) {
         if (!settingsJsonFile.exists()) return ReaderSettings()
         return runCatching {
             val obj = JSONObject(settingsJsonFile.readText(Charsets.UTF_8))
@@ -1157,14 +1159,14 @@ class AppRepository(
         saveSettingsWithTimestamp(settings, System.currentTimeMillis())
     }
 
-    fun saveSettingsWithTimestamp(settings: ReaderSettings, timestampMs: Long) {
+    fun saveSettingsWithTimestamp(settings: ReaderSettings, timestampMs: Long) = synchronized(ioLock) {
         val obj = serializePortableSettings(settings).apply {
             put("customFontPath", settings.customFontPath ?: "")
             put("customFontName", settings.customFontName ?: "")
             put("customFontFolderUri", settings.customFontFolderUri ?: "")
             put("shelfCoverSize", settings.shelfCoverSize.name)
         }
-        settingsJsonFile.writeText(obj.toString(2), Charsets.UTF_8)
+        SafeJsonFile.write(settingsJsonFile, obj.toString(2))
         saveSettingsUpdatedAtMs(timestampMs)
     }
 
@@ -1268,7 +1270,7 @@ class AppRepository(
                 UUID.randomUUID().toString().lowercase()
             }
             runCatching {
-                deviceIdentityFile.writeText(JSONObject().put("rawId", seed).toString(2), Charsets.UTF_8)
+                SafeJsonFile.write(deviceIdentityFile, JSONObject().put("rawId", seed).toString(2))
             }
             seed
         }
@@ -1293,7 +1295,7 @@ class AppRepository(
     }
 
     fun saveCachedDeviceSettingsProfilesJson(profilesObj: JSONObject) = synchronized(ioLock) {
-        runCatching { deviceProfilesCacheFile.writeText(profilesObj.toString(2), Charsets.UTF_8) }
+        runCatching { SafeJsonFile.write(deviceProfilesCacheFile, profilesObj.toString(2)) }
     }
 
     fun buildLocalBackupDeviceProfilesJson(): JSONObject = synchronized(ioLock) {
