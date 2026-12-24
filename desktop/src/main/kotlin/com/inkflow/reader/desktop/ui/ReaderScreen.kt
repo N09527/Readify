@@ -79,6 +79,8 @@ fun ReaderScreen(
     val density = LocalDensity.current.density
     val systemDark = isSystemInDarkTheme()
     val focusRequester = remember { FocusRequester() }
+    val panelFocusRequester = remember { FocusRequester() }
+    var sessionDimLevel by remember(book.id) { mutableFloatStateOf(1f) }
 
     var parsedBook by remember(book.id) { mutableStateOf<ParsedBook?>(null) }
     var isLoading by remember(book.id) { mutableStateOf(true) }
@@ -105,6 +107,13 @@ fun ReaderScreen(
 
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
+    }
+    LaunchedEffect(showMenuOverlay) {
+        if (showMenuOverlay) {
+            runCatching { panelFocusRequester.requestFocus() }
+        } else {
+            runCatching { focusRequester.requestFocus() }
+        }
     }
 
     LaunchedEffect(book.id, book.localPath) {
@@ -419,7 +428,7 @@ fun ReaderScreen(
                 ) {
                     Surface(
                         shape = CircleShape,
-                        color = cs.surface.copy(alpha = 0.94f),
+                        color = cs.surface,
                         tonalElevation = 4.dp,
                         shadowElevation = 6.dp,
                         border = BorderStroke(1.dp, cs.outlineVariant)
@@ -454,7 +463,7 @@ fun ReaderScreen(
             } else if (!eInk && !showMenuOverlay && isCursorNearTopEdge) {
                 Surface(
                     shape = CircleShape,
-                    color = cs.surface.copy(alpha = 0.94f),
+                    color = cs.surface,
                     tonalElevation = 4.dp,
                     shadowElevation = 6.dp,
                     border = BorderStroke(1.dp, cs.outlineVariant),
@@ -518,11 +527,14 @@ fun ReaderScreen(
                 )
 
                 Column(
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .focusRequester(panelFocusRequester)
+                        .focusable()
                 ) {
                     // Top HUD Header Bar
                     Surface(
-                        color = if (eInk) Color.White else cs.surface.copy(alpha = 0.97f),
+                        color = if (eInk) Color.White else cs.surface,
                         tonalElevation = if (eInk) 0.dp else 3.dp,
                         shadowElevation = if (eInk) 0.dp else 4.dp,
                         modifier = Modifier
@@ -709,7 +721,7 @@ fun ReaderScreen(
                             // Right-Side Live Inspector Drawer (340.dp)
                             if (showRightInspector) {
                                 Surface(
-                                    color = if (eInk) Color.White else cs.surface.copy(alpha = 0.98f),
+                                    color = if (eInk) Color.White else cs.surface,
                                     tonalElevation = if (eInk) 0.dp else 4.dp,
                                     shadowElevation = if (eInk) 0.dp else 10.dp,
                                     modifier = Modifier
@@ -727,6 +739,8 @@ fun ReaderScreen(
                                             activePanelTab = activePanelTab,
                                             onSelectTab = { activePanelTab = it },
                                             onUpdateSettings = onUpdateSettings,
+                                            sessionDimLevel = sessionDimLevel,
+                                            onSessionDimChange = { sessionDimLevel = it },
                                             onOpenFontsDialog = { showFontsDialog = true },
                                             onOpenTapZonesDialog = { showTapZonesDialog = true },
                                             onResetTypographyDefaults = {
@@ -803,6 +817,8 @@ fun ReaderScreen(
                                     activePanelTab = activePanelTab,
                                     onSelectTab = { activePanelTab = it },
                                     onUpdateSettings = onUpdateSettings,
+                                    sessionDimLevel = sessionDimLevel,
+                                    onSessionDimChange = { sessionDimLevel = it },
                                     onOpenFontsDialog = { showFontsDialog = true },
                                     onOpenTapZonesDialog = { showTapZonesDialog = true },
                                     onResetTypographyDefaults = {
@@ -849,6 +865,14 @@ fun ReaderScreen(
                         fontWeight = FontWeight.Medium
                     )
                 }
+            }
+
+            if (!eInk && sessionDimLevel < 0.999f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = (1f - sessionDimLevel) * 0.55f))
+                )
             }
         }
 
@@ -1320,7 +1344,7 @@ private fun FloatingReaderProgressDock(
 
     Surface(
         shape = RoundedCornerShape(if (eInk) 8.dp else 18.dp),
-        color = if (eInk) Color.White else cs.surface.copy(alpha = 0.96f),
+        color = if (eInk) Color.White else cs.surface,
         tonalElevation = if (eInk) 0.dp else 6.dp,
         shadowElevation = if (eInk) 0.dp else 10.dp,
         border = BorderStroke(
@@ -1437,6 +1461,8 @@ private fun ReaderInspectorContent(
     activePanelTab: ReaderPanelTab,
     onSelectTab: (ReaderPanelTab) -> Unit,
     onUpdateSettings: (ReaderSettings) -> Unit,
+    sessionDimLevel: Float = 1f,
+    onSessionDimChange: (Float) -> Unit = {},
     onOpenFontsDialog: () -> Unit,
     onOpenTapZonesDialog: () -> Unit,
     onResetTypographyDefaults: () -> Unit,
@@ -1479,6 +1505,26 @@ private fun ReaderInspectorContent(
                             settings = settings,
                             onUpdateSettings = onUpdateSettings
                         )
+
+                        if (!eInk) {
+                            SettingStepperSliderRow(
+                                label = "閱讀調光（離開還原）",
+                                valueText = "${(sessionDimLevel * 100f).roundToInt()}%",
+                                value = sessionDimLevel,
+                                valueRange = 0.45f..1f,
+                                stepDelta = 0.05f,
+                                onValueChange = { onSessionDimChange(it.coerceIn(0.45f, 1f)) },
+                                trailingHeader = {
+                                    if (sessionDimLevel < 0.999f) {
+                                        TextButton(
+                                            onClick = { onSessionDimChange(1f) },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(24.dp).pointerHoverIcon(PointerIcon.Hand)
+                                        ) { Text("100%", fontSize = 11.sp) }
+                                    }
+                                }
+                            )
+                        }
 
                         SettingChipSection("分頁模式（寬視窗自動支援雙頁書冊）") {
                             DualPageMode.entries.forEach { dm ->

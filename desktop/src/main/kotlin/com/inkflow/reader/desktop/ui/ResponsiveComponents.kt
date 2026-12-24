@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -158,6 +159,27 @@ val ReadifyEInkScheme: ColorScheme = lightColorScheme(
 
 val LocalEInkMode = compositionLocalOf { false }
 
+val ReadifyDesktopTypography: Typography = Typography(
+    labelLarge = TextStyle(
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        fontFeatureSettings = "tnum"
+    ),
+    labelMedium = TextStyle(
+        fontWeight = FontWeight.Medium,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        fontFeatureSettings = "tnum"
+    ),
+    labelSmall = TextStyle(
+        fontWeight = FontWeight.Medium,
+        fontSize = 11.sp,
+        lineHeight = 14.sp,
+        fontFeatureSettings = "tnum"
+    )
+)
+
 /**
  * Root Desktop theme wrapper providing the Pine Ink / Archival Paper color scheme and [LocalEInkMode].
  */
@@ -182,7 +204,11 @@ fun ReadifyAppTheme(
         LocalAnimationsEnabled provides animationsEnabled,
         LocalOverscrollConfiguration provides null
     ) {
-        MaterialTheme(colorScheme = colorScheme, content = content)
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = ReadifyDesktopTypography,
+            content = content
+        )
     }
 }
 
@@ -212,7 +238,11 @@ fun ReadifyReaderTheme(
         LocalAnimationsEnabled provides animationsEnabled,
         LocalOverscrollConfiguration provides null
     ) {
-        MaterialTheme(colorScheme = scheme, content = content)
+        MaterialTheme(
+            colorScheme = scheme,
+            typography = ReadifyDesktopTypography,
+            content = content
+        )
     }
 }
 
