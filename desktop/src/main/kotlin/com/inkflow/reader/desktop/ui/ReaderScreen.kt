@@ -46,6 +46,7 @@ import com.inkflow.reader.desktop.FileDialogs
 import com.inkflow.reader.engine.InteractivePageTurnBox
 import com.inkflow.reader.engine.PageContent
 import com.inkflow.reader.engine.ReaderLayoutMetrics
+import com.inkflow.reader.engine.SpineFlipGeometry
 import com.inkflow.reader.engine.TextPaginator
 import com.inkflow.reader.engine.TextSpreadCanvas
 import com.inkflow.reader.model.*
@@ -391,12 +392,23 @@ fun ReaderScreen(
                     }
                 }
 
+                val spineFractionX = remember(viewportSize, density, settings.dualPageMode, settings.marginHorizontalDp, settings.marginVerticalDp) {
+                    if (viewportSize.width > 0 && viewportSize.height > 0 && isDualPage) {
+                        val metrics = ReaderLayoutMetrics.compute(viewportSize.width, viewportSize.height, density, settings)
+                        (SpineFlipGeometry.computeGutterSpineX(metrics.leftRect.right, metrics.rightRect.left) / viewportSize.width.toFloat())
+                            .coerceIn(0.05f, 0.95f)
+                    } else 0.5f
+                }
+
                 InteractivePageTurnBox(
                     stateKey = "$chapterIndex:$pageStartIndex:${settings.writingMode}:${isDualPage}",
                     animationMode = settings.effectiveAnimation,
                     pageBackColor = Color(resolvedTheme.pageBackColor),
                     isRtlDirection = isRtlTurn,
                     tapZones = settings.tapZones,
+                    isDualPage = isDualPage,
+                    showSpineShadow = settings.effectiveSpineShadow,
+                    spineFractionX = spineFractionX,
                     gestureEnabled = !showMenuOverlay,
                     enableWheelTurn = !showMenuOverlay,
                     onPrevPage = ::goPrevSpread,
