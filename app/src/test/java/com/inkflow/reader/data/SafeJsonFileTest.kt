@@ -119,7 +119,7 @@ class SafeJsonFileTest {
         fun killWhileWriting(mainClass: String, argument: String, delayMs: Long) {
             val java = File(System.getProperty("java.home"), "bin/java").path
             val process = ProcessBuilder(java, "-cp", System.getProperty("java.class.path"), mainClass, argument)
-                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.INHERIT)
                 .start()
             try {
                 assertEquals("writing", process.inputStream.bufferedReader().readLine())
