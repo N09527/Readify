@@ -17,6 +17,8 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.time.Duration
+import kotlin.concurrent.thread
 
 /**
  * Local changes made while a sync is running must survive the sync's write-back.
@@ -265,6 +267,34 @@ class SyncOverwriteWindowTests {
 
         assertTrue(device.trySync().isSuccess)
         assertTrue(device.repo.loadBooks().isEmpty())
+    }
+
+    @Test
+    fun `write-back and shelf edits running at the same time neither deadlock nor lose changes`(@TempDir root: File) {
+        val cloud = FakeCloud(File(root, "cloud").apply { mkdirs() })
+        val device = syncedDevice(root, cloud)
+        val p = device.book("P")!!
+        val rounds = 25
+        // Imported up front: the import flow is not covered by the shelf lock.
+        val temps = (0 until rounds).map { device.import("temp$it").id }
+
+        assertTimeoutPreemptively(Duration.ofSeconds(60)) {
+            val edits = listOf<(Int) -> Unit>(
+                { i -> device.repo.addTagsToBooks(setOf(p.id), listOf("tag$i")) },
+                { i -> device.repo.addBookmark(bookmark("bm$i", p.id)) },
+                { i -> device.repo.deleteBook(temps[i]) },
+            ).map { edit -> thread { repeat(rounds, edit) } }
+            while (edits.any { it.isAlive }) device.sync()
+            edits.forEach { it.join() }
+            device.sync()
+        }
+
+        val expected = (0 until rounds)
+        assertAll(
+            { assertEquals(expected.map { "tag$it" }.toSet(), device.book("P")?.tags?.toSet(), "標籤") },
+            { assertEquals(expected.map { "bm$it" }.toSet() + "bmOld", device.bookmarkIds(), "書籤") },
+            { assertEquals(setOf("P.txt", "D.txt"), device.repo.loadBooks().map { it.sourceFileName }.toSet(), "書架") },
+        )
     }
 
     private companion object {

@@ -71,6 +71,9 @@ class OnlineLibraryRepository private constructor(private val stateFile: File) {
         }
     }
 
+    /** Runs [block] under the library lock. Take this before AppRepository's file lock, never after. */
+    fun <T> withLibraryLock(block: () -> T): T = synchronized(lock, block)
+
     fun getAllWorks(): List<OnlineWorkRecord> = synchronized(lock) { _worksFlow.value.values.toList() }
 
     fun getDeletedWorkKeys(): Set<String> = synchronized(lock) { deletedWorkKeys }
