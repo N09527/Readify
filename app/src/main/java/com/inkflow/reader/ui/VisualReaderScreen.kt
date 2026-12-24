@@ -416,6 +416,7 @@ fun VisualReaderScreen(
                 },
             )
 
+            val showLoadingOverlay = com.inkflow.reader.ui.theme.rememberDelayedLoading(isLoading)
             if (isLoading) {
                 Box(
                     modifier = Modifier
@@ -423,13 +424,15 @@ fun VisualReaderScreen(
                         .background(loadingBg),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        ReadifyProgressIndicator(eInkLabel = "載入中")
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = if (book.format == BookFormat.CBR) "正在解壓漫畫檔…" else "正在開啟頁面…",
-                            color = loadingFg,
-                        )
+                    if (showLoadingOverlay) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            ReadifyProgressIndicator(eInkLabel = "載入中")
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = if (book.format == BookFormat.CBR) "正在解壓漫畫檔…" else "正在開啟頁面…",
+                                color = loadingFg,
+                            )
+                        }
                     }
                 }
             } else if (totalPages == 0) {

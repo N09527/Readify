@@ -677,6 +677,7 @@ fun ReaderScreen(
                 },
             )
 
+            val showLoadingOverlay = com.inkflow.reader.ui.theme.rememberDelayedLoading(isLoading)
             if (isLoading) {
                 Box(
                     modifier = Modifier
@@ -684,14 +685,16 @@ fun ReaderScreen(
                         .background(Color(resolvedReaderTheme.bgColor)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        ReadifyProgressIndicator(eInkLabel = "解析中")
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = if (book.format == BookFormat.PDF) "正在擷取 PDF 文字重排…" else "正在解析電子書…",
-                            color = Color(resolvedReaderTheme.textColor),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
+                    if (showLoadingOverlay) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            ReadifyProgressIndicator(eInkLabel = "解析中")
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = if (book.format == BookFormat.PDF) "正在擷取 PDF 文字重排…" else "正在解析電子書…",
+                                color = Color(resolvedReaderTheme.textColor),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
                     }
                 }
             }

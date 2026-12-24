@@ -469,6 +469,7 @@ fun OnlineReaderScreen(
     ) {
         val scheme = MaterialTheme.colorScheme
 
+        val showLoadingOverlay = com.inkflow.reader.ui.theme.rememberDelayedLoading(isLoading)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -476,13 +477,15 @@ fun OnlineReaderScreen(
         ) {
             when {
                 isLoading -> {
-                    Column(
-                        modifier = Modifier.align(Alignment.Center),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        ReadifyProgressIndicator(eInkLabel = "載入中", color = canvasFg)
-                        Spacer(Modifier.height(12.dp))
-                        Text("正在載入章節頁面…", color = canvasFg)
+                    if (showLoadingOverlay) {
+                        Column(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            ReadifyProgressIndicator(eInkLabel = "載入中", color = canvasFg)
+                            Spacer(Modifier.height(12.dp))
+                            Text("正在載入章節頁面…", color = canvasFg)
+                        }
                     }
                 }
                 errorMessage != null -> {

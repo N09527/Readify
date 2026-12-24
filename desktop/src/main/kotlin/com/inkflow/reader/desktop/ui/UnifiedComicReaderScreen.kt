@@ -406,10 +406,13 @@ fun UnifiedComicReaderScreen(
             val isWideInspectorLayout = winWidth >= 700.dp
             val isCompactWindow = winWidth < 520.dp
 
+            val showLoadingOverlay = rememberDelayedLoading(isLoading)
             when {
                 isLoading -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        ReadifyLoadingIndicator(label = "正在載入漫畫頁面…")
+                    if (showLoadingOverlay) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            ReadifyLoadingIndicator(label = "正在載入漫畫頁面…")
+                        }
                     }
                 }
                 loadError != null -> {

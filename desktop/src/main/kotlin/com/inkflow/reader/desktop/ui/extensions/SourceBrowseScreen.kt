@@ -439,6 +439,7 @@ fun SourceBrowseScreen(
             )
             val gridGap = if (isUltraNarrow) 10.dp else 14.dp
 
+            val showInitialSkeleton = rememberDelayedLoading(items.isEmpty() && isLoading)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -462,13 +463,15 @@ fun SourceBrowseScreen(
                     }
             ) {
                 when {
-                    // Calm E-Ink-safe Skeleton Grid when initially loading
+                    // Calm E-Ink-safe Skeleton Grid when initially loading (>= 200ms threshold)
                     items.isEmpty() && isLoading -> {
-                        CalmBrowseSkeletonGrid(
-                            minColWidth = effectiveMinColWidth,
-                            sidePad = sidePad,
-                            gridGap = gridGap
-                        )
+                        if (showInitialSkeleton) {
+                            CalmBrowseSkeletonGrid(
+                                minColWidth = effectiveMinColWidth,
+                                sidePad = sidePad,
+                                gridGap = gridGap
+                            )
+                        }
                     }
 
                     // Error State
@@ -784,12 +787,15 @@ private fun CalmBrowseSkeletonGrid(
     val shape = RoundedCornerShape(if (eInk) 6.dp else 11.dp)
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
+        Box(
             modifier = Modifier.fillMaxWidth().padding(horizontal = sidePad, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
+            contentAlignment = Alignment.Center
         ) {
-            ReadifyLoadingIndicator(label = "正在向來源索取作品目錄…")
+            Text(
+                text = "正在向來源索取作品目錄…",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (eInk) Color.Black else cs.onSurfaceVariant
+            )
         }
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = minColWidth),

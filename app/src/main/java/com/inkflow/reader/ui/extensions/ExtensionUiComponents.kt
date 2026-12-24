@@ -123,6 +123,8 @@ fun ExtensionRemoteCoverImage(
         }
     }
 
+    val bmp = bitmap
+    val showCoverSkeleton = com.inkflow.reader.ui.theme.rememberDelayedLoading(isLoading && bmp == null)
     val shape = RoundedCornerShape(8.dp)
     Box(
         modifier = modifier
@@ -135,7 +137,6 @@ fun ExtensionRemoteCoverImage(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        val bmp = bitmap
         if (bmp != null) {
             Image(
                 bitmap = bmp.asImageBitmap(),
@@ -143,8 +144,8 @@ fun ExtensionRemoteCoverImage(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
-        } else if (isLoading) {
-            // Static calm skeleton placeholder instead of 20 simultaneous 60fps spinning indicators
+        } else if (showCoverSkeleton) {
+            // Static calm skeleton placeholder shown only after 200ms (zero shimmer / zero spinner)
             Column(
                 modifier = Modifier.padding(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,

@@ -355,9 +355,12 @@ fun ReaderScreen(
             val isWideInspectorLayout = winWidth >= 700.dp
             val isCompactWindow = winWidth < 520.dp
 
+            val showLoadingOverlay = rememberDelayedLoading(isLoading)
             if (isLoading) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    ReadifyLoadingIndicator(label = "正在解析電子書內容…")
+                if (showLoadingOverlay) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        ReadifyLoadingIndicator(label = "正在解析電子書內容…")
+                    }
                 }
             } else {
                 val convBookTitle = remember(book.title, settings.chineseConvertMode) {
