@@ -2,6 +2,7 @@ package com.inkflow.reader.extensions
 
 import com.inkflow.reader.data.AppRepository
 import com.inkflow.reader.data.DesktopPaths
+import com.inkflow.reader.data.SafeJsonFile
 import com.inkflow.reader.model.BookContentType
 import com.inkflow.reader.model.BookFormat
 import com.inkflow.reader.model.BookItem
@@ -67,7 +68,7 @@ class OnlineLibraryRepository private constructor(private val stateFile: File) {
                 works = _worksFlow.value.values.sortedBy { it.workKey },
                 deletedWorkKeys = deletedWorkKeys,
             )
-            stateFile.writeText(json.encodeToString(payload), Charsets.UTF_8)
+            SafeJsonFile.write(stateFile, json.encodeToString(payload))
         }
     }
 

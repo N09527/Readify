@@ -67,6 +67,20 @@ class SafeJsonFileTests {
     }
 
     @Test
+    fun waitsForABriefReaderOfTheTarget() {
+        // Only Windows refuses to replace a file that is open; elsewhere this passes without a retry.
+        val target = File(dir, "state.json").apply { writeText(oldText) }
+        val reader = target.inputStream()
+        val closer = thread {
+            Thread.sleep(50)
+            reader.close()
+        }
+        SafeJsonFile.write(target, newText)
+        closer.join()
+        assertEquals(newText, target.readText())
+    }
+
+    @Test
     fun concurrentWritesLeaveOneCompleteVersion() {
         val target = File(dir, "state.json").apply { writeText(oldText) }
         val versions = (0 until 4).map { document("執行緒$it", 100 + it) }

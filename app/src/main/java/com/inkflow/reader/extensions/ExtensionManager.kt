@@ -20,6 +20,7 @@ import androidx.preference.PreferenceGroup
 import androidx.preference.PreferenceManager
 import androidx.preference.SwitchPreferenceCompat
 import com.inkflow.reader.data.AppRepository
+import com.inkflow.reader.data.SafeJsonFile
 import com.inkflow.reader.model.BookContentType
 import com.inkflow.reader.model.BookFormat
 import com.inkflow.reader.model.BookItem
@@ -157,7 +158,7 @@ class ExtensionManager private constructor(private val appContext: Context) {
 
     private fun saveBackupMeta(meta: ExtensionBackupMeta) {
         runCatching {
-            backupMetaFile.writeText(json.encodeToString(meta))
+            SafeJsonFile.write(backupMetaFile, json.encodeToString(meta))
         }
         _pinnedSourceIdsFlow.value = meta.pinnedSources.keys
     }
@@ -204,7 +205,7 @@ class ExtensionManager private constructor(private val appContext: Context) {
 
     private fun saveReposToDisk(repos: List<ExtensionRepoItem>) {
         runCatching {
-            reposFile.writeText(json.encodeToString(repos))
+            SafeJsonFile.write(reposFile, json.encodeToString(repos))
         }
         _reposFlow.value = repos
     }
@@ -218,7 +219,7 @@ class ExtensionManager private constructor(private val appContext: Context) {
 
     private fun saveTrustedSignatures(sigs: Set<String>) {
         runCatching {
-            trustedFile.writeText(json.encodeToString(sigs))
+            SafeJsonFile.write(trustedFile, json.encodeToString(sigs))
         }
     }
 

@@ -2,6 +2,7 @@ package com.inkflow.reader.extensions
 
 import com.inkflow.reader.data.AppRepository
 import com.inkflow.reader.data.DesktopPaths
+import com.inkflow.reader.data.SafeJsonFile
 import com.inkflow.reader.model.BookItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -78,12 +79,12 @@ class ExtensionManager private constructor(
         return runCatching { JSONObject(settingsFile.readText(Charsets.UTF_8)).optBoolean("showNsfw", true) }.getOrDefault(true)
     }
 
-    private fun saveShowNsfwDisk(show: Boolean) {
+    private fun saveShowNsfwDisk(show: Boolean) = synchronized(settingsFile) {
         val obj = if (settingsFile.exists()) {
             runCatching { JSONObject(settingsFile.readText(Charsets.UTF_8)) }.getOrDefault(JSONObject())
         } else JSONObject()
         obj.put("showNsfw", show)
-        settingsFile.writeText(obj.toString(2), Charsets.UTF_8)
+        SafeJsonFile.write(settingsFile, obj.toString(2))
     }
 
     fun loadBackupMeta(): ExtensionBackupMeta {
@@ -95,15 +96,16 @@ class ExtensionManager private constructor(
 
     private fun saveBackupMeta(meta: ExtensionBackupMeta) {
         runCatching {
-            metaFile.writeText(json.encodeToString(ExtensionBackupMeta.serializer(), meta), Charsets.UTF_8)
+            SafeJsonFile.write(metaFile, json.encodeToString(ExtensionBackupMeta.serializer(), meta))
         }
         _pinnedSourcesFlow.value = meta.pinnedSources.keys
         _customUserAgentFlow.value = meta.customUserAgent
     }
 
     private inline fun updateBackupMeta(transform: (ExtensionBackupMeta) -> ExtensionBackupMeta) {
-        val updated = transform(loadBackupMeta())
-        saveBackupMeta(updated)
+        synchronized(metaFile) {
+            saveBackupMeta(transform(loadBackupMeta()))
+        }
     }
 
     private fun loadPinnedSourceIds(): Set<String> = loadBackupMeta().pinnedSources.keys

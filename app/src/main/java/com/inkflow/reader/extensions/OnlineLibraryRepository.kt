@@ -2,6 +2,7 @@ package com.inkflow.reader.extensions
 
 import android.content.Context
 import com.inkflow.reader.data.AppRepository
+import com.inkflow.reader.data.SafeJsonFile
 import com.inkflow.reader.model.BookContentType
 import com.inkflow.reader.model.BookFormat
 import com.inkflow.reader.model.BookItem
@@ -66,7 +67,7 @@ class OnlineLibraryRepository private constructor(private val appContext: Contex
                 works = _worksFlow.value.values.sortedBy { it.workKey },
                 deletedWorkKeys = deletedWorkKeys,
             )
-            stateFile.writeText(json.encodeToString(payload))
+            SafeJsonFile.write(stateFile, json.encodeToString(payload))
         }
     }
 

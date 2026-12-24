@@ -193,7 +193,7 @@ class AppRepository(private val context: Context) {
                 put("hasStartedReading", b.hasStartedReading)
             })
         }
-        booksJsonFile.writeText(arr.toString(2))
+        SafeJsonFile.write(booksJsonFile, arr.toString(2))
     }
 
     private fun resolveSupportedFormat(displayName: String): BookFormat? {
@@ -521,12 +521,14 @@ class AppRepository(private val context: Context) {
         saveBooks(current.filterNot { it.id in bookIds })
         com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(context)
             .handleShelfBooksDeleted(bookIds)
-        val allBm = loadAllBookmarksPublic()
-        val removedBmIds = allBm.filter { it.bookId in bookIds }.map { it.id }.toSet()
-        if (removedBmIds.isNotEmpty()) {
-            saveDeletedBookmarkIds(loadDeletedBookmarkIds() + removedBmIds)
+        synchronized(ioLock) {
+            val allBm = loadAllBookmarksPublic()
+            val removedBmIds = allBm.filter { it.bookId in bookIds }.map { it.id }.toSet()
+            if (removedBmIds.isNotEmpty()) {
+                saveDeletedBookmarkIds(loadDeletedBookmarkIds() + removedBmIds)
+            }
+            saveAllBookmarksPublic(allBm.filterNot { it.bookId in bookIds })
         }
-        saveAllBookmarksPublic(allBm.filterNot { it.bookId in bookIds })
     }
 
     fun updateBookProgress(
@@ -953,7 +955,7 @@ class AppRepository(private val context: Context) {
 
     // ---------------- Bookmarks ----------------
 
-    fun loadAllBookmarksPublic(): List<BookmarkItem> {
+    fun loadAllBookmarksPublic(): List<BookmarkItem> = synchronized(ioLock) {
         if (!bookmarksJsonFile.exists()) return emptyList()
         return runCatching {
             val arr = JSONArray(bookmarksJsonFile.readText())
@@ -972,7 +974,7 @@ class AppRepository(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    fun saveAllBookmarksPublic(items: List<BookmarkItem>) {
+    fun saveAllBookmarksPublic(items: List<BookmarkItem>) = synchronized(ioLock) {
         val arr = JSONArray()
         items.forEach { bm ->
             arr.put(JSONObject().apply {
@@ -985,7 +987,7 @@ class AppRepository(private val context: Context) {
                 put("createdAt", bm.createdAt)
             })
         }
-        bookmarksJsonFile.writeText(arr.toString(2))
+        SafeJsonFile.write(bookmarksJsonFile, arr.toString(2))
     }
 
     fun loadBookmarksForBook(bookId: String): List<BookmarkItem> {
@@ -994,13 +996,13 @@ class AppRepository(private val context: Context) {
             .sortedByDescending { it.createdAt }
     }
 
-    fun addBookmark(bookmark: BookmarkItem) {
+    fun addBookmark(bookmark: BookmarkItem) = synchronized(ioLock) {
         val list = loadAllBookmarksPublic().toMutableList()
         list.add(0, bookmark)
         saveAllBookmarksPublic(list)
     }
 
-    fun deleteBookmark(bookmarkId: String) {
+    fun deleteBookmark(bookmarkId: String) = synchronized(ioLock) {
         saveDeletedBookmarkIds(loadDeletedBookmarkIds() + bookmarkId)
         saveAllBookmarksPublic(loadAllBookmarksPublic().filterNot { it.id == bookmarkId })
     }
@@ -1013,10 +1015,10 @@ class AppRepository(private val context: Context) {
     }
 
     private fun saveSyncMetaJson(obj: JSONObject) {
-        syncMetaFile.writeText(obj.toString(2))
+        SafeJsonFile.write(syncMetaFile, obj.toString(2))
     }
 
-    fun loadDeletedBookmarkIds(): Set<String> {
+    fun loadDeletedBookmarkIds(): Set<String> = synchronized(ioLock) {
         val arr = loadSyncMetaJson().optJSONArray("deletedBookmarkIds") ?: return emptySet()
         val out = mutableSetOf<String>()
         for (i in 0 until arr.length()) {
@@ -1131,11 +1133,11 @@ class AppRepository(private val context: Context) {
         return byId.values.sortedByDescending { it.deletedAtMs }
     }
 
-    fun loadSettingsUpdatedAtMs(): Long {
-        return loadSyncMetaJson().optLong("settingsUpdatedAtMs", 0L)
+    fun loadSettingsUpdatedAtMs(): Long = synchronized(ioLock) {
+        loadSyncMetaJson().optLong("settingsUpdatedAtMs", 0L)
     }
 
-    private fun saveSettingsUpdatedAtMs(ts: Long) {
+    private fun saveSettingsUpdatedAtMs(ts: Long) = synchronized(ioLock) {
         val meta = loadSyncMetaJson()
         meta.put("settingsUpdatedAtMs", ts)
         saveSyncMetaJson(meta)
@@ -1222,12 +1224,12 @@ class AppRepository(private val context: Context) {
                 put("remoteFolder", config.oneDrive.remoteFolder)
             })
         }
-        cloudSyncConfigFile.writeText(obj.toString(2))
+        SafeJsonFile.write(cloudSyncConfigFile, obj.toString(2))
     }
 
     // ---------------- Settings ----------------
 
-    fun loadSettings(): ReaderSettings {
+    fun loadSettings(): ReaderSettings = synchronized(ioLock) {
         if (!settingsJsonFile.exists()) return ReaderSettings()
         return runCatching {
             val obj = JSONObject(settingsJsonFile.readText())
@@ -1282,14 +1284,14 @@ class AppRepository(private val context: Context) {
         saveSettingsWithTimestamp(settings, System.currentTimeMillis())
     }
 
-    fun saveSettingsWithTimestamp(settings: ReaderSettings, timestampMs: Long) {
+    fun saveSettingsWithTimestamp(settings: ReaderSettings, timestampMs: Long) = synchronized(ioLock) {
         val obj = serializePortableSettings(settings).apply {
             put("customFontPath", settings.customFontPath ?: "")
             put("customFontName", settings.customFontName ?: "")
             put("customFontFolderUri", settings.customFontFolderUri ?: "")
             put("shelfCoverSize", settings.shelfCoverSize.name)
         }
-        settingsJsonFile.writeText(obj.toString(2))
+        SafeJsonFile.write(settingsJsonFile, obj.toString(2))
         saveSettingsUpdatedAtMs(timestampMs)
     }
 
@@ -1384,7 +1386,7 @@ class AppRepository(private val context: Context) {
             existing.ifBlank {
                 UUID.randomUUID().toString().lowercase().also { generated ->
                     runCatching {
-                        deviceIdentityFile.writeText(JSONObject().put("rawId", generated).toString(2))
+                        SafeJsonFile.write(deviceIdentityFile, JSONObject().put("rawId", generated).toString(2))
                     }
                 }
             }
@@ -1415,7 +1417,7 @@ class AppRepository(private val context: Context) {
     }
 
     fun saveCachedDeviceSettingsProfilesJson(profilesObj: JSONObject) = synchronized(ioLock) {
-        runCatching { deviceProfilesCacheFile.writeText(profilesObj.toString(2)) }
+        runCatching { SafeJsonFile.write(deviceProfilesCacheFile, profilesObj.toString(2)) }
     }
 
     fun buildLocalBackupDeviceProfilesJson(): JSONObject = synchronized(ioLock) {
