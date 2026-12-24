@@ -177,6 +177,14 @@ final class CorruptCloudStateTests: XCTestCase {
         }
     }
 
+    func testSettingsAndExtensionsOfTheWrongTypeAbort() async throws {
+        for key in ["deviceSettingsProfiles", "extensionsBackup"] {
+            var root = validState()
+            root[key] = "damaged"
+            try await assertAborts("\(key) 型別錯誤", json(root))
+        }
+    }
+
     func testOneUnreadableEntryAborts() async throws {
         let lists = ["books", "deletedBooks", "bookmarks", "deletedBookmarkIds", "onlineWorks", "deletedOnlineWorkKeys"]
         for key in lists {
