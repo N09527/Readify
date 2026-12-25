@@ -26,8 +26,8 @@ android {
         applicationId = "com.inkflow.reader"
         minSdk = 33
         targetSdk = 36
-        versionCode = 29
-        versionName = "1.5.5"
+        versionCode = 30
+        versionName = "1.6.0"
 
         buildConfigField("String", "GOOGLE_OAUTH_CLIENT_ID", builtInOAuthField("READIFY_GOOGLE_CLIENT_ID", "readify.googleClientId"))
         buildConfigField("String", "GOOGLE_OAUTH_CLIENT_SECRET", builtInOAuthField("READIFY_GOOGLE_CLIENT_SECRET", "readify.googleClientSecret"))
