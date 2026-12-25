@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +20,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -241,5 +244,44 @@ internal fun ReaderSettingsLayers(
                 tint = accent,
             )
         }
+    }
+}
+
+/**
+ * E-Ink-safe FilterChip wrapper for DP4 reader settings panels (mirrors Android WP5).
+ * Uses solid black/white fill with 1.25–1.5dp borders in E-Ink mode and delegates
+ * verbatim to Material3 [FilterChip] otherwise so non-E-Ink behavior is unchanged.
+ */
+@Composable
+internal fun ReaderLayerFilterChip(
+    selected: Boolean,
+    onClick: () -> Unit,
+    label: @Composable () -> Unit,
+    eInkMode: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    if (eInkMode) {
+        FilterChip(
+            selected = selected,
+            onClick = onClick,
+            label = label,
+            modifier = modifier,
+            border = BorderStroke(if (selected) 1.5.dp else 1.25.dp, Color.Black),
+            colors = FilterChipDefaults.filterChipColors(
+                containerColor = Color.White,
+                labelColor = Color.Black,
+                iconColor = Color.Black,
+                selectedContainerColor = Color.Black,
+                selectedLabelColor = Color.White,
+                selectedLeadingIconColor = Color.White,
+            ),
+        )
+    } else {
+        FilterChip(
+            selected = selected,
+            onClick = onClick,
+            label = label,
+            modifier = modifier,
+        )
     }
 }

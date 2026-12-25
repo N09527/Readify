@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -19,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.inkflow.reader.sync.CloudProviderType
@@ -27,12 +29,13 @@ import com.inkflow.reader.sync.CloudProviderType
 @Composable
 fun CloudStateRepairCard(provider: CloudProviderType, enabled: Boolean, onRebuild: () -> Unit) {
     var confirming by remember(provider) { mutableStateOf(false) }
+    val eInk = LocalEInkMode.current
     val colors = MaterialTheme.colorScheme
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = colors.surface,
-        contentColor = colors.onSurface,
-        border = BorderStroke(2.dp, colors.error),
+        shape = RoundedCornerShape(if (eInk) 6.dp else 8.dp),
+        color = if (eInk) Color.White else colors.surface,
+        contentColor = if (eInk) Color.Black else colors.onSurface,
+        border = BorderStroke(2.dp, if (eInk) Color.Black else colors.error),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -45,12 +48,18 @@ fun CloudStateRepairCard(provider: CloudProviderType, enabled: Boolean, onRebuil
                 "同步已暫停，雲端與本機都沒有被改動。可以先重新同步一次；若持續失敗，再以這台裝置的書架重建。",
                 style = MaterialTheme.typography.bodyMedium
             )
-            OutlinedButton(enabled = enabled, onClick = { confirming = true }) { Text("重建雲端狀態…") }
+            OutlinedButton(
+                enabled = enabled,
+                border = BorderStroke(if (eInk) 1.25.dp else 1.dp, if (eInk) Color.Black else colors.outline),
+                onClick = { confirming = true }
+            ) { Text("重建雲端狀態…") }
         }
     }
     if (confirming) {
         AlertDialog(
             onDismissRequest = { confirming = false },
+            containerColor = if (eInk) Color.White else colors.surface,
+            tonalElevation = 0.dp,
             title = { Text("以這台裝置重建雲端狀態？") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -60,10 +69,24 @@ fun CloudStateRepairCard(provider: CloudProviderType, enabled: Boolean, onRebuil
                 }
             },
             confirmButton = {
-                Button(enabled = enabled, onClick = {
-                    confirming = false
-                    onRebuild()
-                }) { Text("確認重建") }
+                Button(
+                    enabled = enabled,
+                    border = if (eInk) BorderStroke(1.25.dp, Color.Black) else null,
+                    colors = if (eInk) {
+                        ButtonDefaults.buttonColors(
+                            containerColor = Color.Black,
+                            contentColor = Color.White,
+                            disabledContainerColor = Color(0xFFEDEDED),
+                            disabledContentColor = Color(0xFF444444),
+                        )
+                    } else {
+                        ButtonDefaults.buttonColors()
+                    },
+                    onClick = {
+                        confirming = false
+                        onRebuild()
+                    }
+                ) { Text("確認重建") }
             },
             dismissButton = { TextButton(onClick = { confirming = false }) { Text("取消") } }
         )

@@ -253,7 +253,7 @@ fun SyncStatusStrip(
     eInkMode: Boolean = LocalEInkMode.current,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val animationsEnabled = LocalAnimationsEnabled.current
+    val animationsEnabled = LocalAnimationsEnabled.current && !eInkMode
     val isDark = !eInkMode && scheme.background.luminance() < 0.5f
 
     val model = remember(syncState, config, storageNotices) {
@@ -419,6 +419,7 @@ fun SyncStatusStrip(
                     Button(
                         enabled = syncEnabled,
                         onClick = onTriggerManualSync,
+                        border = if (eInkMode) BorderStroke(1.25.dp, Color.Black) else null,
                         colors = if (eInkMode) {
                             ButtonDefaults.buttonColors(
                                 containerColor = Color.Black,

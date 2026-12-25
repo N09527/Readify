@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -24,6 +25,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.inkflow.reader.sync.CloudLibraryModel
@@ -38,13 +40,14 @@ fun CloudLibraryCard(model: CloudLibraryModel, enabled: Boolean) {
     val state by model.state.collectAsState()
     val scope = rememberCoroutineScope()
     var visible by remember(model) { mutableIntStateOf(PAGE_SIZE) }
+    val eInk = LocalEInkMode.current
     val colors = MaterialTheme.colorScheme
     val canAct = enabled && state.busy == null
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = colors.surface,
-        contentColor = colors.onSurface,
-        border = BorderStroke(1.dp, colors.outline),
+        shape = RoundedCornerShape(if (eInk) 6.dp else 8.dp),
+        color = if (eInk) Color.White else colors.surface,
+        contentColor = if (eInk) Color.Black else colors.onSurface,
+        border = BorderStroke(if (eInk) 1.25.dp else 1.dp, if (eInk) Color.Black else colors.outline),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -53,14 +56,20 @@ fun CloudLibraryCard(model: CloudLibraryModel, enabled: Boolean) {
                 "這台裝置同步時不會自動刪除只存在雲端的書。你可以在這裡查看，並取回或刪除。",
                 style = MaterialTheme.typography.bodyMedium
             )
-            OutlinedButton(enabled = canAct, onClick = { scope.launch { model.refresh() } }) {
+            OutlinedButton(
+                enabled = canAct,
+                border = BorderStroke(if (eInk) 1.25.dp else 1.dp, if (eInk) Color.Black else colors.outline),
+                onClick = { scope.launch { model.refresh() } }
+            ) {
                 Text(if (state.books == null) "檢視只存在雲端的書" else "重新整理")
             }
             (state.busy ?: state.message)?.let {
+                val isErr = state.busy == null && state.isError
                 Text(
                     it,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = if (state.busy == null && state.isError) colors.error else colors.onSurface
+                    fontWeight = if (eInk && isErr) FontWeight.Bold else null,
+                    color = if (eInk) Color.Black else if (isErr) colors.error else colors.onSurface
                 )
             }
             state.books?.let { books ->
@@ -70,7 +79,7 @@ fun CloudLibraryCard(model: CloudLibraryModel, enabled: Boolean) {
                     Text("只存在雲端的書（${books.size} 本）", fontWeight = FontWeight.SemiBold)
                 }
                 books.take(visible).forEach { book ->
-                    HorizontalDivider(color = colors.outlineVariant)
+                    HorizontalDivider(color = if (eInk) Color.Black else colors.outlineVariant)
                     CloudBookRow(
                         book = book,
                         enabled = canAct,
@@ -92,8 +101,12 @@ fun CloudLibraryCard(model: CloudLibraryModel, enabled: Boolean) {
 internal fun CloudDeleteConfirmDialog(model: CloudLibraryModel, enabled: Boolean, onConfirm: () -> Unit) {
     val state by model.state.collectAsState()
     val book = state.pendingDelete ?: return
+    val eInk = LocalEInkMode.current
+    val colors = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = model::cancelDelete,
+        containerColor = if (eInk) Color.White else colors.surface,
+        tonalElevation = 0.dp,
         title = { Text("從雲端書庫刪除「${book.title}」？") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -101,7 +114,23 @@ internal fun CloudDeleteConfirmDialog(model: CloudLibraryModel, enabled: Boolean
                 Text("如果其他裝置的書架上還有這本書，那台裝置之後同步時會再次上傳。")
             }
         },
-        confirmButton = { Button(enabled = enabled, onClick = onConfirm) { Text("確認刪除") } },
+        confirmButton = {
+            Button(
+                enabled = enabled,
+                border = if (eInk) BorderStroke(1.25.dp, Color.Black) else null,
+                colors = if (eInk) {
+                    ButtonDefaults.buttonColors(
+                        containerColor = Color.Black,
+                        contentColor = Color.White,
+                        disabledContainerColor = Color(0xFFEDEDED),
+                        disabledContentColor = Color(0xFF444444),
+                    )
+                } else {
+                    ButtonDefaults.buttonColors()
+                },
+                onClick = onConfirm
+            ) { Text("確認刪除") }
+        },
         dismissButton = { TextButton(onClick = model::cancelDelete) { Text("取消") } }
     )
 }

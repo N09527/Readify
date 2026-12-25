@@ -1429,74 +1429,82 @@ private fun ComicInspectorContent(
 
             ComicPanelItem.PAGE_MODE_AND_STRIP -> SettingChipSection("分頁模式") {
                 DualPageMode.entries.forEach { dm ->
-                    FilterChip(
+                    ReaderLayerFilterChip(
                         selected = !isWebtoonStripMode && settings.dualPageMode == dm,
                         onClick = {
                             if (isWebtoonStripMode) onToggleWebtoon()
                             onUpdateSettings(settings.copy(dualPageMode = dm))
                         },
                         label = { Text(dm.label, fontSize = 12.sp) },
+                        eInkMode = eInk,
                         modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
                     )
                 }
-                FilterChip(
+                ReaderLayerFilterChip(
                     selected = isWebtoonStripMode,
                     onClick = onToggleWebtoon,
                     label = { Text("條漫捲動", fontSize = 12.sp) },
+                    eInkMode = eInk,
                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
                 )
             }
 
             ComicPanelItem.COMIC_DIRECTION -> SettingChipSection("翻頁方向") {
-                FilterChip(
+                ReaderLayerFilterChip(
                     selected = settings.comicRtl,
                     onClick = { onUpdateSettings(settings.copy(comicRtl = true)) },
                     label = { Text("右翻左（日漫）", fontSize = 12.sp) },
+                    eInkMode = eInk,
                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
                 )
-                FilterChip(
+                ReaderLayerFilterChip(
                     selected = !settings.comicRtl,
                     onClick = { onUpdateSettings(settings.copy(comicRtl = false)) },
                     label = { Text("左翻右", fontSize = 12.sp) },
+                    eInkMode = eInk,
                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
                 )
             }
 
             ComicPanelItem.PAGE_TURN_AND_SPINE -> SettingChipSection("翻頁動畫與書脊") {
                 PageTurnAnimation.entries.forEach { anim ->
-                    FilterChip(
+                    ReaderLayerFilterChip(
                         selected = settings.pageTurnAnimation == anim,
                         onClick = { onUpdateSettings(settings.copy(pageTurnAnimation = anim)) },
                         label = { Text(anim.label, fontSize = 12.sp) },
+                        eInkMode = eInk,
                         modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
                     )
                 }
-                FilterChip(
+                ReaderLayerFilterChip(
                     selected = settings.showSpineShadow,
                     onClick = { onUpdateSettings(settings.copy(showSpineShadow = !settings.showSpineShadow)) },
                     label = { Text("書脊陰影", fontSize = 12.sp) },
+                    eInkMode = eInk,
                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
                 )
             }
 
             ComicPanelItem.PDF_ENHANCEMENTS -> SettingChipSection("PDF 檢視增強") {
-                FilterChip(
+                ReaderLayerFilterChip(
                     selected = settings.pdfAutoCrop,
                     onClick = { onUpdateSettings(settings.copy(pdfAutoCrop = !settings.pdfAutoCrop)) },
                     label = { Text("自動裁切白邊", fontSize = 12.sp) },
+                    eInkMode = eInk,
                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
                 )
-                FilterChip(
+                ReaderLayerFilterChip(
                     selected = settings.pdfNightInvert,
                     onClick = { onUpdateSettings(settings.copy(pdfNightInvert = !settings.pdfNightInvert)) },
                     label = { Text("PDF 夜間反相", fontSize = 12.sp) },
+                    eInkMode = eInk,
                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
                 )
             }
 
             ComicPanelItem.RESET -> OutlinedButton(
                 onClick = onResetDefaults,
-                border = BorderStroke(1.dp, if (eInk) Color.Black else cs.outlineVariant),
+                border = BorderStroke(if (eInk) 1.25.dp else 1.dp, if (eInk) Color.Black else cs.outlineVariant),
                 modifier = Modifier.fillMaxWidth().pointerHoverIcon(PointerIcon.Hand)
             ) {
                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))

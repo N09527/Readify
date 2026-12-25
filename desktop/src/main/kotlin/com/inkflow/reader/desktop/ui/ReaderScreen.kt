@@ -1541,20 +1541,22 @@ private fun ReaderInspectorContent(
 
             TextPanelItem.PAGE_TURN_ANIMATION -> SettingChipSection("翻頁過場動畫") {
                 PageTurnAnimation.entries.forEach { anim ->
-                    FilterChip(
+                    ReaderLayerFilterChip(
                         selected = settings.pageTurnAnimation == anim,
                         onClick = { onUpdateSettings(settings.copy(pageTurnAnimation = anim)) },
                         label = { Text(anim.label, fontSize = 12.sp) },
+                        eInkMode = eInk,
                         modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
                     )
                 }
             }
 
             TextPanelItem.SPINE_SHADOW -> SettingChipSection("書脊效果") {
-                FilterChip(
+                ReaderLayerFilterChip(
                     selected = settings.showSpineShadow,
                     onClick = { onUpdateSettings(settings.copy(showSpineShadow = !settings.showSpineShadow)) },
                     label = { Text("書脊陰影", fontSize = 12.sp) },
+                    eInkMode = eInk,
                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
                 )
             }
@@ -1563,7 +1565,7 @@ private fun ReaderInspectorContent(
                 OutlinedButton(
                     onClick = onOpenTapZonesDialog,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    border = BorderStroke(1.dp, if (eInk) Color.Black else cs.outlineVariant),
+                    border = BorderStroke(if (eInk) 1.25.dp else 1.dp, if (eInk) Color.Black else cs.outlineVariant),
                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
                 ) {
                     Text("自訂九宮格點擊", fontSize = 12.sp)
@@ -1572,7 +1574,7 @@ private fun ReaderInspectorContent(
 
             TextPanelItem.WRITING_MODE -> SettingChipSection("書寫方向") {
                 WritingMode.entries.forEach { wm ->
-                    FilterChip(
+                    ReaderLayerFilterChip(
                         selected = settings.writingMode == wm,
                         onClick = {
                             val nextZones = if (wm == WritingMode.VERTICAL) {
@@ -1583,26 +1585,29 @@ private fun ReaderInspectorContent(
                             onUpdateSettings(settings.copy(writingMode = wm, tapZones = nextZones))
                         },
                         label = { Text(wm.label, fontSize = 12.sp) },
+                        eInkMode = eInk,
                         modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
                     )
                 }
             }
 
             TextPanelItem.VERTICAL_NATURAL_SWIPE -> SettingChipSection("直排翻頁方向") {
-                FilterChip(
+                ReaderLayerFilterChip(
                     selected = settings.verticalNaturalSwipe,
                     onClick = { onUpdateSettings(settings.copy(verticalNaturalSwipe = !settings.verticalNaturalSwipe)) },
                     label = { Text("直排自然右翻左", fontSize = 12.sp) },
+                    eInkMode = eInk,
                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
                 )
             }
 
             TextPanelItem.PAGE_MODE -> SettingChipSection("分頁模式（寬視窗自動支援雙頁書冊）") {
                 DualPageMode.entries.forEach { dm ->
-                    FilterChip(
+                    ReaderLayerFilterChip(
                         selected = settings.dualPageMode == dm,
                         onClick = { onUpdateSettings(settings.copy(dualPageMode = dm)) },
                         label = { Text(dm.label, fontSize = 12.sp) },
+                        eInkMode = eInk,
                         modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
                     )
                 }
@@ -1610,10 +1615,11 @@ private fun ReaderInspectorContent(
 
             TextPanelItem.CHINESE_CONVERSION -> SettingChipSection("繁簡語系轉換") {
                 ChineseConvertMode.entries.forEach { cc ->
-                    FilterChip(
+                    ReaderLayerFilterChip(
                         selected = settings.chineseConvertMode == cc,
                         onClick = { onUpdateSettings(settings.copy(chineseConvertMode = cc)) },
                         label = { Text(cc.label, fontSize = 12.sp) },
+                        eInkMode = eInk,
                         modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
                     )
                 }
@@ -1638,10 +1644,11 @@ private fun ReaderInspectorContent(
             )
 
             TextPanelItem.FONT_BOLD -> SettingChipSection("字重") {
-                FilterChip(
+                ReaderLayerFilterChip(
                     selected = settings.fontBold,
                     onClick = { onUpdateSettings(settings.copy(fontBold = !settings.fontBold)) },
                     label = { Text("加粗", fontSize = 12.sp) },
+                    eInkMode = eInk,
                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
                 )
             }
@@ -1685,7 +1692,7 @@ private fun ReaderInspectorContent(
 
             TextPanelItem.RESET_TYPOGRAPHY -> OutlinedButton(
                 onClick = onResetTypographyDefaults,
-                border = BorderStroke(1.dp, if (eInk) Color.Black else cs.outlineVariant),
+                border = BorderStroke(if (eInk) 1.25.dp else 1.dp, if (eInk) Color.Black else cs.outlineVariant),
                 modifier = Modifier.fillMaxWidth().pointerHoverIcon(PointerIcon.Hand)
             ) {
                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1708,10 +1715,11 @@ private fun ReaderInspectorContent(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 ReaderSettingsTab.entries.forEach { tab ->
-                    FilterChip(
+                    ReaderLayerFilterChip(
                         selected = activePanelTab == tab,
                         onClick = { onSelectTab(tab) },
                         label = { Text(tab.label, fontSize = 12.sp) },
+                        eInkMode = eInk,
                         modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
                     )
                 }

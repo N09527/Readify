@@ -131,7 +131,7 @@ internal fun StudyNavigationRow(
                     Surface(
                         shape = RoundedCornerShape(4.dp),
                         color = if (eInkMode) Color(0xFFEDEDED) else cs.primaryContainer,
-                        border = if (eInkMode) BorderStroke(1.dp, Color.Black) else null,
+                        border = if (eInkMode) BorderStroke(1.25.dp, Color.Black) else null,
                     ) {
                         Text(
                             text = badgeText,
@@ -171,6 +171,7 @@ internal fun StudyStatusBanner(
 ) {
     val cs = MaterialTheme.colorScheme
     val bgColor = when {
+        eInkMode && isError -> Color.White
         eInkMode -> Color(0xFFEDEDED)
         isError -> cs.errorContainer
         else -> cs.secondaryContainer
@@ -183,7 +184,7 @@ internal fun StudyStatusBanner(
     Surface(
         shape = shape,
         color = bgColor,
-        border = if (eInkMode) BorderStroke(1.25.dp, Color.Black) else null,
+        border = if (eInkMode) BorderStroke(if (isError) 2.dp else 1.25.dp, Color.Black) else null,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
@@ -200,6 +201,7 @@ internal fun StudyStatusBanner(
                 text = message,
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.bodySmall,
+                fontWeight = if (eInkMode && isError) FontWeight.Bold else null,
                 color = fgColor,
             )
             if (!isBusy) {
@@ -656,7 +658,7 @@ internal fun StudyProviderSubpage(
                                             Surface(
                                                 shape = RoundedCornerShape(if (eInk) 6.dp else 10.dp),
                                                 color = if (eInk) Color(0xFFEDEDED) else cs.primaryContainer,
-                                                border = if (eInk) BorderStroke(1.dp, Color.Black) else null,
+                                                border = if (eInk) BorderStroke(1.25.dp, Color.Black) else null,
                                                 modifier = Modifier.fillMaxWidth(),
                                             ) {
                                                 Row(
@@ -804,8 +806,14 @@ internal fun StudyProviderSubpage(
                                                 Button(
                                                     enabled = !isBusy && hasGoogleClient,
                                                     onClick = authAction,
+                                                    border = if (eInk) BorderStroke(1.25.dp, Color.Black) else null,
                                                     colors = if (eInk) {
-                                                        ButtonDefaults.buttonColors(containerColor = Color.Black, contentColor = Color.White)
+                                                        ButtonDefaults.buttonColors(
+                                                            containerColor = Color.Black,
+                                                            contentColor = Color.White,
+                                                            disabledContainerColor = Color(0xFFEDEDED),
+                                                            disabledContentColor = Color(0xFF444444),
+                                                        )
                                                     } else {
                                                         ButtonDefaults.buttonColors()
                                                     },
@@ -821,7 +829,7 @@ internal fun StudyProviderSubpage(
                                             Surface(
                                                 shape = RoundedCornerShape(if (eInk) 6.dp else 10.dp),
                                                 color = if (eInk) Color(0xFFEDEDED) else cs.primaryContainer,
-                                                border = if (eInk) BorderStroke(1.dp, Color.Black) else null,
+                                                border = if (eInk) BorderStroke(1.25.dp, Color.Black) else null,
                                                 modifier = Modifier.fillMaxWidth(),
                                             ) {
                                                 Row(
@@ -956,8 +964,14 @@ internal fun StudyProviderSubpage(
                                                 Button(
                                                     enabled = !isBusy && od.clientId.isNotBlank(),
                                                     onClick = authAction,
+                                                    border = if (eInk) BorderStroke(1.25.dp, Color.Black) else null,
                                                     colors = if (eInk) {
-                                                        ButtonDefaults.buttonColors(containerColor = Color.Black, contentColor = Color.White)
+                                                        ButtonDefaults.buttonColors(
+                                                            containerColor = Color.Black,
+                                                            contentColor = Color.White,
+                                                            disabledContainerColor = Color(0xFFEDEDED),
+                                                            disabledContentColor = Color(0xFF444444),
+                                                        )
                                                     } else {
                                                         ButtonDefaults.buttonColors()
                                                     },
@@ -979,6 +993,17 @@ internal fun StudyProviderSubpage(
                                     )
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Button(
+                                            border = if (eInk) BorderStroke(1.25.dp, Color.Black) else null,
+                                            colors = if (eInk) {
+                                                ButtonDefaults.buttonColors(
+                                                    containerColor = Color.Black,
+                                                    contentColor = Color.White,
+                                                    disabledContainerColor = Color(0xFFEDEDED),
+                                                    disabledContentColor = Color(0xFF444444),
+                                                )
+                                            } else {
+                                                ButtonDefaults.buttonColors()
+                                            },
                                             onClick = {
                                                 if (OAuthPkceHelper.submitManualCallbackUrlOrCode(manualOAuthInput)) {
                                                     onManualOAuthInputChange("")
@@ -1017,8 +1042,14 @@ internal fun StudyProviderSubpage(
                                         Button(
                                             enabled = !isBusy && summary.isConfigured,
                                             onClick = onStartTwoWaySync,
+                                            border = if (eInk) BorderStroke(1.25.dp, Color.Black) else null,
                                             colors = if (eInk) {
-                                                ButtonDefaults.buttonColors(containerColor = Color.Black, contentColor = Color.White)
+                                                ButtonDefaults.buttonColors(
+                                                    containerColor = Color.Black,
+                                                    contentColor = Color.White,
+                                                    disabledContainerColor = Color(0xFFEDEDED),
+                                                    disabledContentColor = Color(0xFF444444),
+                                                )
                                             } else {
                                                 ButtonDefaults.buttonColors()
                                             },

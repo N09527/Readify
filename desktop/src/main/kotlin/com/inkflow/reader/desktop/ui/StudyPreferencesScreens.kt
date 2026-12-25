@@ -611,7 +611,7 @@ internal fun StudyAppearanceAndFontSubpage(
                                                 availableFonts = FontManager.scanAvailableFonts(dir.absolutePath)
                                             }
                                         },
-                                        border = BorderStroke(1.dp, if (eInk) Color.Black else cs.outline),
+                                        border = BorderStroke(if (eInk) 1.25.dp else 1.dp, if (eInk) Color.Black else cs.outline),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                         modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                                     ) { Text("指定字型資料夾", fontSize = 12.sp) }
