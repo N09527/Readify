@@ -46,6 +46,7 @@ import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import javax.swing.SwingUtilities
 import kotlin.coroutines.CoroutineContext
 
 /** Drives the real [ReaderScreen] and checks what a jump leaves on disk, with no page turn afterwards. */
@@ -105,8 +106,17 @@ class ReaderJumpTests {
 
     // ---------------------------------------------------------------- harness
 
-    private fun reader(dir: File, startChapter: Int = 0, block: Harness.() -> Unit) =
-        Harness(dir, startChapter).use { it.block() }
+    /**
+     * Runs on the AWT event thread, like the app. Compose sends its state change notifications from there, and a
+     * scene driven by another thread at the same time occasionally misses one and stops updating.
+     */
+    private fun reader(dir: File, startChapter: Int = 0, block: Harness.() -> Unit) {
+        var failure: Throwable? = null
+        SwingUtilities.invokeAndWait {
+            failure = runCatching { Harness(dir, startChapter).use { it.block() } }.exceptionOrNull()
+        }
+        failure?.let { throw it }
+    }
 
     /** Every body character occurs once in the book, so searching for one gives exactly one hit. */
     private fun PageContent.firstBodyChar(): String =
@@ -162,7 +172,16 @@ class ReaderJumpTests {
             scene.setContent {
                 ReaderScreen(book = book, repository = repo, settings = settings, onUpdateSettings = {}, onBack = {})
             }
-            settle()
+            awaitReady(startChapter)
+        }
+
+        /** The menu opens only once the book is parsed, and its page counter is right only once it is paginated. */
+        private fun awaitReady(chapter: Int) {
+            openMenu()
+            val counter = "1 / ${pagesOf(chapter).size}"
+            await("page counter '$counter'") { nodes().any { counter in it.labels() } }
+            press(Key.Escape)
+            await("menu to close") { find("目錄") == null }
         }
 
         fun pagesOf(chapter: Int): List<PageContent> {
@@ -190,9 +209,16 @@ class ReaderJumpTests {
 
         fun openMenu() {
             val center = Offset(size.width / 2f, size.height / 2f)
-            scene.sendPointerEvent(PointerEventType.Press, center)
-            scene.sendPointerEvent(PointerEventType.Release, center)
-            await("menu") { find("目錄") != null }
+            var nextTap = 0L
+            await("menu") {
+                // Taps before the book is parsed reach nothing, so repeat them until one opens the menu.
+                if (find("目錄") == null && System.nanoTime() >= nextTap) {
+                    scene.sendPointerEvent(PointerEventType.Press, center)
+                    scene.sendPointerEvent(PointerEventType.Release, center)
+                    nextTap = System.nanoTime() + TAP_RETRY_NS
+                }
+                find("目錄") != null
+            }
         }
 
         fun click(label: String) {
@@ -205,7 +231,7 @@ class ReaderJumpTests {
             await("search field") { nodes().any { SemanticsActions.SetText in it.config } }
             nodes().first { SemanticsActions.SetText in it.config }
                 .config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(text))
-            settle()
+            await("search button") { find("搜尋")?.let { SemanticsProperties.Disabled !in it.config } == true }
             click("搜尋")
             // The hit is the only clickable row naming its chapter inside the dialog.
             await("search hit") { hitRow(text) != null }
@@ -245,12 +271,6 @@ class ReaderJumpTests {
             }
         }
 
-        /** Runs the screen until it has been idle long enough for background parsing and pagination to finish. */
-        private fun settle() {
-            val end = System.nanoTime() + SETTLE_NS
-            while (System.nanoTime() < end) pump()
-        }
-
         private fun pump() {
             tasks.poll(5, TimeUnit.MILLISECONDS)?.run()
             while (true) (tasks.poll() ?: break).run()
@@ -261,7 +281,7 @@ class ReaderJumpTests {
     }
 
     private companion object {
-        const val TIMEOUT_NS = 5_000_000_000L
-        const val SETTLE_NS = 700_000_000L
+        const val TIMEOUT_NS = 30_000_000_000L
+        const val TAP_RETRY_NS = 2_000_000_000L
     }
 }
