@@ -11,8 +11,10 @@ private struct ExportBackupFileItem: Identifiable {
 struct CloudSyncScreen: View {
     let repository: AppRepository
     let eInkMode: Bool
+    /// Changes when this screen has to reload the stored configuration.
+    let storedConfigVersion: Int
+    let onConfigChanged: (CloudSyncConfig) -> Void
     let onSyncCompleted: () -> Void
-    let onBack: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var syncCoordinator = CloudSyncCoordinator.shared
@@ -89,6 +91,12 @@ struct CloudSyncScreen: View {
                 statusMessage = bgMsg
                 statusIsError = syncCoordinator.isError
             }
+        }
+        .onChange(of: storedConfigVersion) { _ in
+            config = repository.loadCloudSyncConfig()
+        }
+        .onChange(of: config) { updated in
+            onConfigChanged(updated)
         }
         .onChange(of: syncCoordinator.isSyncing) { syncing in
             isBusy = syncing
@@ -180,17 +188,6 @@ struct CloudSyncScreen: View {
     private var headerBar: some View {
         let p = palette
         return HStack(spacing: 12) {
-            HeaderIconButton(
-                systemImage: "chevron.left",
-                accessibilityTitle: "返回書架",
-                eInkMode: eInkMode,
-                palette: p,
-                size: 40
-            ) {
-                OAuthPkceHelper.cancelActiveSession()
-                onBack()
-            }
-
             VStack(alignment: .leading, spacing: 2) {
                 Text("雲端同步與備份")
                     .font(.title3.weight(.bold))
