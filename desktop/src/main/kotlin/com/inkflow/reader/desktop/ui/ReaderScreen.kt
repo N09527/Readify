@@ -74,7 +74,8 @@ fun ReaderScreen(
     settings: ReaderSettings,
     onUpdateSettings: (ReaderSettings) -> Unit,
     onSwitchPdfToVisual: (() -> Unit)? = null,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    syncStatusStrip: (@Composable () -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current.density
@@ -688,6 +689,7 @@ fun ReaderScreen(
                                 thickness = if (eInk) 1.25.dp else 1.dp,
                                 color = if (eInk) Color.Black else cs.outlineVariant
                             )
+                            syncStatusStrip?.invoke()
                         }
                     }
 

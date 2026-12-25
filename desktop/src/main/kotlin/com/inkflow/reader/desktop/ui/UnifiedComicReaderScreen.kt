@@ -78,7 +78,8 @@ fun UnifiedComicReaderScreen(
     onSaveOnlineProgress: (workKey: String, chapterUrl: String, pageIndex: Int, pageCount: Int) -> Unit = { _, _, _, _ -> },
     onSwitchOnlineChapter: ((OnlineChapterRecord) -> Unit)? = null,
     onSwitchPdfToReflow: (() -> Unit)? = null,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    syncStatusStrip: (@Composable () -> Unit)? = null
 ) {
     val density = LocalDensity.current.density
     val systemDark = isSystemInDarkTheme()
@@ -905,6 +906,7 @@ fun UnifiedComicReaderScreen(
                                 thickness = if (eInk) 1.25.dp else 1.dp,
                                 color = if (eInk) Color.Black else cs.outlineVariant
                             )
+                            syncStatusStrip?.invoke()
                         }
                     }
 
