@@ -33,15 +33,19 @@ final class CloudSyncManager {
     private static let extApkCloudPrefix = "_ext_"
 
     private let repository: AppRepository
+    /// Lets tests supply a fake cloud; nil uses the configured provider.
+    private let clientFactory: ((CloudSyncConfig) -> CloudStorageClient)?
 
-    init(repository: AppRepository) {
+    init(repository: AppRepository, clientFactory: ((CloudSyncConfig) -> CloudStorageClient)? = nil) {
         self.repository = repository
+        self.clientFactory = clientFactory
     }
 
     func createClient(
         config: CloudSyncConfig,
         onConfigUpdated: @escaping @Sendable (CloudSyncConfig) -> Void
     ) -> CloudStorageClient {
+        if let clientFactory { return clientFactory(config) }
         let repo = repository
         switch config.activeProvider {
         case .WEBDAV:
@@ -158,9 +162,8 @@ final class CloudSyncManager {
 
         await onProgress("正在下載雲端同步紀錄 (\(Self.stateFile))…")
         let remoteStateBytes = try await client.downloadBytes(remotePath: Self.stateFile)
-        let remoteJson: [String: Any]? = remoteStateBytes.flatMap { bytes in
-            (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any]
-        }
+        // Must throw before anything below merges, uploads or deletes.
+        let remoteJson = try CloudStateReader.read(remoteStateBytes, fileName: Self.stateFile)
 
         let remoteSupportsFolders = (remoteJson?["folderTimestamps"] != nil) || (remoteJson?["deletedFolderTimestamps"] != nil)
         let rawRemoteBooks = parseRemoteBooks(remoteJson).filter { $0.format != .ONLINE }
