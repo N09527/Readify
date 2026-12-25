@@ -46,6 +46,7 @@ import com.inkflow.reader.desktop.FileDialogs
 import com.inkflow.reader.engine.InteractivePageTurnBox
 import com.inkflow.reader.engine.PageContent
 import com.inkflow.reader.engine.ReaderLayoutMetrics
+import com.inkflow.reader.engine.ReadingAnchor
 import com.inkflow.reader.engine.SpineFlipGeometry
 import com.inkflow.reader.engine.TextPaginator
 import com.inkflow.reader.engine.TextSpreadCanvas
@@ -59,12 +60,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import kotlin.math.roundToInt
-
-private enum class ReaderPanelTab(val label: String) {
-    APPEARANCE("主題與翻頁"),
-    LAYOUT("字體與排版"),
-    SPACING("字級與間距")
-}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -96,7 +91,8 @@ fun ReaderScreen(
 
     var showMenuOverlay by remember { mutableStateOf(false) }
     var showRightInspector by remember { mutableStateOf(true) }
-    var activePanelTab by remember { mutableStateOf(ReaderPanelTab.APPEARANCE) }
+    var activePanelTab by remember { mutableStateOf(ReaderSettingsTab.THEME_AND_TURN) }
+    val settingsLayers = remember(showMenuOverlay) { ReaderSettingsLayersState() }
     var showTocDialog by remember { mutableStateOf(false) }
     var showBookmarksDialog by remember { mutableStateOf(false) }
     var showSearchDialog by remember { mutableStateOf(false) }
@@ -153,6 +149,24 @@ fun ReaderScreen(
         else ReaderLayoutMetrics.computeDualPage(viewportSize.width, viewportSize.height, density, settings.dualPageMode)
     }
 
+    /** Shows the spread containing [anchorCharOffset], keeping the anchor while it stays on screen. */
+    fun showAnchoredSpread(pageList: List<PageContent>) {
+        val idx = ReadingAnchor.pageIndexFor(pageList, anchorCharOffset, isDualPage)
+        pageStartIndex = idx
+        val first = pageList.getOrNull(idx) ?: return
+        anchorCharOffset = ReadingAnchor.retain(
+            anchor = anchorCharOffset,
+            first = first,
+            second = if (isDualPage) pageList.getOrNull(idx + 1) else null
+        )
+    }
+
+    /** Bookmark and search jumps. Staying in the chapter does not re-paginate, so the page is set here. */
+    fun jumpTo(targetChapter: Int, charOffset: Int) {
+        anchorCharOffset = charOffset
+        if (targetChapter == chapterIndex) showAnchoredSpread(pages) else chapterIndex = targetChapter
+    }
+
     LaunchedEffect(
         activeChapter?.index,
         activeChapter?.content,
@@ -194,14 +208,7 @@ fun ReaderScreen(
             )
         }
         pages = computed
-        if (computed.isNotEmpty()) {
-            val matchedIdx = computed.indexOfFirst { anchorCharOffset in it.startOffset..it.endOffset }
-                .takeIf { it >= 0 }
-                ?: computed.indexOfLast { it.startOffset <= anchorCharOffset }.coerceAtLeast(0)
-            pageStartIndex = matchedIdx.coerceIn(0, computed.lastIndex)
-        } else {
-            pageStartIndex = 0
-        }
+        showAnchoredSpread(computed)
     }
 
     /** Off the UI thread: every save waits for the disk. */
@@ -218,6 +225,13 @@ fun ReaderScreen(
         val withinCh = if (pageList.size <= 1) 1f else (pgIdx + (if (isDualPage) 2 else 1)).coerceAtMost(pageList.size).toFloat() / pageList.size.toFloat()
         val overall = ((chIdx.toFloat() + withinCh) / chCount.toFloat()).coerceIn(0f, 1f)
         saveProgress(chIdx, offset, overall)
+    }
+
+    /** Snaps to the first page of a spread, the same alignment a re-pagination uses. */
+    fun scrubToPage(rawIdx: Int) {
+        val idx = if (isDualPage) (rawIdx / 2) * 2 else rawIdx
+        pageStartIndex = idx
+        persistProgress(chapterIndex, idx)
     }
 
     fun goNextSpread() {
@@ -709,10 +723,7 @@ fun ReaderScreen(
                                     totalChapters = chapters.size.coerceAtLeast(1),
                                     totalProgressPercent = overlayProgressPercent,
                                     isRtlSlider = isRtlTurn,
-                                    onScrubPage = { idx ->
-                                        pageStartIndex = idx
-                                        persistProgress(chapterIndex, idx)
-                                    },
+                                    onScrubPage = ::scrubToPage,
                                     onPrevChapter = {
                                         chapterIndex = (chapterIndex - 1).coerceAtLeast(0)
                                         anchorCharOffset = 0
@@ -750,6 +761,7 @@ fun ReaderScreen(
                                         )
                                         ReaderInspectorContent(
                                             settings = settings,
+                                            layersState = settingsLayers,
                                             activePanelTab = activePanelTab,
                                             onSelectTab = { activePanelTab = it },
                                             onUpdateSettings = onUpdateSettings,
@@ -809,10 +821,7 @@ fun ReaderScreen(
                                         totalChapters = chapters.size.coerceAtLeast(1),
                                         totalProgressPercent = overlayProgressPercent,
                                         isRtlSlider = isRtlTurn,
-                                        onScrubPage = { idx ->
-                                            pageStartIndex = idx
-                                            persistProgress(chapterIndex, idx)
-                                        },
+                                        onScrubPage = ::scrubToPage,
                                         onPrevChapter = {
                                             chapterIndex = (chapterIndex - 1).coerceAtLeast(0)
                                             anchorCharOffset = 0
@@ -828,6 +837,7 @@ fun ReaderScreen(
                                 HorizontalDivider(color = if (eInk) Color.Black else cs.outlineVariant)
                                 ReaderInspectorContent(
                                     settings = settings,
+                                    layersState = settingsLayers,
                                     activePanelTab = activePanelTab,
                                     onSelectTab = { activePanelTab = it },
                                     onUpdateSettings = onUpdateSettings,
@@ -1055,8 +1065,7 @@ fun ReaderScreen(
                                     modifier = Modifier
                                         .pointerHoverIcon(PointerIcon.Hand)
                                         .clickable {
-                                            chapterIndex = bm.chapterIndex.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
-                                            anchorCharOffset = bm.charOffset
+                                            jumpTo(bm.chapterIndex.coerceIn(0, (chapters.size - 1).coerceAtLeast(0)), bm.charOffset)
                                             showBookmarksDialog = false
                                             showMenuOverlay = false
                                         }
@@ -1191,8 +1200,7 @@ fun ReaderScreen(
                                         modifier = Modifier
                                             .pointerHoverIcon(PointerIcon.Hand)
                                             .clickable {
-                                                chapterIndex = h.chapterIndex
-                                                anchorCharOffset = h.charOffset
+                                                jumpTo(h.chapterIndex, h.charOffset)
                                                 showSearchDialog = false
                                                 showMenuOverlay = false
                                             }
@@ -1472,8 +1480,9 @@ private fun ReaderProgressRowContent(
 @Composable
 private fun ReaderInspectorContent(
     settings: ReaderSettings,
-    activePanelTab: ReaderPanelTab,
-    onSelectTab: (ReaderPanelTab) -> Unit,
+    layersState: ReaderSettingsLayersState,
+    activePanelTab: ReaderSettingsTab,
+    onSelectTab: (ReaderSettingsTab) -> Unit,
     onUpdateSettings: (ReaderSettings) -> Unit,
     sessionDimLevel: Float = 1f,
     onSessionDimChange: (Float) -> Unit = {},
@@ -1484,240 +1493,232 @@ private fun ReaderInspectorContent(
 ) {
     val eInk = LocalEInkMode.current
     val cs = MaterialTheme.colorScheme
-    val scrollState = rememberScrollState()
+    val vertical = settings.writingMode == WritingMode.VERTICAL
 
-    Column(modifier = modifier) {
-        // Segmented Category Tabs
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)
-        ) {
-            ReaderPanelTab.entries.forEach { tab ->
-                FilterChip(
-                    selected = activePanelTab == tab,
-                    onClick = { onSelectTab(tab) },
-                    label = { Text(tab.label, fontSize = 12.sp) },
+    val renderItem: @Composable (TextPanelItem) -> Unit = { item ->
+        when (item) {
+            TextPanelItem.FONT_SIZE -> SettingStepperSliderRow(
+                label = "字級大小",
+                valueText = "${settings.fontSizeSp.toInt()} sp",
+                value = settings.fontSizeSp,
+                valueRange = 13f..38f,
+                stepDelta = 1f,
+                onValueChange = { onUpdateSettings(settings.copy(fontSizeSp = it)) }
+            )
+
+            TextPanelItem.DIMMING -> SettingStepperSliderRow(
+                label = "閱讀調光（離開還原）",
+                valueText = "${(sessionDimLevel * 100f).roundToInt()}%",
+                value = sessionDimLevel,
+                valueRange = 0.45f..1f,
+                stepDelta = 0.05f,
+                onValueChange = { onSessionDimChange(it.coerceIn(0.45f, 1f)) },
+                trailingHeader = {
+                    if (sessionDimLevel < 0.999f) {
+                        TextButton(
+                            onClick = { onSessionDimChange(1f) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier.height(24.dp).pointerHoverIcon(PointerIcon.Hand)
+                        ) { Text("100%", fontSize = 11.sp) }
+                    }
+                }
+            )
+
+            TextPanelItem.FONT -> SettingChipSection("閱讀字型") {
+                Button(
+                    onClick = onOpenFontsDialog,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
-                )
-            }
-        }
-
-        HorizontalDivider(color = if (eInk) Color.Black else cs.outlineVariant)
-
-        Box(modifier = Modifier.weight(1f, fill = false).fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(scrollState)
-                    .padding(start = 14.dp, end = 18.dp, top = 12.dp, bottom = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                when (activePanelTab) {
-                    ReaderPanelTab.APPEARANCE -> {
-                        ReaderThemeSwatchSelector(
-                            settings = settings,
-                            onUpdateSettings = onUpdateSettings
-                        )
-
-                        if (!eInk) {
-                            SettingStepperSliderRow(
-                                label = "閱讀調光（離開還原）",
-                                valueText = "${(sessionDimLevel * 100f).roundToInt()}%",
-                                value = sessionDimLevel,
-                                valueRange = 0.45f..1f,
-                                stepDelta = 0.05f,
-                                onValueChange = { onSessionDimChange(it.coerceIn(0.45f, 1f)) },
-                                trailingHeader = {
-                                    if (sessionDimLevel < 0.999f) {
-                                        TextButton(
-                                            onClick = { onSessionDimChange(1f) },
-                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                            modifier = Modifier.height(24.dp).pointerHoverIcon(PointerIcon.Hand)
-                                        ) { Text("100%", fontSize = 11.sp) }
-                                    }
-                                }
-                            )
-                        }
-
-                        SettingChipSection("分頁模式（寬視窗自動支援雙頁書冊）") {
-                            DualPageMode.entries.forEach { dm ->
-                                FilterChip(
-                                    selected = settings.dualPageMode == dm,
-                                    onClick = { onUpdateSettings(settings.copy(dualPageMode = dm)) },
-                                    label = { Text(dm.label, fontSize = 12.sp) },
-                                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
-                                )
-                            }
-                            FilterChip(
-                                selected = settings.showSpineShadow,
-                                onClick = { onUpdateSettings(settings.copy(showSpineShadow = !settings.showSpineShadow)) },
-                                label = { Text("書脊陰影", fontSize = 12.sp) },
-                                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
-                            )
-                        }
-
-                        SettingChipSection("翻頁過場動畫") {
-                            PageTurnAnimation.entries.forEach { anim ->
-                                FilterChip(
-                                    selected = settings.pageTurnAnimation == anim,
-                                    onClick = { onUpdateSettings(settings.copy(pageTurnAnimation = anim)) },
-                                    label = { Text(anim.label, fontSize = 12.sp) },
-                                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
-                                )
-                            }
-                        }
-                    }
-
-                    ReaderPanelTab.LAYOUT -> {
-                        SettingChipSection("書寫與翻頁方向") {
-                            WritingMode.entries.forEach { wm ->
-                                FilterChip(
-                                    selected = settings.writingMode == wm,
-                                    onClick = {
-                                        val nextZones = if (wm == WritingMode.VERTICAL) {
-                                            ReaderSettings.defaultVerticalTapZones()
-                                        } else {
-                                            ReaderSettings.defaultHorizontalTapZones()
-                                        }
-                                        onUpdateSettings(settings.copy(writingMode = wm, tapZones = nextZones))
-                                    },
-                                    label = { Text(wm.label, fontSize = 12.sp) },
-                                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
-                                )
-                            }
-                            if (settings.writingMode == WritingMode.VERTICAL) {
-                                FilterChip(
-                                    selected = settings.verticalNaturalSwipe,
-                                    onClick = { onUpdateSettings(settings.copy(verticalNaturalSwipe = !settings.verticalNaturalSwipe)) },
-                                    label = { Text("直排自然右翻左", fontSize = 12.sp) },
-                                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
-                                )
-                            }
-                        }
-
-                        SettingChipSection("繁簡語系轉換") {
-                            ChineseConvertMode.entries.forEach { cc ->
-                                FilterChip(
-                                    selected = settings.chineseConvertMode == cc,
-                                    onClick = { onUpdateSettings(settings.copy(chineseConvertMode = cc)) },
-                                    label = { Text(cc.label, fontSize = 12.sp) },
-                                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
-                                )
-                            }
-                        }
-
-                        SettingChipSection("閱讀字型與點擊熱區") {
-                            Button(
-                                onClick = onOpenFontsDialog,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
-                            ) {
-                                Text("字型：${settings.customFontName ?: "系統預設"}", fontSize = 12.sp)
-                            }
-                            OutlinedButton(
-                                onClick = onOpenTapZonesDialog,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                border = BorderStroke(1.dp, if (eInk) Color.Black else cs.outlineVariant),
-                                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
-                            ) {
-                                Text("自訂九宮格點擊", fontSize = 12.sp)
-                            }
-                        }
-                    }
-
-                    ReaderPanelTab.SPACING -> {
-                        SettingStepperSliderRow(
-                            label = "字級大小",
-                            valueText = "${settings.fontSizeSp.toInt()} sp",
-                            value = settings.fontSizeSp,
-                            valueRange = 13f..38f,
-                            stepDelta = 1f,
-                            onValueChange = { onUpdateSettings(settings.copy(fontSizeSp = it)) },
-                            trailingHeader = {
-                                FilterChip(
-                                    selected = settings.fontBold,
-                                    onClick = { onUpdateSettings(settings.copy(fontBold = !settings.fontBold)) },
-                                    label = { Text("加粗", fontSize = 11.sp) },
-                                    modifier = Modifier.height(26.dp).pointerHoverIcon(PointerIcon.Hand)
-                                )
-                            }
-                        )
-
-                        SettingStepperSliderRow(
-                            label = "行距倍率",
-                            valueText = "%.2f".format(settings.lineSpacingMultiplier),
-                            value = settings.lineSpacingMultiplier,
-                            valueRange = 1.15f..2.6f,
-                            stepDelta = 0.05f,
-                            onValueChange = { onUpdateSettings(settings.copy(lineSpacingMultiplier = it)) }
-                        )
-
-                        SettingStepperSliderRow(
-                            label = "字元間距",
-                            valueText = "${"%.2f".format(settings.letterSpacingEm)} em",
-                            value = settings.letterSpacingEm,
-                            valueRange = 0f..0.35f,
-                            stepDelta = 0.02f,
-                            onValueChange = { onUpdateSettings(settings.copy(letterSpacingEm = it)) }
-                        )
-
-                        SettingStepperSliderRow(
-                            label = "段落間距",
-                            valueText = "${"%.2f".format(settings.paragraphSpacingEm)} em",
-                            value = settings.paragraphSpacingEm,
-                            valueRange = 0f..1.5f,
-                            stepDelta = 0.1f,
-                            onValueChange = { onUpdateSettings(settings.copy(paragraphSpacingEm = it)) }
-                        )
-
-                        SettingStepperSliderRow(
-                            label = "段首縮排",
-                            valueText = "${settings.paragraphIndentChars} 字",
-                            value = settings.paragraphIndentChars.toFloat(),
-                            valueRange = 0f..4f,
-                            stepDelta = 1f,
-                            steps = 3,
-                            onValueChange = { onUpdateSettings(settings.copy(paragraphIndentChars = it.toInt())) }
-                        )
-
-                        SettingStepperSliderRow(
-                            label = "左右邊距",
-                            valueText = "${settings.marginHorizontalDp.toInt()} dp",
-                            value = settings.marginHorizontalDp,
-                            valueRange = 6f..72f,
-                            stepDelta = 4f,
-                            onValueChange = { onUpdateSettings(settings.copy(marginHorizontalDp = it)) }
-                        )
-
-                        SettingStepperSliderRow(
-                            label = "上下邊距",
-                            valueText = "${settings.marginVerticalDp.toInt()} dp",
-                            value = settings.marginVerticalDp,
-                            valueRange = 6f..64f,
-                            stepDelta = 4f,
-                            onValueChange = { onUpdateSettings(settings.copy(marginVerticalDp = it)) }
-                        )
-
-                        OutlinedButton(
-                            onClick = onResetTypographyDefaults,
-                            border = BorderStroke(1.dp, if (eInk) Color.Black else cs.outlineVariant),
-                            modifier = Modifier.fillMaxWidth().pointerHoverIcon(PointerIcon.Hand)
-                        ) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("重設預設值", fontSize = 12.sp)
-                        }
-                    }
+                ) {
+                    Text("字型：${settings.customFontName ?: "系統預設"}", fontSize = 12.sp)
                 }
             }
 
-            ReadifyVerticalScrollbar(
-                scrollState = scrollState,
-                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 4.dp, horizontal = 2.dp)
+            TextPanelItem.THEME_SWATCHES -> ReaderThemeSwatchSelector(
+                settings = settings,
+                onUpdateSettings = onUpdateSettings
             )
+
+            TextPanelItem.PAGE_TURN_ANIMATION -> SettingChipSection("翻頁過場動畫") {
+                PageTurnAnimation.entries.forEach { anim ->
+                    FilterChip(
+                        selected = settings.pageTurnAnimation == anim,
+                        onClick = { onUpdateSettings(settings.copy(pageTurnAnimation = anim)) },
+                        label = { Text(anim.label, fontSize = 12.sp) },
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                    )
+                }
+            }
+
+            TextPanelItem.SPINE_SHADOW -> SettingChipSection("書脊效果") {
+                FilterChip(
+                    selected = settings.showSpineShadow,
+                    onClick = { onUpdateSettings(settings.copy(showSpineShadow = !settings.showSpineShadow)) },
+                    label = { Text("書脊陰影", fontSize = 12.sp) },
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                )
+            }
+
+            TextPanelItem.TAP_ZONES -> SettingChipSection("點擊熱區") {
+                OutlinedButton(
+                    onClick = onOpenTapZonesDialog,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    border = BorderStroke(1.dp, if (eInk) Color.Black else cs.outlineVariant),
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                ) {
+                    Text("自訂九宮格點擊", fontSize = 12.sp)
+                }
+            }
+
+            TextPanelItem.WRITING_MODE -> SettingChipSection("書寫方向") {
+                WritingMode.entries.forEach { wm ->
+                    FilterChip(
+                        selected = settings.writingMode == wm,
+                        onClick = {
+                            val nextZones = if (wm == WritingMode.VERTICAL) {
+                                ReaderSettings.defaultVerticalTapZones()
+                            } else {
+                                ReaderSettings.defaultHorizontalTapZones()
+                            }
+                            onUpdateSettings(settings.copy(writingMode = wm, tapZones = nextZones))
+                        },
+                        label = { Text(wm.label, fontSize = 12.sp) },
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                    )
+                }
+            }
+
+            TextPanelItem.VERTICAL_NATURAL_SWIPE -> SettingChipSection("直排翻頁方向") {
+                FilterChip(
+                    selected = settings.verticalNaturalSwipe,
+                    onClick = { onUpdateSettings(settings.copy(verticalNaturalSwipe = !settings.verticalNaturalSwipe)) },
+                    label = { Text("直排自然右翻左", fontSize = 12.sp) },
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                )
+            }
+
+            TextPanelItem.PAGE_MODE -> SettingChipSection("分頁模式（寬視窗自動支援雙頁書冊）") {
+                DualPageMode.entries.forEach { dm ->
+                    FilterChip(
+                        selected = settings.dualPageMode == dm,
+                        onClick = { onUpdateSettings(settings.copy(dualPageMode = dm)) },
+                        label = { Text(dm.label, fontSize = 12.sp) },
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                    )
+                }
+            }
+
+            TextPanelItem.CHINESE_CONVERSION -> SettingChipSection("繁簡語系轉換") {
+                ChineseConvertMode.entries.forEach { cc ->
+                    FilterChip(
+                        selected = settings.chineseConvertMode == cc,
+                        onClick = { onUpdateSettings(settings.copy(chineseConvertMode = cc)) },
+                        label = { Text(cc.label, fontSize = 12.sp) },
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                    )
+                }
+            }
+
+            TextPanelItem.MARGIN_HORIZONTAL -> SettingStepperSliderRow(
+                label = "左右邊距",
+                valueText = "${settings.marginHorizontalDp.toInt()} dp",
+                value = settings.marginHorizontalDp,
+                valueRange = 6f..72f,
+                stepDelta = 4f,
+                onValueChange = { onUpdateSettings(settings.copy(marginHorizontalDp = it)) }
+            )
+
+            TextPanelItem.MARGIN_VERTICAL -> SettingStepperSliderRow(
+                label = "上下邊距",
+                valueText = "${settings.marginVerticalDp.toInt()} dp",
+                value = settings.marginVerticalDp,
+                valueRange = 6f..64f,
+                stepDelta = 4f,
+                onValueChange = { onUpdateSettings(settings.copy(marginVerticalDp = it)) }
+            )
+
+            TextPanelItem.FONT_BOLD -> SettingChipSection("字重") {
+                FilterChip(
+                    selected = settings.fontBold,
+                    onClick = { onUpdateSettings(settings.copy(fontBold = !settings.fontBold)) },
+                    label = { Text("加粗", fontSize = 12.sp) },
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                )
+            }
+
+            TextPanelItem.LINE_SPACING -> SettingStepperSliderRow(
+                label = "行距倍率",
+                valueText = "%.2f".format(settings.lineSpacingMultiplier),
+                value = settings.lineSpacingMultiplier,
+                valueRange = 1.15f..2.6f,
+                stepDelta = 0.05f,
+                onValueChange = { onUpdateSettings(settings.copy(lineSpacingMultiplier = it)) }
+            )
+
+            TextPanelItem.LETTER_SPACING -> SettingStepperSliderRow(
+                label = "字元間距",
+                valueText = "${"%.2f".format(settings.letterSpacingEm)} em",
+                value = settings.letterSpacingEm,
+                valueRange = 0f..0.35f,
+                stepDelta = 0.02f,
+                onValueChange = { onUpdateSettings(settings.copy(letterSpacingEm = it)) }
+            )
+
+            TextPanelItem.PARAGRAPH_SPACING -> SettingStepperSliderRow(
+                label = "段落間距",
+                valueText = "${"%.2f".format(settings.paragraphSpacingEm)} em",
+                value = settings.paragraphSpacingEm,
+                valueRange = 0f..1.5f,
+                stepDelta = 0.1f,
+                onValueChange = { onUpdateSettings(settings.copy(paragraphSpacingEm = it)) }
+            )
+
+            TextPanelItem.PARAGRAPH_INDENT -> SettingStepperSliderRow(
+                label = "段首縮排",
+                valueText = "${settings.paragraphIndentChars} 字",
+                value = settings.paragraphIndentChars.toFloat(),
+                valueRange = 0f..4f,
+                stepDelta = 1f,
+                steps = 3,
+                onValueChange = { onUpdateSettings(settings.copy(paragraphIndentChars = it.toInt())) }
+            )
+
+            TextPanelItem.RESET_TYPOGRAPHY -> OutlinedButton(
+                onClick = onResetTypographyDefaults,
+                border = BorderStroke(1.dp, if (eInk) Color.Black else cs.outlineVariant),
+                modifier = Modifier.fillMaxWidth().pointerHoverIcon(PointerIcon.Hand)
+            ) {
+                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("重設預設值", fontSize = 12.sp)
+            }
         }
     }
+
+    ReaderSettingsLayers(
+        state = layersState,
+        modifier = modifier,
+        quickLayer = {
+            TextPanelItem.visible(tab = null, eInk = eInk, vertical = vertical).forEach { renderItem(it) }
+        },
+        fullLayer = {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                ReaderSettingsTab.entries.forEach { tab ->
+                    FilterChip(
+                        selected = activePanelTab == tab,
+                        onClick = { onSelectTab(tab) },
+                        label = { Text(tab.label, fontSize = 12.sp) },
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                    )
+                }
+            }
+            TextPanelItem.visible(tab = activePanelTab, eInk = eInk, vertical = vertical).forEach { renderItem(it) }
+        }
+    )
 }
 
 private fun highlightSnippet(
