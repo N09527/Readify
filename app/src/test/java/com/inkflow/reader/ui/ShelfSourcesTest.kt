@@ -239,4 +239,30 @@ class ShelfSourcesTest {
         assertEquals("第 7 話 · 42%", continueReadingPosition(online, pdfReflowMode = false, onlineChapterName = "第 7 話"))
         assertEquals("42%", continueReadingPosition(online, pdfReflowMode = false, onlineChapterName = null))
     }
+
+    @Test
+    fun `all source handles empty local or empty cloud side cleanly`() {
+        val localOnly = listOf(local("l2", "B"), local("l1", "A"))
+        val cloudOnly = listOf(cloud("c2", "2"), cloud("c1", "1"))
+        assertEquals(listOf("l2", "l1"), merged(ShelfSource.ALL, localOnly, emptyList(), ShelfSortField.TITLE))
+        assertEquals(listOf("c1", "c2"), merged(ShelfSource.ALL, emptyList(), cloudOnly, ShelfSortField.TITLE))
+        assertEquals(emptyList<String>(), merged(ShelfSource.ALL, emptyList(), emptyList(), ShelfSortField.ADDED_TIME))
+    }
+
+    @Test
+    fun `sortCloudBooks breaks title ties deterministically by id then fileName`() {
+        val b = cloud("b", title = "同名書").copy(fileName = "b.epub")
+        val a2 = cloud("a", title = "同名書").copy(fileName = "z.epub")
+        val a1 = cloud("a", title = "同名書").copy(fileName = "a.epub")
+        val sorted = ShelfSources.sortCloudBooks(listOf(b, a2, a1), ShelfSortField.TITLE, ascending = true)
+        assertEquals(listOf("a/a.epub", "a/z.epub", "b/b.epub"), sorted.map { "${it.id}/${it.fileName}" })
+    }
+
+    @Test
+    fun `continueReadingPosition ignores blank online chapter and clamps edge progress`() {
+        val online = local("o").copy(format = BookFormat.ONLINE, readingProgress = 0f)
+        assertEquals("1%", continueReadingPosition(online, pdfReflowMode = false, onlineChapterName = "   "))
+        val nearEnd = local("n").copy(lastChapterIndex = 4, readingProgress = 0.985f)
+        assertEquals("第 5 章 · 98%", continueReadingPosition(nearEnd, pdfReflowMode = false, onlineChapterName = null))
+    }
 }
