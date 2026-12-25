@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,7 +36,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
@@ -115,6 +115,7 @@ import com.inkflow.reader.data.FontManager
 import com.inkflow.reader.engine.PageContent
 import com.inkflow.reader.engine.ReaderCanvasView
 import com.inkflow.reader.engine.ReaderLayoutMetrics
+import com.inkflow.reader.engine.ReadingAnchor
 import com.inkflow.reader.engine.SpreadSnapshot
 import com.inkflow.reader.engine.TextPaginator
 import com.inkflow.reader.model.AppThemeMode
@@ -266,25 +267,6 @@ fun ReaderScreen(
         isLoading = false
     }
 
-    fun resolveMatchedPageIndex(
-        chapterPages: List<PageContent>,
-        desiredOffset: Int,
-        dual: Boolean,
-    ): Int {
-        if (chapterPages.isEmpty()) return 0
-        val step = if (dual) 2 else 1
-        val rawMatched = when {
-            desiredOffset == Int.MAX_VALUE -> chapterPages.lastIndex
-            desiredOffset <= 0 -> 0
-            else -> {
-                chapterPages.indexOfFirst { desiredOffset in it.startOffset..it.endOffset }
-                    .takeIf { it >= 0 }
-                    ?: chapterPages.indexOfLast { it.startOffset <= desiredOffset }.coerceAtLeast(0)
-            }
-        }
-        return if (step == 2) (rawMatched / 2) * 2 else rawMatched
-    }
-
     suspend fun paginateChapterIndex(index: Int): PaginatedChapterData? {
         val raw = rawChapters.getOrNull(index) ?: return null
         val view = canvasViewRef ?: return null
@@ -326,7 +308,10 @@ fun ReaderScreen(
     ) {
         if (rawChapters.isEmpty() || contentWidthPx <= 0f || contentHeightPx <= 0f) return@LaunchedEffect
         val curData = paginateChapterIndex(currentChapterIndex) ?: return@LaunchedEffect
-        currentPageIndex = resolveMatchedPageIndex(curData.pages, targetCharOffset, isDualPage)
+        // Publish the page index together with the pages it refers to; pairing it with the previous layout's
+        // pages would move targetCharOffset to an unrelated position.
+        chapterCache = chapterCache + (currentChapterIndex to curData)
+        currentPageIndex = ReadingAnchor.pageIndexFor(curData.pages, targetCharOffset, isDualPage)
 
         val nextData = if (currentChapterIndex + 1 in rawChapters.indices) paginateChapterIndex(currentChapterIndex + 1) else null
         val prevData = if (currentChapterIndex - 1 in rawChapters.indices) paginateChapterIndex(currentChapterIndex - 1) else null
@@ -345,7 +330,7 @@ fun ReaderScreen(
         }
         val curPages = updated[currentChapterIndex]?.pages.orEmpty()
         if (curPages.isNotEmpty()) {
-            currentPageIndex = resolveMatchedPageIndex(curPages, targetCharOffset, isDualPage)
+            currentPageIndex = ReadingAnchor.pageIndexFor(curPages, targetCharOffset, isDualPage)
         }
         if (currentChapterIndex + 1 in rawChapters.indices && !updated.containsKey(currentChapterIndex + 1)) {
             paginateChapterIndex(currentChapterIndex + 1)?.let { updated[currentChapterIndex + 1] = it }
@@ -434,7 +419,11 @@ fun ReaderScreen(
 
     LaunchedEffect(currentChapterIndex, currentPageIndex, pages, isDualPage, chapterPrefixChars) {
         val (charOffset, progressFraction) = computeCurrentProgress() ?: return@LaunchedEffect
-        targetCharOffset = charOffset
+        targetCharOffset = ReadingAnchor.retain(
+            anchor = targetCharOffset,
+            first = pages[currentPageIndex],
+            second = if (isDualPage) pages.getOrNull(currentPageIndex + 1) else null,
+        )
 
         withContext(Dispatchers.IO) {
             repository.updateBookProgress(book.id, currentChapterIndex, charOffset, progressFraction)
@@ -1072,7 +1061,8 @@ fun ReaderScreen(
 
             // ---------------- In-Hierarchy Settings Panel (Outside Tap Collapses & Executes Touch Command) ----------------
             if (showSettingsSheet) {
-                var settingsTab by remember { mutableIntStateOf(0) }
+                var settingsTab by remember { mutableStateOf(ReaderSettingsTab.THEME_AND_TURN) }
+                val layersState = remember { ReaderSettingsLayersState() }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1096,7 +1086,7 @@ fun ReaderScreen(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .widthIn(max = 640.dp)
-                        .heightIn(max = 480.dp)
+                        .heightIn(max = 540.dp)
                         .focusRequester(panelFocusRequester)
                         .focusable()
                         .onPreviewKeyEvent { evt ->
@@ -1153,37 +1143,75 @@ fun ReaderScreen(
                             }
                         }
 
-                        TabRow(
-                        selectedTabIndex = settingsTab,
-                        containerColor = Color.Transparent,
-                        contentColor = scheme.onSurface,
-                    ) {
-                        Tab(
-                            selected = settingsTab == 0,
-                            onClick = { settingsTab = 0 },
-                            text = { Text("主題與翻頁") },
-                        )
-                        Tab(
-                            selected = settingsTab == 1,
-                            onClick = { settingsTab = 1 },
-                            text = { Text("字體與字級") },
-                        )
-                        Tab(
-                            selected = settingsTab == 2,
-                            onClick = { settingsTab = 2 },
-                            text = { Text("間距與邊界") },
-                        )
-                    }
+                        ReaderSettingsLayers(
+                            state = layersState,
+                            quickLayer = {
+                                NumericSliderControl(
+                                    label = "字體大小",
+                                    unit = "sp",
+                                    value = settings.fontSizeSp,
+                                    valueRange = 12f..48f,
+                                    decimals = 0,
+                                    onValueChange = { onSettingsChange(settings.copy(fontSizeSp = it)) },
+                                )
 
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 20.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        when (settingsTab) {
-                            0 -> {
+                                if (!eInk) {
+                                    SessionBrightnessControlRow(
+                                        brightness = sessionBrightness,
+                                        onBrightnessChange = { sessionBrightness = it },
+                                    )
+                                }
+
+                                val activeFontLabel = settings.customFontName ?: "系統預設明體（Serif）"
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "字型：$activeFontLabel",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            settingsTab = ReaderSettingsTab.TYPOGRAPHY
+                                            layersState.expand(ReaderSettingsAnchor.FONT_LIST)
+                                        },
+                                    ) { Text("全部字體") }
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    FilterChip(
+                                        selected = settings.customFontPath == null,
+                                        onClick = { onSettingsChange(settings.copy(customFontPath = null, customFontName = null)) },
+                                        label = { Text("系統預設明體") },
+                                    )
+                                    quickFontChoices(availableFonts, settings.customFontPath).forEach { font ->
+                                        FilterChip(
+                                            selected = settings.customFontPath == font.pathOrUri,
+                                            onClick = {
+                                                onSettingsChange(
+                                                    settings.copy(customFontPath = font.pathOrUri, customFontName = font.displayName)
+                                                )
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = font.displayName,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.widthIn(max = 140.dp),
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
+
                                 Text("閱讀紙張與主題色卡", style = MaterialTheme.typography.labelLarge)
                                 ReaderThemeSwatchSelector(
                                     currentTheme = settings.theme,
@@ -1205,280 +1233,290 @@ fun ReaderScreen(
                                         )
                                     },
                                 )
-
-                                HorizontalDivider(color = if (eInk) Color.Black else scheme.outlineVariant)
-
-                                Text("排版方向", style = MaterialTheme.typography.labelLarge)
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                            },
+                            fullLayer = {
+                                TabRow(
+                                    selectedTabIndex = settingsTab.ordinal,
+                                    containerColor = Color.Transparent,
+                                    contentColor = scheme.onSurface,
                                 ) {
-                                    WritingMode.entries.forEach { wm ->
-                                        FilterChip(
-                                            selected = settings.writingMode == wm,
-                                            onClick = { onSettingsChange(settings.copy(writingMode = wm)) },
-                                            label = { Text("${wm.label}閱讀") },
+                                    ReaderSettingsTab.entries.forEach { tab ->
+                                        Tab(
+                                            selected = settingsTab == tab,
+                                            onClick = { settingsTab = tab },
+                                            text = { Text(tab.label) },
                                         )
                                     }
                                 }
 
-                                if (settings.writingMode == WritingMode.VERTICAL) {
-                                    SettingSwitchRow(
-                                        title = "直排依實體書右翻左滑動（向右滑＝下一頁）",
-                                        checked = settings.verticalNaturalSwipe,
-                                        onCheckedChange = { onSettingsChange(settings.copy(verticalNaturalSwipe = it)) },
-                                    )
-                                }
-
-                                Text(
-                                    text = if (settings.eInkMode) "翻頁動畫（電子紙模式已自動停用）" else "翻頁動畫模式",
-                                    style = MaterialTheme.typography.labelLarge,
-                                )
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    PageTurnAnimation.entries.forEach { anim ->
-                                        FilterChip(
-                                            selected = settings.pageTurnAnimation == anim,
-                                            onClick = { onSettingsChange(settings.copy(pageTurnAnimation = anim)) },
-                                            label = { Text(anim.label) },
-                                        )
-                                    }
-                                }
-
-                                Text("雙頁跨頁顯示", style = MaterialTheme.typography.labelLarge)
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    DualPageMode.entries.forEach { mode ->
-                                        FilterChip(
-                                            selected = settings.dualPageMode == mode,
-                                            onClick = { onSettingsChange(settings.copy(dualPageMode = mode)) },
-                                            label = { Text(mode.label) },
-                                        )
-                                    }
-                                }
-
-                                SettingSwitchRow(
-                                    title = "雙頁中間仿真書脊陰影",
-                                    checked = settings.showSpineShadow,
-                                    onCheckedChange = { onSettingsChange(settings.copy(showSpineShadow = it)) },
-                                )
-
-                                SettingSwitchRow(
-                                    title = "電子紙（E-Ink）高對比模式（純黑白、零動畫）",
-                                    checked = settings.eInkMode,
-                                    onCheckedChange = { toggleEInkCleanly(it) },
-                                )
-
-                                if (!eInk) {
-                                    SessionBrightnessControlRow(
-                                        brightness = sessionBrightness,
-                                        onBrightnessChange = { sessionBrightness = it },
-                                    )
-                                }
-
-                                SettingSwitchRow(
-                                    title = "實體音量鍵翻頁",
-                                    checked = settings.volumeKeyPageTurn,
-                                    onCheckedChange = { onSettingsChange(settings.copy(volumeKeyPageTurn = it)) },
-                                )
-                            }
-
-                            1 -> {
-                                Text("繁簡文字轉換", style = MaterialTheme.typography.labelLarge)
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    ChineseConvertMode.entries.forEach { cm ->
-                                        FilterChip(
-                                            selected = settings.chineseConvertMode == cm,
-                                            onClick = { onSettingsChange(settings.copy(chineseConvertMode = cm)) },
-                                            label = { Text(cm.label) },
-                                        )
-                                    }
-                                }
-
-                                HorizontalDivider(color = if (eInk) Color.Black else scheme.outlineVariant)
-
-                                NumericSliderControl(
-                                    label = "字體大小",
-                                    unit = "sp",
-                                    value = settings.fontSizeSp,
-                                    valueRange = 12f..48f,
-                                    decimals = 0,
-                                    onValueChange = { onSettingsChange(settings.copy(fontSizeSp = it)) },
-                                )
-
-                                SettingSwitchRow(
-                                    title = "字體加粗（粗體渲染，適用所有內建與自訂字體）",
-                                    checked = settings.fontBold,
-                                    onCheckedChange = { onSettingsChange(settings.copy(fontBold = it)) },
-                                )
-
-                                HorizontalDivider(color = if (eInk) Color.Black else scheme.outlineVariant)
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        val activeFontLabel = settings.customFontName ?: "系統預設明體（Serif）"
-                                        Text("書籍字體（支援本機 /Fonts）", style = MaterialTheme.typography.labelLarge)
+                                when (settingsTab) {
+                                    ReaderSettingsTab.THEME_AND_TURN -> {
                                         Text(
-                                            text = "目前：$activeFontLabel",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = scheme.primary,
+                                            text = if (settings.eInkMode) "翻頁動畫（電子紙模式已自動停用）" else "翻頁動畫模式",
+                                            style = MaterialTheme.typography.labelLarge,
                                         )
-                                    }
-                                    IconButton(onClick = {
-                                        scope.launch {
-                                            hasAllFilesPermission = FontManager.hasAllFilesAccess()
-                                            isScanningFonts = true
-                                            availableFonts = repository.scanLocalFonts(settings.customFontFolderUri)
-                                            isScanningFonts = false
-                                        }
-                                    }) {
-                                        Icon(Icons.Default.Refresh, contentDescription = "重新掃描字體")
-                                    }
-                                }
-
-                                if (!hasAllFilesPermission) {
-                                    Surface(
-                                        color = scheme.secondaryContainer,
-                                        shape = RoundedCornerShape(10.dp),
-                                        border = if (eInk) BorderStroke(1.dp, Color.Black) else null,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(12.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            Text(
-                                                text = "授權「所有檔案存取權」即可自動掃描本機 /Fonts 資料夾，或直接指定字體資料夾。",
-                                                style = MaterialTheme.typography.bodySmall,
+                                            PageTurnAnimation.entries.forEach { anim ->
+                                                FilterChip(
+                                                    selected = settings.pageTurnAnimation == anim,
+                                                    onClick = { onSettingsChange(settings.copy(pageTurnAnimation = anim)) },
+                                                    label = { Text(anim.label) },
+                                                )
+                                            }
+                                        }
+
+                                        SettingSwitchRow(
+                                            title = "雙頁中間仿真書脊陰影",
+                                            checked = settings.showSpineShadow,
+                                            onCheckedChange = { onSettingsChange(settings.copy(showSpineShadow = it)) },
+                                        )
+
+                                        SettingSwitchRow(
+                                            title = "電子紙（E-Ink）高對比模式（純黑白、零動畫）",
+                                            checked = settings.eInkMode,
+                                            onCheckedChange = { toggleEInkCleanly(it) },
+                                        )
+
+                                        SettingSwitchRow(
+                                            title = "實體音量鍵翻頁",
+                                            checked = settings.volumeKeyPageTurn,
+                                            onCheckedChange = { onSettingsChange(settings.copy(volumeKeyPageTurn = it)) },
+                                        )
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Text("點按分區自訂（九宮格）", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                                            OutlinedButton(onClick = { showTapZoneDialog = true }) { Text("自訂") }
+                                        }
+                                    }
+
+                                    ReaderSettingsTab.LAYOUT -> {
+                                        Text("排版方向", style = MaterialTheme.typography.labelLarge)
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            WritingMode.entries.forEach { wm ->
+                                                FilterChip(
+                                                    selected = settings.writingMode == wm,
+                                                    onClick = { onSettingsChange(settings.copy(writingMode = wm)) },
+                                                    label = { Text("${wm.label}閱讀") },
+                                                )
+                                            }
+                                        }
+
+                                        if (settings.writingMode == WritingMode.VERTICAL) {
+                                            SettingSwitchRow(
+                                                title = "直排依實體書右翻左滑動（向右滑＝下一頁）",
+                                                checked = settings.verticalNaturalSwipe,
+                                                onCheckedChange = { onSettingsChange(settings.copy(verticalNaturalSwipe = it)) },
                                             )
-                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                Button(
-                                                    onClick = onRequestAllFilesAccess,
-                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                                ) { Text("授權讀取 Fonts", style = MaterialTheme.typography.labelMedium) }
-                                                OutlinedButton(
-                                                    onClick = onPickFontsFolder,
-                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                                ) { Text("指定資料夾", style = MaterialTheme.typography.labelMedium) }
+                                        }
+
+                                        Text("雙頁跨頁顯示", style = MaterialTheme.typography.labelLarge)
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            DualPageMode.entries.forEach { mode ->
+                                                FilterChip(
+                                                    selected = settings.dualPageMode == mode,
+                                                    onClick = { onSettingsChange(settings.copy(dualPageMode = mode)) },
+                                                    label = { Text(mode.label) },
+                                                )
+                                            }
+                                        }
+
+                                        HorizontalDivider(color = if (eInk) Color.Black else scheme.outlineVariant)
+
+                                        NumericSliderControl(
+                                            label = "每頁左右邊界",
+                                            unit = "dp",
+                                            value = settings.marginHorizontalDp,
+                                            valueRange = 0f..80f,
+                                            decimals = 0,
+                                            onValueChange = { onSettingsChange(settings.copy(marginHorizontalDp = it)) },
+                                        )
+
+                                        NumericSliderControl(
+                                            label = "每頁上下邊界",
+                                            unit = "dp",
+                                            value = settings.marginVerticalDp,
+                                            valueRange = 0f..96f,
+                                            decimals = 0,
+                                            onValueChange = { onSettingsChange(settings.copy(marginVerticalDp = it)) },
+                                        )
+
+                                        HorizontalDivider(color = if (eInk) Color.Black else scheme.outlineVariant)
+
+                                        Text("繁簡文字轉換", style = MaterialTheme.typography.labelLarge)
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            ChineseConvertMode.entries.forEach { cm ->
+                                                FilterChip(
+                                                    selected = settings.chineseConvertMode == cm,
+                                                    onClick = { onSettingsChange(settings.copy(chineseConvertMode = cm)) },
+                                                    label = { Text(cm.label) },
+                                                )
                                             }
                                         }
                                     }
-                                } else {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Text(
-                                            text = if (isScanningFonts) "正在掃描字體…" else "已掃描本機字體（共 ${availableFonts.size} 套）",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = scheme.onSurfaceVariant,
-                                        )
-                                        TextButton(onClick = onPickFontsFolder) { Text("指定資料夾") }
-                                    }
-                                }
 
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    FilterChip(
-                                        selected = settings.customFontPath == null,
-                                        onClick = { onSettingsChange(settings.copy(customFontPath = null, customFontName = null)) },
-                                        label = { Text("系統預設明體") },
-                                    )
-                                    availableFonts.forEach { font ->
-                                        FilterChip(
-                                            selected = settings.customFontPath == font.pathOrUri,
-                                            onClick = {
-                                                onSettingsChange(
-                                                    settings.copy(customFontPath = font.pathOrUri, customFontName = font.displayName)
+                                    ReaderSettingsTab.TYPOGRAPHY -> {
+                                        SettingSwitchRow(
+                                            title = "字體加粗（粗體渲染，適用所有內建與自訂字體）",
+                                            checked = settings.fontBold,
+                                            onCheckedChange = { onSettingsChange(settings.copy(fontBold = it)) },
+                                        )
+
+                                        NumericSliderControl(
+                                            label = "字距",
+                                            unit = "em",
+                                            value = settings.letterSpacingEm,
+                                            valueRange = 0f..0.50f,
+                                            decimals = 2,
+                                            onValueChange = { onSettingsChange(settings.copy(letterSpacingEm = it)) },
+                                        )
+
+                                        NumericSliderControl(
+                                            label = "行距倍率",
+                                            unit = "x",
+                                            value = settings.lineSpacingMultiplier,
+                                            valueRange = 1.10f..3.00f,
+                                            decimals = 2,
+                                            onValueChange = { onSettingsChange(settings.copy(lineSpacingMultiplier = it)) },
+                                        )
+
+                                        NumericSliderControl(
+                                            label = "段落間距",
+                                            unit = "倍行高",
+                                            value = settings.paragraphSpacingEm,
+                                            valueRange = 0f..3.00f,
+                                            decimals = 2,
+                                            onValueChange = { onSettingsChange(settings.copy(paragraphSpacingEm = it)) },
+                                        )
+
+                                        Text("段首縮排（每段開頭空幾字）", style = MaterialTheme.typography.labelLarge)
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            listOf(0, 1, 2, 3, 4).forEach { chars ->
+                                                FilterChip(
+                                                    selected = settings.paragraphIndentChars == chars,
+                                                    onClick = { onSettingsChange(settings.copy(paragraphIndentChars = chars)) },
+                                                    label = { Text(if (chars == 0) "不縮排" else "${chars}字") },
                                                 )
-                                            },
-                                            label = { Text(font.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                        )
+                                            }
+                                        }
+
+                                        HorizontalDivider(color = if (eInk) Color.Black else scheme.outlineVariant)
+
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .settingsAnchor(layersState, ReaderSettingsAnchor.FONT_LIST),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Column(Modifier.weight(1f)) {
+                                                val activeFontLabel = settings.customFontName ?: "系統預設明體（Serif）"
+                                                Text("書籍字體（支援本機 /Fonts）", style = MaterialTheme.typography.labelLarge)
+                                                Text(
+                                                    text = "目前：$activeFontLabel",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = scheme.primary,
+                                                )
+                                            }
+                                            IconButton(onClick = {
+                                                scope.launch {
+                                                    hasAllFilesPermission = FontManager.hasAllFilesAccess()
+                                                    isScanningFonts = true
+                                                    availableFonts = repository.scanLocalFonts(settings.customFontFolderUri)
+                                                    isScanningFonts = false
+                                                }
+                                            }) {
+                                                Icon(Icons.Default.Refresh, contentDescription = "重新掃描字體")
+                                            }
+                                        }
+
+                                        if (!hasAllFilesPermission) {
+                                            Surface(
+                                                color = scheme.secondaryContainer,
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = if (eInk) BorderStroke(1.dp, Color.Black) else null,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(12.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    Text(
+                                                        text = "授權「所有檔案存取權」即可自動掃描本機 /Fonts 資料夾，或直接指定字體資料夾。",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                    )
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                        Button(
+                                                            onClick = onRequestAllFilesAccess,
+                                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                        ) { Text("授權讀取 Fonts", style = MaterialTheme.typography.labelMedium) }
+                                                        OutlinedButton(
+                                                            onClick = onPickFontsFolder,
+                                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                        ) { Text("指定資料夾", style = MaterialTheme.typography.labelMedium) }
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                            ) {
+                                                Text(
+                                                    text = if (isScanningFonts) "正在掃描字體…" else "已掃描本機字體（共 ${availableFonts.size} 套）",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = scheme.onSurfaceVariant,
+                                                )
+                                                TextButton(onClick = onPickFontsFolder) { Text("指定資料夾") }
+                                            }
+                                        }
+
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            FilterChip(
+                                                selected = settings.customFontPath == null,
+                                                onClick = { onSettingsChange(settings.copy(customFontPath = null, customFontName = null)) },
+                                                label = { Text("系統預設明體") },
+                                            )
+                                            availableFonts.forEach { font ->
+                                                FilterChip(
+                                                    selected = settings.customFontPath == font.pathOrUri,
+                                                    onClick = {
+                                                        onSettingsChange(
+                                                            settings.copy(customFontPath = font.pathOrUri, customFontName = font.displayName)
+                                                        )
+                                                    },
+                                                    label = { Text(font.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                                )
+                                            }
+                                        }
                                     }
                                 }
-                            }
-
-                            2 -> {
-                                NumericSliderControl(
-                                    label = "字距",
-                                    unit = "em",
-                                    value = settings.letterSpacingEm,
-                                    valueRange = 0f..0.50f,
-                                    decimals = 2,
-                                    onValueChange = { onSettingsChange(settings.copy(letterSpacingEm = it)) },
-                                )
-
-                                NumericSliderControl(
-                                    label = "行距倍率",
-                                    unit = "x",
-                                    value = settings.lineSpacingMultiplier,
-                                    valueRange = 1.10f..3.00f,
-                                    decimals = 2,
-                                    onValueChange = { onSettingsChange(settings.copy(lineSpacingMultiplier = it)) },
-                                )
-
-                                NumericSliderControl(
-                                    label = "段落間距",
-                                    unit = "倍行高",
-                                    value = settings.paragraphSpacingEm,
-                                    valueRange = 0f..3.00f,
-                                    decimals = 2,
-                                    onValueChange = { onSettingsChange(settings.copy(paragraphSpacingEm = it)) },
-                                )
-
-                                Text("段首縮排（每段開頭空幾字）", style = MaterialTheme.typography.labelLarge)
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    listOf(0, 1, 2, 3, 4).forEach { chars ->
-                                        FilterChip(
-                                            selected = settings.paragraphIndentChars == chars,
-                                            onClick = { onSettingsChange(settings.copy(paragraphIndentChars = chars)) },
-                                            label = { Text(if (chars == 0) "不縮排" else "${chars}字") },
-                                        )
-                                    }
-                                }
-
-                                HorizontalDivider(color = if (eInk) Color.Black else scheme.outlineVariant)
-
-                                NumericSliderControl(
-                                    label = "每頁左右邊界",
-                                    unit = "dp",
-                                    value = settings.marginHorizontalDp,
-                                    valueRange = 0f..80f,
-                                    decimals = 0,
-                                    onValueChange = { onSettingsChange(settings.copy(marginHorizontalDp = it)) },
-                                )
-
-                                NumericSliderControl(
-                                    label = "每頁上下邊界",
-                                    unit = "dp",
-                                    value = settings.marginVerticalDp,
-                                    valueRange = 0f..96f,
-                                    decimals = 0,
-                                    onValueChange = { onSettingsChange(settings.copy(marginVerticalDp = it)) },
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(10.dp))
+                            },
+                        )
                     }
                 }
-            }
             }
         }
 
