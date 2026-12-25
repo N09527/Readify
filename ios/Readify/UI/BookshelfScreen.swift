@@ -616,6 +616,9 @@ struct BookshelfScreen: View {
             ScrollView {
                 shelfHeader
                 emptyContent
+                    .frame(maxWidth: .infinity, minHeight: 160)
+                    .contentShape(Rectangle())
+                    .onLongPressGesture(minimumDuration: 0.45, perform: openEmptySpaceMenu)
             }
         } else {
             ZStack {
