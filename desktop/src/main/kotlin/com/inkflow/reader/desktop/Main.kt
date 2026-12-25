@@ -37,6 +37,8 @@ import com.inkflow.reader.desktop.ui.extensions.OnlineWorkScreen
 import com.inkflow.reader.desktop.ui.extensions.SourceBrowseScreen
 import com.inkflow.reader.extensions.*
 import com.inkflow.reader.model.*
+import com.inkflow.reader.sync.CloudLibraryModel
+import com.inkflow.reader.sync.CloudSyncConfig
 import com.inkflow.reader.sync.CloudSyncCoordinator
 import com.inkflow.reader.sync.CloudSyncManager
 import kotlinx.coroutines.Dispatchers
@@ -127,6 +129,7 @@ fun main(args: Array<String>) {
         var activeOnlineWork by remember { mutableStateOf<OnlineWorkRecord?>(null) }
         var activeOnlineReader by remember { mutableStateOf<Triple<OnlineWorkRecord, OnlineChapterRecord, Int>?>(null) }
         var topTab by remember { mutableStateOf(DesktopTopTab.SHELF) }
+        var shelfSource by remember { mutableStateOf(ShelfSource.ALL) }
         var syncConfig by remember { mutableStateOf(repository.loadCloudSyncConfig()) }
         val storageNotices by StorageHealth.notices.collectAsState()
 
@@ -302,6 +305,42 @@ fun main(args: Array<String>) {
             }
         }
 
+        val shelfCloudLibrary = remember(cloudLibraryIdentity(syncConfig)) {
+            val onConfigUpdated: (CloudSyncConfig) -> Unit = { syncConfig = it }
+            CloudLibraryModel(
+                list = {
+                    val config = repository.loadCloudSyncConfig()
+                    if (config.isActiveProviderConfigured) {
+                        syncManager.listCloudOnlyBooks(config, onConfigUpdated)
+                    } else {
+                        Result.failure(IllegalStateException("尚未完成 ${config.activeProvider.label} 連線設定"))
+                    }
+                },
+                retrieve = { book ->
+                    syncManager.retrieveCloudOnlyBook(repository.loadCloudSyncConfig(), book, onConfigUpdated).onSuccess {
+                        reloadShelfState()
+                        syncCoordinator.enqueueAutoSyncIfConfigured()
+                    }
+                },
+                delete = { book ->
+                    syncManager.deleteCloudOnlyBook(repository.loadCloudSyncConfig(), book, onConfigUpdated)
+                },
+            )
+        }
+
+        // Runs outside the shelf, so that leaving it does not interrupt a download or a deletion.
+        fun runShelfCloudAction(startMessage: String, action: suspend CloudLibraryModel.() -> Unit) {
+            val library = shelfCloudLibrary
+            if (library.state.value.busy != null) return
+            scope.launch {
+                // Only the cloud tab shows the state of the library itself.
+                val useBanner = shelfSource != ShelfSource.CLOUD
+                if (useBanner) statusBanner = startMessage
+                library.action()
+                if (useBanner) statusBanner = library.state.value.message
+            }
+        }
+
         fun navigateBackGlobal(): Boolean {
             return when (
                 resolveDesktopBackAction(
@@ -312,7 +351,8 @@ fun main(args: Array<String>) {
                     hasActiveBrowseSource = activeBrowseSource != null,
                     showExtensionsHub = showExtensionsHub,
                     topTab = topTab,
-                    currentBookshelfFolder = currentBookshelfFolder,
+                    // The cloud tab shows no folder, so there is none to go up from.
+                    currentBookshelfFolder = if (shelfSource == ShelfSource.CLOUD) "" else currentBookshelfFolder,
                 )
             ) {
                 DesktopBackAction.CLOSE_CLOUD_SYNC -> {
@@ -683,6 +723,11 @@ fun main(args: Array<String>) {
                                 }
 
                                 DesktopTopRoute.Bookshelf -> {
+                                    // On entering the shelf, and after a sync, which can put listed books on the shelf.
+                                    LaunchedEffect(shelfCloudLibrary, bgSyncState.lastCompletedVersion) {
+                                        // A quiet refresh keeps the last message, so it would leave an old error standing.
+                                        shelfCloudLibrary.refresh(quiet = !shelfCloudLibrary.state.value.isError)
+                                    }
                                     BookshelfScreen(
                                         books = books,
                                         onlineWorksMap = onlineWorksMap,
@@ -765,6 +810,18 @@ fun main(args: Array<String>) {
                                                 "已刪除 ${ids.size} 本書 · 已於背景啟動雲端同步刪除"
                                             } else {
                                                 "已刪除 ${ids.size} 本書"
+                                            }
+                                        },
+                                        shelfSource = shelfSource,
+                                        onShelfSourceChange = { shelfSource = it },
+                                        cloudLibrary = shelfCloudLibrary,
+                                        onRefreshCloudLibrary = { scope.launch { shelfCloudLibrary.refresh() } },
+                                        onRetrieveCloudBook = { book ->
+                                            runShelfCloudAction("正在取回「${book.title}」…") { retrieve(book) }
+                                        },
+                                        onConfirmCloudDelete = {
+                                            shelfCloudLibrary.state.value.pendingDelete?.let { book ->
+                                                runShelfCloudAction("正在刪除雲端的「${book.title}」…") { confirmDelete() }
                                             }
                                         }
                                     )
