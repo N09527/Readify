@@ -37,7 +37,6 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -949,7 +948,7 @@ internal fun ComicReaderSettingsSheet(
                             Text("背景與面板主題", style = MaterialTheme.typography.labelLarge)
                             ReaderThemeSwatchSelector(
                                 currentTheme = settings.theme,
-                                eInkMode = settings.eInkMode,
+                                eInkMode = eInk,
                                 systemDark = systemDark,
                                 onSelectTheme = { chosen ->
                                     val nextAppTheme = when (chosen) {
@@ -975,15 +974,17 @@ internal fun ComicReaderSettingsSheet(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    FilterChip(
+                                    ReaderLayerFilterChip(
                                         selected = !isVerticalScrollMode,
                                         onClick = { onToggleVerticalScrollMode(false) },
                                         label = { Text("分頁翻頁（支援雙頁／動畫）") },
+                                        eInkMode = eInk,
                                     )
-                                    FilterChip(
+                                    ReaderLayerFilterChip(
                                         selected = isVerticalScrollMode,
                                         onClick = { onToggleVerticalScrollMode(true) },
                                         label = { Text("條漫上下捲動") },
+                                        eInkMode = eInk,
                                     )
                                 }
                             }
@@ -1035,10 +1036,11 @@ internal fun ComicReaderSettingsSheet(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 PageTurnAnimation.entries.forEach { anim ->
-                                    FilterChip(
+                                    ReaderLayerFilterChip(
                                         selected = settings.pageTurnAnimation == anim,
                                         onClick = { onSettingsChange(settings.copy(pageTurnAnimation = anim)) },
                                         label = { Text(anim.label) },
+                                        eInkMode = eInk,
                                     )
                                 }
                             }
@@ -1049,10 +1051,11 @@ internal fun ComicReaderSettingsSheet(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 DualPageMode.entries.forEach { mode ->
-                                    FilterChip(
+                                    ReaderLayerFilterChip(
                                         selected = settings.dualPageMode == mode,
                                         onClick = { onSettingsChange(settings.copy(dualPageMode = mode)) },
                                         label = { Text(mode.label) },
+                                        eInkMode = eInk,
                                     )
                                 }
                             }

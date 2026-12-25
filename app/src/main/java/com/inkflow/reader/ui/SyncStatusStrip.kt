@@ -418,7 +418,7 @@ fun SyncStatusStrip(
                                 expanded = false
                                 onOpenSyncSettings()
                             },
-                            border = BorderStroke(1.dp, if (eInkMode) Color.Black else scheme.outline),
+                            border = BorderStroke(if (eInkMode) 1.25.dp else 1.dp, if (eInkMode) Color.Black else scheme.outline),
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))

@@ -308,7 +308,7 @@ internal fun CloudBookListRow(
                 Surface(
                     modifier = Modifier.width(48.dp).height(68.dp),
                     shape = RoundedCornerShape(6.dp),
-                    border = BorderStroke(0.75.dp, if (eInkMode) Color.Black else scheme.outlineVariant),
+                    border = BorderStroke(if (eInkMode) 1.25.dp else 0.75.dp, if (eInkMode) Color.Black else scheme.outlineVariant),
                 ) {
                     ReadifyBookCoverFallback(
                         title = book.title,

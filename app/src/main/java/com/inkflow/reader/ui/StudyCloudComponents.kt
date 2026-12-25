@@ -241,12 +241,13 @@ internal fun SyncLiveStatusBanner(
     val scheme = MaterialTheme.colorScheme
     Surface(
         color = when {
+            eInkMode && isError -> Color.White
             eInkMode -> Color(0xFFF2F2F2)
             isError -> scheme.errorContainer
             else -> scheme.secondaryContainer
         },
         shape = RoundedCornerShape(10.dp),
-        border = if (eInkMode) BorderStroke(1.25.dp, Color.Black) else null,
+        border = if (eInkMode) BorderStroke(if (isError) 2.dp else 1.25.dp, Color.Black) else null,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -254,6 +255,7 @@ internal fun SyncLiveStatusBanner(
                 Text(
                     text = message,
                     style = MaterialTheme.typography.bodySmall,
+                    fontWeight = if (eInkMode && isError) FontWeight.Bold else null,
                     color = when {
                         eInkMode -> Color.Black
                         isError -> scheme.onErrorContainer

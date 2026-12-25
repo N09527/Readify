@@ -152,4 +152,35 @@ class Wp3StudyScreenTest {
         assertEquals("1.5 KB", formatStudyBytes(1536L))
         assertEquals("2.00 MB", formatStudyBytes(2L * 1024L * 1024L))
     }
+
+    @Test
+    fun `StudyHomeSections indices are contiguous in display order`() {
+        val indices = listOf(
+            StudyHomeSections.OVERVIEW_INDEX,
+            StudyHomeSections.CLOUD_INDEX,
+            StudyHomeSections.SYNC_SETTINGS_INDEX,
+            StudyHomeSections.BACKUP_INDEX,
+            StudyHomeSections.PREFERENCES_INDEX,
+            StudyHomeSections.EXTENSIONS_INDEX,
+        )
+        assertEquals(listOf(0, 1, 2, 3, 4, 5), indices)
+    }
+
+    @Test
+    fun `applyAppThemeChangeToSettings drops sepia when turning eink off with mode change`() {
+        val sepiaEink = ReaderSettings(appThemeMode = AppThemeMode.LIGHT, eInkMode = true, theme = ReaderTheme.SEPIA)
+        val switchedToDark = applyAppThemeChangeToSettings(sepiaEink, AppThemeMode.DARK, newEInk = false)
+        assertFalse(switchedToDark.eInkMode)
+        assertEquals(AppThemeMode.DARK, switchedToDark.appThemeMode)
+        assertEquals(ReaderTheme.NIGHT, switchedToDark.theme)
+
+        val sepiaEinkFromDark = ReaderSettings(appThemeMode = AppThemeMode.DARK, eInkMode = true, theme = ReaderTheme.SEPIA)
+        val switchedToLight = applyAppThemeChangeToSettings(sepiaEinkFromDark, AppThemeMode.LIGHT, newEInk = false)
+        assertFalse(switchedToLight.eInkMode)
+        assertEquals(AppThemeMode.LIGHT, switchedToLight.appThemeMode)
+        assertEquals(ReaderTheme.DAY, switchedToLight.theme)
+
+        val lightDefault = ReaderSettings(appThemeMode = AppThemeMode.LIGHT, eInkMode = false, customFontName = null)
+        assertEquals("淺色主題 · 標準書封 · 系統預設明體", buildStudyAppearanceSummary(lightDefault))
+    }
 }

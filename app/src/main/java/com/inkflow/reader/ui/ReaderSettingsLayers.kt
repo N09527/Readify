@@ -4,22 +4,32 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -29,12 +39,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.inkflow.reader.model.LocalFontItem
 import com.inkflow.reader.ui.theme.LocalAnimationsEnabled
@@ -193,5 +207,104 @@ internal fun ColumnScope.ReaderSettingsLayers(
             contentDescription = null,
             tint = if (eInk) Color.Black else scheme.primary,
         )
+    }
+}
+
+/**
+ * E-Ink-safe FilterChip wrapper for WP4 reader settings panels.
+ * Uses solid black/white fill with 1.25–1.5dp borders in E-Ink mode and delegates
+ * verbatim to Material3 [FilterChip] otherwise so non-E-Ink behavior is unchanged.
+ */
+@Composable
+internal fun ReaderLayerFilterChip(
+    selected: Boolean,
+    onClick: () -> Unit,
+    label: @Composable () -> Unit,
+    eInkMode: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    if (eInkMode) {
+        FilterChip(
+            selected = selected,
+            onClick = onClick,
+            label = label,
+            modifier = modifier,
+            border = BorderStroke(if (selected) 1.5.dp else 1.25.dp, Color.Black),
+            colors = FilterChipDefaults.filterChipColors(
+                containerColor = Color.White,
+                labelColor = Color.Black,
+                iconColor = Color.Black,
+                selectedContainerColor = Color.Black,
+                selectedLabelColor = Color.White,
+                selectedLeadingIconColor = Color.White,
+            ),
+        )
+    } else {
+        FilterChip(
+            selected = selected,
+            onClick = onClick,
+            label = label,
+            modifier = modifier,
+        )
+    }
+}
+
+/**
+ * E-Ink-safe tab selector for the WP4 full settings layer.
+ * Renders a static 1.5dp bordered segmented row in E-Ink mode to avoid TabRow indicator slide
+ * animations, and delegates verbatim to Material3 [TabRow] otherwise.
+ */
+@Composable
+internal fun ReaderLayerTabRow(
+    selectedTab: ReaderSettingsTab,
+    onSelectTab: (ReaderSettingsTab) -> Unit,
+    eInkMode: Boolean,
+) {
+    val scheme = MaterialTheme.colorScheme
+    if (eInkMode) {
+        val shape = RoundedCornerShape(6.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .border(1.5.dp, Color.Black, shape),
+        ) {
+            ReaderSettingsTab.entries.forEach { tab ->
+                val isSelected = tab == selectedTab
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .background(if (isSelected) Color.Black else Color.White)
+                        .semantics { selected = isSelected }
+                        .clickable(role = Role.Tab) { onSelectTab(tab) }
+                        .padding(horizontal = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isSelected) Color.White else Color.Black,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    } else {
+        TabRow(
+            selectedTabIndex = selectedTab.ordinal,
+            containerColor = Color.Transparent,
+            contentColor = scheme.onSurface,
+        ) {
+            ReaderSettingsTab.entries.forEach { tab ->
+                Tab(
+                    selected = selectedTab == tab,
+                    onClick = { onSelectTab(tab) },
+                    text = { Text(tab.label) },
+                )
+            }
+        }
     }
 }

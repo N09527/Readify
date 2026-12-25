@@ -226,4 +226,21 @@ class Wp1SyncStripAndNavTest {
         assertEquals(TopTab.SHELF, resolveBackTargetOnRoot(TopTab.READING))
         assertEquals(TopTab.SHELF, resolveBackTargetOnRoot(TopTab.STUDY))
     }
+
+    @Test
+    fun `findLatestUnfinishedBook breaks full timestamp ties by id and keeps zero to 98 pct`() {
+        val zeroPct = makeBook(id = "a", lastReadTime = 5000L, addedTime = 10L, hasStartedReading = true, readingProgress = 0f)
+        val ninetyEightPct = makeBook(id = "b", lastReadTime = 5000L, addedTime = 10L, hasStartedReading = true, readingProgress = 0.98f)
+        val ninetyNinePct = makeBook(id = "z", lastReadTime = 5000L, addedTime = 10L, hasStartedReading = true, readingProgress = 0.99f)
+        assertEquals("b", findLatestUnfinishedBook(listOf(zeroPct, ninetyEightPct, ninetyNinePct))?.id)
+        assertEquals("a", findLatestUnfinishedBook(listOf(zeroPct, ninetyNinePct))?.id)
+    }
+
+    @Test
+    fun `resolveActiveRoute enforces overlay precedence for online reader work and browse source`() {
+        assertEquals("online_reader", resolveActiveRoute(false, true, true, true, true, true, TopTab.STUDY))
+        assertEquals("online_work", resolveActiveRoute(false, false, true, true, true, true, TopTab.STUDY))
+        assertEquals("source_browse", resolveActiveRoute(false, false, false, true, true, true, TopTab.STUDY))
+        assertEquals("cloud_sync", resolveActiveRoute(true, true, true, true, true, true, TopTab.STUDY))
+    }
 }

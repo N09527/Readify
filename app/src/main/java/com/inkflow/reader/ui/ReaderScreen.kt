@@ -53,7 +53,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -133,6 +132,7 @@ import com.inkflow.reader.model.SearchHit
 import com.inkflow.reader.model.WritingMode
 import com.inkflow.reader.parser.BookParser
 import com.inkflow.reader.parser.ChineseConverter
+import com.inkflow.reader.ui.theme.LocalEInkMode
 import com.inkflow.reader.ui.theme.ReadifyProgressIndicator
 import com.inkflow.reader.ui.theme.ReadifyReaderTheme
 import com.inkflow.reader.ui.theme.TapZoneGridEditor
@@ -1187,13 +1187,14 @@ fun ReaderScreen(
                                         .horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    FilterChip(
+                                    ReaderLayerFilterChip(
                                         selected = settings.customFontPath == null,
                                         onClick = { onSettingsChange(settings.copy(customFontPath = null, customFontName = null)) },
                                         label = { Text("系統預設明體") },
+                                        eInkMode = eInk,
                                     )
                                     quickFontChoices(availableFonts, settings.customFontPath).forEach { font ->
-                                        FilterChip(
+                                        ReaderLayerFilterChip(
                                             selected = settings.customFontPath == font.pathOrUri,
                                             onClick = {
                                                 onSettingsChange(
@@ -1208,6 +1209,7 @@ fun ReaderScreen(
                                                     modifier = Modifier.widthIn(max = 140.dp),
                                                 )
                                             },
+                                            eInkMode = eInk,
                                         )
                                     }
                                 }
@@ -1215,7 +1217,7 @@ fun ReaderScreen(
                                 Text("閱讀紙張與主題色卡", style = MaterialTheme.typography.labelLarge)
                                 ReaderThemeSwatchSelector(
                                     currentTheme = settings.theme,
-                                    eInkMode = settings.eInkMode,
+                                    eInkMode = eInk,
                                     systemDark = systemDark,
                                     onSelectTheme = { chosen ->
                                         val nextAppTheme = when (chosen) {
@@ -1235,19 +1237,11 @@ fun ReaderScreen(
                                 )
                             },
                             fullLayer = {
-                                TabRow(
-                                    selectedTabIndex = settingsTab.ordinal,
-                                    containerColor = Color.Transparent,
-                                    contentColor = scheme.onSurface,
-                                ) {
-                                    ReaderSettingsTab.entries.forEach { tab ->
-                                        Tab(
-                                            selected = settingsTab == tab,
-                                            onClick = { settingsTab = tab },
-                                            text = { Text(tab.label) },
-                                        )
-                                    }
-                                }
+                                ReaderLayerTabRow(
+                                    selectedTab = settingsTab,
+                                    onSelectTab = { settingsTab = it },
+                                    eInkMode = eInk,
+                                )
 
                                 when (settingsTab) {
                                     ReaderSettingsTab.THEME_AND_TURN -> {
@@ -1260,10 +1254,11 @@ fun ReaderScreen(
                                             verticalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
                                             PageTurnAnimation.entries.forEach { anim ->
-                                                FilterChip(
+                                                ReaderLayerFilterChip(
                                                     selected = settings.pageTurnAnimation == anim,
                                                     onClick = { onSettingsChange(settings.copy(pageTurnAnimation = anim)) },
                                                     label = { Text(anim.label) },
+                                                    eInkMode = eInk,
                                                 )
                                             }
                                         }
@@ -1292,7 +1287,10 @@ fun ReaderScreen(
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                         ) {
                                             Text("點按分區自訂（九宮格）", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                                            OutlinedButton(onClick = { showTapZoneDialog = true }) { Text("自訂") }
+                                            OutlinedButton(
+                                                border = BorderStroke(if (eInk) 1.25.dp else 1.dp, if (eInk) Color.Black else scheme.outline),
+                                                onClick = { showTapZoneDialog = true },
+                                            ) { Text("自訂") }
                                         }
                                     }
 
@@ -1303,10 +1301,11 @@ fun ReaderScreen(
                                             verticalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
                                             WritingMode.entries.forEach { wm ->
-                                                FilterChip(
+                                                ReaderLayerFilterChip(
                                                     selected = settings.writingMode == wm,
                                                     onClick = { onSettingsChange(settings.copy(writingMode = wm)) },
                                                     label = { Text("${wm.label}閱讀") },
+                                                    eInkMode = eInk,
                                                 )
                                             }
                                         }
@@ -1325,10 +1324,11 @@ fun ReaderScreen(
                                             verticalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
                                             DualPageMode.entries.forEach { mode ->
-                                                FilterChip(
+                                                ReaderLayerFilterChip(
                                                     selected = settings.dualPageMode == mode,
                                                     onClick = { onSettingsChange(settings.copy(dualPageMode = mode)) },
                                                     label = { Text(mode.label) },
+                                                    eInkMode = eInk,
                                                 )
                                             }
                                         }
@@ -1361,10 +1361,11 @@ fun ReaderScreen(
                                             verticalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
                                             ChineseConvertMode.entries.forEach { cm ->
-                                                FilterChip(
+                                                ReaderLayerFilterChip(
                                                     selected = settings.chineseConvertMode == cm,
                                                     onClick = { onSettingsChange(settings.copy(chineseConvertMode = cm)) },
                                                     label = { Text(cm.label) },
+                                                    eInkMode = eInk,
                                                 )
                                             }
                                         }
@@ -1410,10 +1411,11 @@ fun ReaderScreen(
                                             verticalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
                                             listOf(0, 1, 2, 3, 4).forEach { chars ->
-                                                FilterChip(
+                                                ReaderLayerFilterChip(
                                                     selected = settings.paragraphIndentChars == chars,
                                                     onClick = { onSettingsChange(settings.copy(paragraphIndentChars = chars)) },
                                                     label = { Text(if (chars == 0) "不縮排" else "${chars}字") },
+                                                    eInkMode = eInk,
                                                 )
                                             }
                                         }
@@ -1450,9 +1452,9 @@ fun ReaderScreen(
 
                                         if (!hasAllFilesPermission) {
                                             Surface(
-                                                color = scheme.secondaryContainer,
+                                                color = if (eInk) Color.White else scheme.secondaryContainer,
                                                 shape = RoundedCornerShape(10.dp),
-                                                border = if (eInk) BorderStroke(1.dp, Color.Black) else null,
+                                                border = if (eInk) BorderStroke(1.25.dp, Color.Black) else null,
                                                 modifier = Modifier.fillMaxWidth(),
                                             ) {
                                                 Column(
@@ -1469,6 +1471,7 @@ fun ReaderScreen(
                                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                                         ) { Text("授權讀取 Fonts", style = MaterialTheme.typography.labelMedium) }
                                                         OutlinedButton(
+                                                            border = BorderStroke(if (eInk) 1.25.dp else 1.dp, if (eInk) Color.Black else scheme.outline),
                                                             onClick = onPickFontsFolder,
                                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                                         ) { Text("指定資料夾", style = MaterialTheme.typography.labelMedium) }
@@ -1494,13 +1497,14 @@ fun ReaderScreen(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             verticalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            FilterChip(
+                                            ReaderLayerFilterChip(
                                                 selected = settings.customFontPath == null,
                                                 onClick = { onSettingsChange(settings.copy(customFontPath = null, customFontName = null)) },
                                                 label = { Text("系統預設明體") },
+                                                eInkMode = eInk,
                                             )
                                             availableFonts.forEach { font ->
-                                                FilterChip(
+                                                ReaderLayerFilterChip(
                                                     selected = settings.customFontPath == font.pathOrUri,
                                                     onClick = {
                                                         onSettingsChange(
@@ -1508,6 +1512,7 @@ fun ReaderScreen(
                                                         )
                                                     },
                                                     label = { Text(font.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                                    eInkMode = eInk,
                                                 )
                                             }
                                         }
@@ -1952,9 +1957,13 @@ internal fun ReaderThemeSwatchSelector(
                 color = swatchBg,
                 shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(
-                    width = if (isSelected) 2.dp else 1.dp,
+                    width = when {
+                        isSelected -> 2.dp
+                        eInkMode -> 1.25.dp
+                        else -> 1.dp
+                    },
                     color = when {
-                        eInkMode && isSelected -> Color.Black
+                        eInkMode -> Color.Black
                         isSelected -> scheme.primary
                         theme == ReaderTheme.EINK -> Color.Black
                         else -> Color(0xFF8A918F).copy(alpha = 0.55f)
@@ -1970,7 +1979,13 @@ internal fun ReaderThemeSwatchSelector(
                         modifier = Modifier
                             .size(20.dp)
                             .clip(CircleShape)
-                            .background(swatchFg.copy(alpha = 0.12f)),
+                            .then(
+                                if (eInkMode) {
+                                    Modifier.border(1.dp, swatchFg, CircleShape)
+                                } else {
+                                    Modifier.background(swatchFg.copy(alpha = 0.12f))
+                                }
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (isSelected) {
@@ -2015,6 +2030,7 @@ private fun NumericSliderControl(
 ) {
     val focusManager = LocalFocusManager.current
     val scheme = MaterialTheme.colorScheme
+    val eInk = LocalEInkMode.current
     fun formatVal(v: Float): String = if (decimals == 0) v.toInt().toString() else "%.${decimals}f".format(v)
 
     var textValue by remember { mutableStateOf(formatVal(value)) }
@@ -2037,8 +2053,10 @@ private fun NumericSliderControl(
         }
     }
 
-    val borderColor = if (isFocused) scheme.primary else scheme.outline
-    val textColor = scheme.onSurface
+    val borderColor = if (eInk) Color.Black else if (isFocused) scheme.primary else scheme.outline
+    val borderWidth = if (eInk) (if (isFocused) 1.5.dp else 1.25.dp) else 1.dp
+    val fieldBg = if (eInk) Color.White else scheme.surfaceVariant.copy(alpha = 0.5f)
+    val textColor = if (eInk) Color.Black else scheme.onSurface
 
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(
@@ -2061,8 +2079,8 @@ private fun NumericSliderControl(
                         .width(74.dp)
                         .height(34.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(scheme.surfaceVariant.copy(alpha = 0.5f))
-                        .border(1.dp, borderColor, RoundedCornerShape(8.dp))
+                        .background(fieldBg)
+                        .border(borderWidth, borderColor, RoundedCornerShape(8.dp))
                         .padding(horizontal = 6.dp),
                 ) {
                     BasicTextField(
