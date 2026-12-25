@@ -115,6 +115,7 @@ import com.inkflow.reader.engine.PageContent
 import com.inkflow.reader.engine.ReaderCanvasView
 import com.inkflow.reader.engine.ReaderLayoutMetrics
 import com.inkflow.reader.engine.ReadingAnchor
+import com.inkflow.reader.engine.SearchHitLocator
 import com.inkflow.reader.engine.SpreadSnapshot
 import com.inkflow.reader.engine.TextPaginator
 import com.inkflow.reader.model.AppThemeMode
@@ -178,6 +179,8 @@ fun ReaderScreen(
     var rawChapters by remember(book.id) { mutableStateOf<List<Chapter>>(emptyList()) }
     var currentChapterIndex by remember(book.id) { mutableIntStateOf(0) }
     var targetCharOffset by remember(book.id) { mutableIntStateOf(0) }
+    // A search hit whose page is not known yet; targetCharOffset takes over once it is.
+    var pendingSearchHit by remember(book.id) { mutableStateOf<SearchHit?>(null) }
 
     var viewportWidthPx by remember { mutableIntStateOf(0) }
     var viewportHeightPx by remember { mutableIntStateOf(0) }
@@ -267,6 +270,17 @@ fun ReaderScreen(
         isLoading = false
     }
 
+    /** Page to open in the current chapter, for a pending search hit or else [targetCharOffset]. */
+    fun resolveTargetPage(chapterPages: List<PageContent>): Int {
+        pendingSearchHit?.let { hit ->
+            if (hit.chapterIndex == currentChapterIndex) {
+                targetCharOffset = SearchHitLocator.anchorFor(chapterPages, hit.charOffset)
+            }
+            pendingSearchHit = null
+        }
+        return ReadingAnchor.pageIndexFor(chapterPages, targetCharOffset, isDualPage)
+    }
+
     suspend fun paginateChapterIndex(index: Int): PaginatedChapterData? {
         val raw = rawChapters.getOrNull(index) ?: return null
         val view = canvasViewRef ?: return null
@@ -311,7 +325,7 @@ fun ReaderScreen(
         // Publish the page index together with the pages it refers to; pairing it with the previous layout's
         // pages would move targetCharOffset to an unrelated position.
         chapterCache = chapterCache + (currentChapterIndex to curData)
-        currentPageIndex = ReadingAnchor.pageIndexFor(curData.pages, targetCharOffset, isDualPage)
+        currentPageIndex = resolveTargetPage(curData.pages)
 
         val nextData = if (currentChapterIndex + 1 in rawChapters.indices) paginateChapterIndex(currentChapterIndex + 1) else null
         val prevData = if (currentChapterIndex - 1 in rawChapters.indices) paginateChapterIndex(currentChapterIndex - 1) else null
@@ -330,7 +344,7 @@ fun ReaderScreen(
         }
         val curPages = updated[currentChapterIndex]?.pages.orEmpty()
         if (curPages.isNotEmpty()) {
-            currentPageIndex = ReadingAnchor.pageIndexFor(curPages, targetCharOffset, isDualPage)
+            currentPageIndex = resolveTargetPage(curPages)
         }
         if (currentChapterIndex + 1 in rawChapters.indices && !updated.containsKey(currentChapterIndex + 1)) {
             paginateChapterIndex(currentChapterIndex + 1)?.let { updated[currentChapterIndex + 1] = it }
@@ -343,6 +357,15 @@ fun ReaderScreen(
 
     val currentChapterData = chapterCache[currentChapterIndex]
     val pages = currentChapterData?.pages.orEmpty()
+
+    /** Bookmark and search jumps. Staying in the chapter restarts no pagination effect, so the page is set here. */
+    fun jumpTo(chapterIndex: Int, charOffset: Int, searchHit: SearchHit? = null) {
+        val sameChapter = chapterIndex == currentChapterIndex
+        currentChapterIndex = chapterIndex
+        targetCharOffset = charOffset
+        pendingSearchHit = searchHit
+        if (sameChapter && pages.isNotEmpty()) currentPageIndex = resolveTargetPage(pages)
+    }
 
     val chapterPrefixChars = remember(rawChapters) {
         val prefix = LongArray(rawChapters.size + 1)
@@ -1659,8 +1682,7 @@ fun ReaderScreen(
                                             .clip(RoundedCornerShape(8.dp))
                                             .clickable {
                                                 if (rawChapters.isNotEmpty()) {
-                                                    currentChapterIndex = bm.chapterIndex.coerceIn(0, rawChapters.lastIndex)
-                                                    targetCharOffset = bm.charOffset.coerceAtLeast(0)
+                                                    jumpTo(bm.chapterIndex.coerceIn(0, rawChapters.lastIndex), bm.charOffset.coerceAtLeast(0))
                                                 }
                                                 showTocAndBookmarks = false
                                                 showMenu = false
@@ -1738,7 +1760,7 @@ fun ReaderScreen(
                                 SearchHit(
                                     chapterIndex = ch.index,
                                     chapterTitle = convTitle,
-                                    charOffset = idx,
+                                    charOffset = SearchHitLocator.paginatedOffset(convTitle, convBody, idx, settings.paragraphIndentChars),
                                     snippet = convBody.substring(s, e).replace("\n", " "),
                                 )
                             )
@@ -1810,8 +1832,7 @@ fun ReaderScreen(
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(8.dp))
                                         .clickable {
-                                            currentChapterIndex = hit.chapterIndex
-                                            targetCharOffset = hit.charOffset
+                                            jumpTo(hit.chapterIndex, hit.charOffset, searchHit = hit)
                                             showSearchDialog = false
                                             showMenu = false
                                         }
