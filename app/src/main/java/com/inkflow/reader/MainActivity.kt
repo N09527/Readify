@@ -61,23 +61,25 @@ import com.inkflow.reader.model.BookFormat
 import com.inkflow.reader.model.BookItem
 import com.inkflow.reader.model.DualPageMode
 import com.inkflow.reader.model.ReaderSettings
-import com.inkflow.reader.model.ReaderTheme
 import com.inkflow.reader.sync.CloudLibraryModel
 import com.inkflow.reader.sync.CloudSyncConfig
 import com.inkflow.reader.sync.CloudSyncCoordinator
 import com.inkflow.reader.sync.CloudSyncManager
 import com.inkflow.reader.sync.OAuthPkceHelper
 import com.inkflow.reader.ui.BookshelfScreen
-import com.inkflow.reader.ui.CloudSyncScreen
 import com.inkflow.reader.ui.ReaderScreen
 import com.inkflow.reader.ui.ReaderVolumeController
 import com.inkflow.reader.ui.ReadifyBottomNavBar
 import com.inkflow.reader.ui.ReadingEmptyTabScreen
 import com.inkflow.reader.ui.ShelfSource
 import com.inkflow.reader.ui.StorageNoticeBar
+import com.inkflow.reader.ui.StudyDestination
+import com.inkflow.reader.ui.StudyLaunchRequest
+import com.inkflow.reader.ui.StudyScreen
 import com.inkflow.reader.ui.SyncStatusStrip
 import com.inkflow.reader.ui.TopTab
 import com.inkflow.reader.ui.VisualReaderScreen
+import com.inkflow.reader.ui.applyAppThemeChangeToSettings
 import com.inkflow.reader.ui.extensions.ExtensionsHubScreen
 import com.inkflow.reader.ui.extensions.OnlineReaderScreen
 import com.inkflow.reader.ui.extensions.OnlineWorkScreen
@@ -184,6 +186,8 @@ class MainActivity : ComponentActivity() {
             var activeOnlineReader by remember { mutableStateOf<Pair<OnlineWorkRecord, OnlineChapterRecord>?>(null) }
             var topTab by remember { mutableStateOf(TopTab.SHELF) }
             var shelfSource by remember { mutableStateOf(ShelfSource.ALL) }
+            var studyLaunchRequest by remember { mutableStateOf<StudyLaunchRequest?>(null) }
+            var studyRequestCounter by remember { mutableIntStateOf(0) }
 
             val hasOverlay = hasActiveOverlay(
                 showCloudSync = showCloudSync,
@@ -515,6 +519,8 @@ class MainActivity : ComponentActivity() {
                     showCloudSync = true
                 } else {
                     syncConfig = repository.loadCloudSyncConfig()
+                    studyRequestCounter += 1
+                    studyLaunchRequest = StudyLaunchRequest(StudyDestination.SYNC_SETTINGS, studyRequestCounter)
                     topTab = TopTab.STUDY
                 }
             }
@@ -591,24 +597,45 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                val renderStudyPlaceholder: @Composable () -> Unit = {
-                    // WP1 占位：書房分頁先連至現行 CloudSyncScreen，WP3 落地後替換為 StudyScreen
-                    CloudSyncScreen(
+                val handleAppThemeChange: (AppThemeMode, Boolean) -> Unit = { newMode, newEInk ->
+                    applyUserSettingsChange(
+                        applyAppThemeChangeToSettings(settings, newMode, newEInk)
+                    )
+                }
+
+                val renderStudy: @Composable (Boolean) -> Unit = { overlayMode ->
+                    StudyScreen(
                         repository = repository,
-                        eInkMode = settings.eInkMode,
+                        extensionManager = extensionManager,
+                        settings = settings,
+                        fontScanVersion = fontScanVersion.intValue,
+                        onSettingsChange = { updated ->
+                            applyUserSettingsChange(updated)
+                        },
+                        onAppThemeChange = handleAppThemeChange,
+                        onRequestAllFilesAccess = { openAllFilesAccessSettings() },
+                        onPickFontsFolder = { pickFontsFolderLauncher.launch(null) },
                         onSyncCompleted = {
                             reloadShelfState()
                             settings = repository.loadSettings()
                         },
+                        onOpenExtensions = { showExtensionsHub = true },
                         onBack = {
                             reloadShelfState()
                             settings = repository.loadSettings()
                             syncConfig = repository.loadCloudSyncConfig()
-                            topTab = TopTab.SHELF
+                            if (overlayMode) {
+                                showCloudSync = false
+                            } else {
+                                topTab = TopTab.SHELF
+                            }
                         },
-                        syncStatusStrip = globalSyncStripOnCloudSync,
+                        syncStatusStrip = if (overlayMode) globalSyncStripOnCloudSync else globalSyncStripWithSettings,
+                        syncStatusStripNoSettings = globalSyncStripOnCloudSync,
                         onConfigChanged = { syncConfig = it },
                         externalConfigVersion = externalConfigVersion,
+                        launchRequest = if (overlayMode) null else studyLaunchRequest,
+                        isSyncSettingsOverlay = overlayMode,
                     )
                 }
 
@@ -742,25 +769,7 @@ class MainActivity : ComponentActivity() {
                                 applyUserSettingsChange(settings.copy(shelfCoverSize = newSize))
                             }
                         },
-                        onAppThemeChange = { newMode, newEInk ->
-                            val onlyToggledEInkOff = settings.eInkMode && !newEInk && newMode == settings.appThemeMode
-                            val syncedReaderTheme = when {
-                                newEInk -> ReaderTheme.EINK
-                                onlyToggledEInkOff && settings.theme == ReaderTheme.SEPIA -> ReaderTheme.SEPIA
-                                newMode == AppThemeMode.SYSTEM -> ReaderTheme.SYSTEM
-                                newMode == AppThemeMode.LIGHT -> ReaderTheme.DAY
-                                newMode == AppThemeMode.DARK -> ReaderTheme.NIGHT
-                                else -> ReaderTheme.SYSTEM
-                            }
-                            applyUserSettingsChange(
-                                settings.copy(
-                                    appThemeMode = newMode,
-                                    eInkMode = newEInk,
-                                    theme = syncedReaderTheme
-                                )
-                            )
-                        },
-                        onOpenCloudSync = openSyncSettingsFromStrip,
+                        onAppThemeChange = handleAppThemeChange,
                         shelfSource = shelfSource,
                         onShelfSourceChange = { shelfSource = it },
                         cloudLibrary = shelfCloudLibrary,
@@ -795,26 +804,10 @@ class MainActivity : ComponentActivity() {
 
                         when {
                             route == "cloud_sync" && showCloudSync -> {
-                        CloudSyncScreen(
-                            repository = repository,
-                            eInkMode = settings.eInkMode,
-                            onSyncCompleted = {
-                                reloadShelfState()
-                                settings = repository.loadSettings()
-                            },
-                            onBack = {
-                                reloadShelfState()
-                                settings = repository.loadSettings()
-                                syncConfig = repository.loadCloudSyncConfig()
-                                showCloudSync = false
-                            },
-                            syncStatusStrip = globalSyncStripOnCloudSync,
-                            onConfigChanged = { syncConfig = it },
-                            externalConfigVersion = externalConfigVersion,
-                        )
-                    }
+                                renderStudy(true)
+                            }
 
-                            route == "study" -> renderStudyPlaceholder()
+                            route == "study" -> renderStudy(false)
 
                             route == "reading_empty" -> {
                         ReadingEmptyTabScreen(
@@ -972,7 +965,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    topTab == TopTab.STUDY -> renderStudyPlaceholder()
+                    topTab == TopTab.STUDY -> renderStudy(false)
 
                     topTab == TopTab.READING -> {
                         ReadingEmptyTabScreen(

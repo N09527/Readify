@@ -54,14 +54,12 @@ import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
@@ -231,7 +229,6 @@ fun BookshelfScreen(
     onSortChange: (ShelfSortField, Boolean) -> Unit,
     onCoverSizeChange: (ShelfCoverSize) -> Unit,
     onAppThemeChange: (AppThemeMode, Boolean) -> Unit,
-    onOpenCloudSync: () -> Unit,
     shelfSource: ShelfSource,
     onShelfSourceChange: (ShelfSource) -> Unit,
     cloudLibrary: CloudLibraryModel,
@@ -672,14 +669,6 @@ fun BookshelfScreen(
                                     contentDescription = "切換網格與清單",
                                 )
                             }
-                        }
-
-                        IconButton(onClick = onOpenExtensions) {
-                            Icon(Icons.Default.Explore, contentDescription = "擴充探索")
-                        }
-
-                        IconButton(onClick = onOpenCloudSync) {
-                            Icon(Icons.Default.CloudSync, contentDescription = "雲端同步與備份")
                         }
 
                         IconButton(onClick = { showDisplayAndSortSheet = true }) {

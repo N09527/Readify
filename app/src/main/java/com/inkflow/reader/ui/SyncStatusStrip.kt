@@ -412,7 +412,7 @@ fun SyncStatusStrip(
                     }
 
                     if (onOpenSyncSettings != null) {
-                        // WP1 占位先連現行 CloudSyncScreen；WP3 StudyScreen 落地後改指向書房同步設定
+                        // 前往書房頁的同步設定區塊（WP3 StudyScreen）
                         OutlinedButton(
                             onClick = {
                                 expanded = false
