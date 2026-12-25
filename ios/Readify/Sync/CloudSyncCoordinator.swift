@@ -2,7 +2,7 @@ import Foundation
 import UIKit
 
 /// App-scoped background cloud sync coordinator for iOS / iPadOS.
-/// Runs two-way cloud sync independently of `CloudSyncScreen`'s view lifecycle and requests
+/// Runs two-way cloud sync independently of `StudyScreen`'s view lifecycle and requests
 /// iOS background execution time (`beginBackgroundTask`) so active syncs continue when switching
 /// screens or placing the app in the background (as long as the app is not force-closed).
 @MainActor

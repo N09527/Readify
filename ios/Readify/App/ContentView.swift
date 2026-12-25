@@ -23,6 +23,8 @@ struct ContentView: View {
     @State private var syncConfig = CloudSyncConfig()
     /// Changes when the study tab has to reload the configuration, because it holds its own copy.
     @State private var studyConfigVersion = 0
+    /// Set to have the study tab show its sync settings.
+    @State private var showsSyncSettings = false
     @State private var showExtensionsHub = false
     @State private var activeBrowseSource: ExtensionSource?
     @State private var activeOnlineWork: OnlineWorkRecord?
@@ -372,7 +374,10 @@ struct ContentView: View {
                     syncConfig = updated
                     studyConfigVersion += 1
                 },
-                onOpenSyncSettings: tab == .study ? nil : { selectTab(.study) }
+                onOpenSyncSettings: tab == .study ? nil : {
+                    showsSyncSettings = true
+                    selectTab(.study)
+                }
             )
             content()
         }
@@ -450,15 +455,21 @@ struct ContentView: View {
     }
 
     private var studyPage: some View {
-        CloudSyncScreen(
+        StudyScreen(
             repository: repository,
-            eInkMode: settings.eInkMode,
+            settings: settings,
             storedConfigVersion: studyConfigVersion,
+            fontScanVersion: fontScanVersion,
+            showsSyncSettings: $showsSyncSettings,
             onConfigChanged: { _ in refreshSyncConfig() },
             onSyncCompleted: {
                 reloadShelfState()
                 settings = repository.loadSettings()
-            }
+            },
+            onSettingsChange: applyUserSettingsChange,
+            onImportFontFiles: { activePicker = .fontFiles },
+            onPickFontsFolder: { activePicker = .fontFolder },
+            onOpenExtensions: { showExtensionsHub = true }
         )
     }
 
@@ -578,9 +589,6 @@ struct ContentView: View {
             onAppThemeChange: { newMode, newEInk in
                 let updated = settings.applyingAppTheme(newMode, eInk: newEInk)
                 applyUserSettingsChange(updated)
-            },
-            onOpenCloudSync: {
-                selectTab(.study)
             },
             onOpenExtensions: {
                 showExtensionsHub = true
