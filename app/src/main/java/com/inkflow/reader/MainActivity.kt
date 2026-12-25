@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -20,8 +21,13 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,7 +45,10 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.inkflow.reader.data.AppRepository
+import com.inkflow.reader.data.StorageHealth
 import com.inkflow.reader.extensions.ExtensionManager
 import com.inkflow.reader.extensions.OnlineChapterRecord
 import com.inkflow.reader.extensions.OnlineKeys
@@ -60,12 +69,20 @@ import com.inkflow.reader.ui.BookshelfScreen
 import com.inkflow.reader.ui.CloudSyncScreen
 import com.inkflow.reader.ui.ReaderScreen
 import com.inkflow.reader.ui.ReaderVolumeController
+import com.inkflow.reader.ui.ReadifyBottomNavBar
+import com.inkflow.reader.ui.ReadingEmptyTabScreen
 import com.inkflow.reader.ui.StorageNoticeBar
+import com.inkflow.reader.ui.SyncStatusStrip
+import com.inkflow.reader.ui.TopTab
 import com.inkflow.reader.ui.VisualReaderScreen
 import com.inkflow.reader.ui.extensions.ExtensionsHubScreen
 import com.inkflow.reader.ui.extensions.OnlineReaderScreen
 import com.inkflow.reader.ui.extensions.OnlineWorkScreen
 import com.inkflow.reader.ui.extensions.SourceBrowseScreen
+import com.inkflow.reader.ui.findLatestUnfinishedBook
+import com.inkflow.reader.ui.hasActiveOverlay
+import com.inkflow.reader.ui.resolveActiveRoute
+import com.inkflow.reader.ui.resolveBackTargetOnRoot
 import com.inkflow.reader.ui.theme.LocalAnimationsEnabled
 import com.inkflow.reader.ui.theme.ReadifyMotionTokens
 import com.inkflow.reader.ui.theme.ReadifyProgressIndicator
@@ -160,6 +177,37 @@ class MainActivity : ComponentActivity() {
             var activeBrowseSource by remember { mutableStateOf<CatalogueSource?>(null) }
             var activeOnlineWork by remember { mutableStateOf<OnlineWorkRecord?>(null) }
             var activeOnlineReader by remember { mutableStateOf<Pair<OnlineWorkRecord, OnlineChapterRecord>?>(null) }
+            var topTab by remember { mutableStateOf(TopTab.SHELF) }
+
+            val hasOverlay = hasActiveOverlay(
+                showCloudSync = showCloudSync,
+                hasActiveOnlineReader = activeOnlineReader != null,
+                hasActiveOnlineWork = activeOnlineWork != null,
+                hasActiveBrowseSource = activeBrowseSource != null,
+                showExtensionsHub = showExtensionsHub,
+                hasActiveBook = activeBook != null,
+            )
+            val showBottomNav = !hasOverlay
+            val isCloudSyncVisible = showCloudSync || (!hasOverlay && topTab == TopTab.STUDY)
+
+            var syncConfig by remember { mutableStateOf(repository.loadCloudSyncConfig()) }
+            var externalConfigVersion by remember { mutableIntStateOf(0) }
+            val storageNotices by StorageHealth.notices.collectAsState()
+
+            DisposableEffect(this@MainActivity) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        val latest = repository.loadCloudSyncConfig()
+                        if (latest != syncConfig) {
+                            syncConfig = latest
+                        }
+                    }
+                }
+                lifecycle.addObserver(observer)
+                onDispose {
+                    lifecycle.removeObserver(observer)
+                }
+            }
 
             var isOpeningBook by remember { mutableStateOf(false) }
             var isImporting by remember { mutableStateOf(false) }
@@ -195,8 +243,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(showCloudSync) {
-                if (showCloudSync || repository.loadCloudSyncConfig().isActiveProviderConfigured) {
+            LaunchedEffect(isCloudSyncVisible) {
+                if (isCloudSyncVisible || repository.loadCloudSyncConfig().isActiveProviderConfigured) {
                     requestSyncNotificationPermissionOnceIfNeeded()
                 }
             }
@@ -206,6 +254,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(bgSyncState.lastCompletedVersion) {
                 if (bgSyncState.lastCompletedVersion != observedSyncCompletion) {
                     observedSyncCompletion = bgSyncState.lastCompletedVersion
+                    syncConfig = repository.loadCloudSyncConfig()
                     reloadShelfState()
                     if (bgSyncState.lastSettingsUpdatedFromRemote) {
                         settings = repository.loadSettings()
@@ -216,7 +265,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if (!bgSyncState.lastTriggerWasSilentSettings &&
-                        !isImporting && !showCloudSync && activeBook == null && activeOnlineReader == null
+                        !isImporting && !isCloudSyncVisible && activeBook == null && activeOnlineReader == null
                     ) {
                         val summary = bgSyncState.lastCompletedSummary
                         if (!summary.isNullOrBlank()) {
@@ -359,6 +408,95 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val openBookItem: (BookItem) -> Unit = { book ->
+                if (!isOpeningBook) {
+                    scope.launch {
+                        val syncCfg = repository.loadCloudSyncConfig()
+                        var targetBook = book
+                        if (syncCfg.shouldAutoSync) {
+                            isOpeningBook = true
+                            val syncJob = scope.async {
+                                syncManager.syncNow(
+                                    config = syncCfg,
+                                    syncBookFilesOverride = false,
+                                    onConfigUpdated = {},
+                                    onProgress = {}
+                                )
+                            }
+                            withTimeoutOrNull(8_000L) {
+                                syncJob.await()
+                            }
+                            reloadShelfState()
+                            syncConfig = repository.loadCloudSyncConfig()
+                            val latestBooks = repository.loadBooks()
+                            settings = repository.loadSettings()
+                            targetBook = latestBooks.firstOrNull { it.id == book.id }
+                                ?: latestBooks.firstOrNull { book.contentHash.isNotBlank() && it.contentHash == book.contentHash }
+                                ?: latestBooks.firstOrNull { it.localPath == book.localPath }
+                                ?: book
+                            isOpeningBook = false
+                        }
+                        if (targetBook.format == BookFormat.ONLINE) {
+                            if (targetBook.isInProgress) {
+                                repository.markBookOpened(targetBook.id)
+                                reloadShelfState()
+                            }
+                            val resolvedOnline = onlineRepository.getWorkByBookId(targetBook.id)
+                                ?: OnlineKeys.parseWorkKey(targetBook.localPath)?.let { (sid, wUrl) ->
+                                    OnlineWorkRecord(
+                                        sourceId = sid,
+                                        sourceName = targetBook.author,
+                                        workUrl = wUrl,
+                                        title = targetBook.title,
+                                        inShelf = true,
+                                        tags = targetBook.tags,
+                                        folderPath = targetBook.folderPath,
+                                        addedTime = targetBook.addedTime,
+                                        lastReadTime = targetBook.lastReadTime,
+                                    )
+                                }
+                            if (resolvedOnline != null) {
+                                activeOnlineWork = resolvedOnline
+                            }
+                        } else {
+                            val resolved = repository.refreshContentTypeIfNeeded(targetBook)
+                            val opened = repository.markBookOpened(resolved.id) ?: resolved
+                            reloadShelfState()
+                            activeBook = opened
+                        }
+                    }
+                }
+            }
+
+            val openSyncSettingsFromStrip: () -> Unit = {
+                if (activeBook != null || activeOnlineReader != null || activeOnlineWork != null || activeBrowseSource != null || showExtensionsHub) {
+                    showCloudSync = true
+                } else {
+                    syncConfig = repository.loadCloudSyncConfig()
+                    topTab = TopTab.STUDY
+                }
+            }
+
+            val handleToggleAutoSyncFromStrip: (Boolean) -> Unit = { enabled ->
+                val latest = repository.loadCloudSyncConfig()
+                val updated = latest.copy(autoSyncOnBookOpenClose = enabled)
+                repository.saveCloudSyncConfig(updated)
+                syncConfig = updated
+                externalConfigVersion += 1
+            }
+
+            val handleManualSyncFromStrip: () -> Unit = {
+                val latest = repository.loadCloudSyncConfig()
+                syncConfig = latest
+                syncCoordinator.startManualSync(latest)
+            }
+
+            BackHandler(enabled = !hasOverlay && topTab != TopTab.SHELF) {
+                resolveBackTargetOnRoot(topTab)?.let { target ->
+                    topTab = target
+                }
+            }
+
             val systemDark = isSystemInDarkTheme()
             val useDarkTheme = settings.isEffectiveDarkTheme(systemDark)
             SideEffect {
@@ -368,20 +506,218 @@ class MainActivity : ComponentActivity() {
             }
 
             ReadifyTheme(darkTheme = useDarkTheme, eInkMode = settings.eInkMode) {
-                val activeRoute = when {
-                    showCloudSync -> "cloud_sync"
-                    activeOnlineReader != null -> "online_reader"
-                    activeOnlineWork != null -> "online_work"
-                    activeBrowseSource != null -> "source_browse"
-                    showExtensionsHub -> "extensions_hub"
-                    activeBook == null -> "bookshelf"
-                    else -> "local_reader"
+                val activeRoute = resolveActiveRoute(
+                    showCloudSync = showCloudSync,
+                    hasActiveOnlineReader = activeOnlineReader != null,
+                    hasActiveOnlineWork = activeOnlineWork != null,
+                    hasActiveBrowseSource = activeBrowseSource != null,
+                    showExtensionsHub = showExtensionsHub,
+                    hasActiveBook = activeBook != null,
+                    topTab = topTab,
+                )
+
+                LaunchedEffect(activeRoute) {
+                    val latest = repository.loadCloudSyncConfig()
+                    if (latest != syncConfig) {
+                        syncConfig = latest
+                    }
+                }
+
+                val globalSyncStripWithSettings: @Composable () -> Unit = {
+                    SyncStatusStrip(
+                        syncState = bgSyncState,
+                        config = syncConfig,
+                        storageNotices = storageNotices,
+                        onTriggerManualSync = handleManualSyncFromStrip,
+                        onToggleAutoSync = handleToggleAutoSyncFromStrip,
+                        onOpenSyncSettings = openSyncSettingsFromStrip,
+                    )
+                }
+
+                val globalSyncStripOnCloudSync: @Composable () -> Unit = {
+                    SyncStatusStrip(
+                        syncState = bgSyncState,
+                        config = syncConfig,
+                        storageNotices = storageNotices,
+                        onTriggerManualSync = handleManualSyncFromStrip,
+                        onToggleAutoSync = handleToggleAutoSyncFromStrip,
+                        onOpenSyncSettings = null,
+                    )
                 }
 
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
+                val renderStudyPlaceholder: @Composable () -> Unit = {
+                    // WP1 占位：書房分頁先連至現行 CloudSyncScreen，WP3 落地後替換為 StudyScreen
+                    CloudSyncScreen(
+                        repository = repository,
+                        eInkMode = settings.eInkMode,
+                        onSyncCompleted = {
+                            reloadShelfState()
+                            settings = repository.loadSettings()
+                        },
+                        onBack = {
+                            reloadShelfState()
+                            settings = repository.loadSettings()
+                            syncConfig = repository.loadCloudSyncConfig()
+                            topTab = TopTab.SHELF
+                        },
+                        syncStatusStrip = globalSyncStripOnCloudSync,
+                        onConfigChanged = { syncConfig = it },
+                        externalConfigVersion = externalConfigVersion,
+                    )
+                }
+
+                val renderBookshelf: @Composable () -> Unit = {
+                    BookshelfScreen(
+                        books = books,
+                        savedFolders = savedFolders,
+                        currentFolderPath = currentBookshelfFolder,
+                        onCurrentFolderChange = { currentBookshelfFolder = it },
+                        appThemeMode = settings.appThemeMode,
+                        eInkMode = settings.eInkMode,
+                        sortField = settings.shelfSortField,
+                        sortAscending = settings.shelfSortAscending,
+                        coverSize = settings.shelfCoverSize,
+                        isImporting = isImporting,
+                        importStatusMessage = importStatus,
+                        onDismissStatus = { importStatus = null },
+                        onImportFilesClick = { importFilesLauncher.launch(arrayOf("*/*")) },
+                        onImportFolderClick = { importFolderLauncher.launch(null) },
+                        onOpenExtensions = { showExtensionsHub = true },
+                        onOpenBook = openBookItem,
+                        onDeleteBook = { book ->
+                            repository.deleteBook(book.id)
+                            reloadShelfState()
+                            val autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles = true)
+                            importStatus = if (autoSynced) {
+                                "已刪除「${book.title}」· 已於背景啟動雲端同步刪除"
+                            } else {
+                                "已刪除「${book.title}」"
+                            }
+                        },
+                        onBatchDeleteBooks = { ids ->
+                            repository.deleteBooks(ids)
+                            reloadShelfState()
+                            val autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles = true)
+                            importStatus = if (autoSynced) {
+                                "已刪除 ${ids.size} 本書 · 已於背景啟動雲端同步刪除"
+                            } else {
+                                "已刪除 ${ids.size} 本書"
+                            }
+                        },
+                        onUpdateBookTags = { book, tags ->
+                            repository.updateBookTags(book.id, tags)
+                            reloadShelfState()
+                        },
+                        onBatchAddTags = { ids, tags ->
+                            repository.addTagsToBooks(ids, tags)
+                            reloadShelfState()
+                            val tagLabel = tags.joinToString(" ") { "#$it" }
+                            importStatus = "已為 ${ids.size} 本書加入標籤：$tagLabel"
+                        },
+                        onBatchRemoveTags = { ids, tags ->
+                            repository.removeTagsFromBooks(ids, tags)
+                            reloadShelfState()
+                            val tagLabel = tags.joinToString(" ") { "#$it" }
+                            importStatus = "已從 ${ids.size} 本書移除標籤：$tagLabel"
+                        },
+                        onCreateFolder = { path ->
+                            val created = repository.createFolder(path)
+                            reloadShelfState()
+                            if (created.isNotEmpty()) {
+                                importStatus = "已建立資料夾「📁 $created」"
+                            }
+                        },
+                        onMoveBooksToFolder = { ids, dest ->
+                            repository.moveBooksToFolder(ids, dest)
+                            reloadShelfState()
+                            importStatus = if (dest.isBlank()) {
+                                "已將 ${ids.size} 本書移回書架根目錄"
+                            } else {
+                                "已將 ${ids.size} 本書移至「📁 $dest」"
+                            }
+                        },
+                        onRenameFolder = { oldPath, newName ->
+                            val renamed = repository.renameFolder(oldPath, newName)
+                            reloadShelfState()
+                            importStatus = "已將資料夾重新命名為「📁 $renamed」"
+                        },
+                        onMoveFolder = { oldPath, newParent ->
+                            val moved = repository.moveFolder(oldPath, newParent)
+                            reloadShelfState()
+                            importStatus = if (moved != oldPath) {
+                                "已移動資料夾至「📁 $moved」"
+                            } else {
+                                "資料夾位置未變更"
+                            }
+                        },
+                        onDeleteFolder = { path, deleteBooksInside ->
+                            repository.deleteFolder(path, deleteBooksInside)
+                            reloadShelfState()
+                            val autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles = true)
+                            val baseMsg = if (deleteBooksInside) {
+                                "已刪除資料夾「$path」及內部書籍"
+                            } else {
+                                "已解散資料夾「$path」，書籍已保留並移至上一層"
+                            }
+                            importStatus = if (autoSynced) "$baseMsg · 已於背景啟動雲端同步" else baseMsg
+                        },
+                        onSetBookReadStatus = { book, isRead ->
+                            repository.setBookReadStatus(book.id, isRead)
+                            reloadShelfState()
+                        },
+                        onBatchSetReadStatus = { ids, isRead ->
+                            repository.setBooksReadStatus(ids, isRead)
+                            reloadShelfState()
+                            importStatus = if (isRead) {
+                                "已將 ${ids.size} 本書標記為已讀"
+                            } else {
+                                "已將 ${ids.size} 本書標記為未讀"
+                            }
+                        },
+                        onUpdateBookContentType = { book, newType ->
+                            repository.updateBookContentType(book.id, newType)
+                            reloadShelfState()
+                        },
+                        onSortChange = { field, ascending ->
+                            applyUserSettingsChange(
+                                settings.copy(
+                                    shelfSortField = field,
+                                    shelfSortAscending = ascending
+                                )
+                            )
+                        },
+                        onCoverSizeChange = { newSize ->
+                            if (settings.shelfCoverSize != newSize) {
+                                applyUserSettingsChange(settings.copy(shelfCoverSize = newSize))
+                            }
+                        },
+                        onAppThemeChange = { newMode, newEInk ->
+                            val onlyToggledEInkOff = settings.eInkMode && !newEInk && newMode == settings.appThemeMode
+                            val syncedReaderTheme = when {
+                                newEInk -> ReaderTheme.EINK
+                                onlyToggledEInkOff && settings.theme == ReaderTheme.SEPIA -> ReaderTheme.SEPIA
+                                newMode == AppThemeMode.SYSTEM -> ReaderTheme.SYSTEM
+                                newMode == AppThemeMode.LIGHT -> ReaderTheme.DAY
+                                newMode == AppThemeMode.DARK -> ReaderTheme.NIGHT
+                                else -> ReaderTheme.SYSTEM
+                            }
+                            applyUserSettingsChange(
+                                settings.copy(
+                                    appThemeMode = newMode,
+                                    eInkMode = newEInk,
+                                    theme = syncedReaderTheme
+                                )
+                            )
+                        },
+                        onOpenCloudSync = openSyncSettingsFromStrip,
+                        syncStatusStrip = globalSyncStripWithSettings,
+                    )
+                }
+
                 val animationsEnabled = LocalAnimationsEnabled.current
                 val renderRoute: @Composable (String) -> Unit = { route ->
                         val currentReaderPair = activeOnlineReader
@@ -401,8 +737,22 @@ class MainActivity : ComponentActivity() {
                             onBack = {
                                 reloadShelfState()
                                 settings = repository.loadSettings()
+                                syncConfig = repository.loadCloudSyncConfig()
                                 showCloudSync = false
-                            }
+                            },
+                            syncStatusStrip = globalSyncStripOnCloudSync,
+                            onConfigChanged = { syncConfig = it },
+                            externalConfigVersion = externalConfigVersion,
+                        )
+                    }
+
+                            route == "study" -> renderStudyPlaceholder()
+
+                            route == "reading_empty" -> {
+                        ReadingEmptyTabScreen(
+                            eInkMode = settings.eInkMode,
+                            onGoToShelf = { topTab = TopTab.SHELF },
+                            syncStatusStrip = globalSyncStripWithSettings,
                         )
                     }
 
@@ -419,6 +769,7 @@ class MainActivity : ComponentActivity() {
                                 applyUserSettingsChange(updated)
                             },
                             onExitReader = handleExitOnlineReader,
+                            syncStatusStrip = globalSyncStripWithSettings,
                         )
                     }
 
@@ -502,213 +853,9 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                            route == "bookshelf" || currentLocalBook == null -> {
-                        BookshelfScreen(
-                            books = books,
-                            savedFolders = savedFolders,
-                            currentFolderPath = currentBookshelfFolder,
-                            onCurrentFolderChange = { currentBookshelfFolder = it },
-                            appThemeMode = settings.appThemeMode,
-                            eInkMode = settings.eInkMode,
-                            sortField = settings.shelfSortField,
-                            sortAscending = settings.shelfSortAscending,
-                            coverSize = settings.shelfCoverSize,
-                            isImporting = isImporting,
-                            importStatusMessage = importStatus,
-                            onDismissStatus = { importStatus = null },
-                            onImportFilesClick = { importFilesLauncher.launch(arrayOf("*/*")) },
-                            onImportFolderClick = { importFolderLauncher.launch(null) },
-                            onOpenExtensions = { showExtensionsHub = true },
-                            onOpenBook = { book ->
-                                if (!isOpeningBook) {
-                                    scope.launch {
-                                        val syncCfg = repository.loadCloudSyncConfig()
-                                        var targetBook = book
-                                        if (syncCfg.shouldAutoSync) {
-                                            isOpeningBook = true
-                                            val syncJob = scope.async {
-                                                syncManager.syncNow(
-                                                    config = syncCfg,
-                                                    syncBookFilesOverride = false,
-                                                    onConfigUpdated = {},
-                                                    onProgress = {}
-                                                )
-                                            }
-                                            withTimeoutOrNull(8_000L) {
-                                                syncJob.await()
-                                            }
-                                            reloadShelfState()
-                                            val latestBooks = repository.loadBooks()
-                                            settings = repository.loadSettings()
-                                            targetBook = latestBooks.firstOrNull { it.id == book.id }
-                                                ?: latestBooks.firstOrNull { book.contentHash.isNotBlank() && it.contentHash == book.contentHash }
-                                                ?: latestBooks.firstOrNull { it.localPath == book.localPath }
-                                                ?: book
-                                            isOpeningBook = false
-                                        }
-                                        if (targetBook.format == BookFormat.ONLINE) {
-                                            if (targetBook.isInProgress) {
-                                                repository.markBookOpened(targetBook.id)
-                                                reloadShelfState()
-                                            }
-                                            val resolvedOnline = onlineRepository.getWorkByBookId(targetBook.id)
-                                                ?: OnlineKeys.parseWorkKey(targetBook.localPath)?.let { (sid, wUrl) ->
-                                                    OnlineWorkRecord(
-                                                        sourceId = sid,
-                                                        sourceName = targetBook.author,
-                                                        workUrl = wUrl,
-                                                        title = targetBook.title,
-                                                        inShelf = true,
-                                                        tags = targetBook.tags,
-                                                        folderPath = targetBook.folderPath,
-                                                        addedTime = targetBook.addedTime,
-                                                        lastReadTime = targetBook.lastReadTime,
-                                                    )
-                                                }
-                                            if (resolvedOnline != null) {
-                                                activeOnlineWork = resolvedOnline
-                                            }
-                                        } else {
-                                            val resolved = repository.refreshContentTypeIfNeeded(targetBook)
-                                            val opened = repository.markBookOpened(resolved.id) ?: resolved
-                                            reloadShelfState()
-                                            activeBook = opened
-                                        }
-                                    }
-                                }
-                            },
-                            onDeleteBook = { book ->
-                                repository.deleteBook(book.id)
-                                reloadShelfState()
-                                val autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles = true)
-                                importStatus = if (autoSynced) {
-                                    "已刪除「${book.title}」· 已於背景啟動雲端同步刪除"
-                                } else {
-                                    "已刪除「${book.title}」"
-                                }
-                            },
-                            onBatchDeleteBooks = { ids ->
-                                repository.deleteBooks(ids)
-                                reloadShelfState()
-                                val autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles = true)
-                                importStatus = if (autoSynced) {
-                                    "已刪除 ${ids.size} 本書 · 已於背景啟動雲端同步刪除"
-                                } else {
-                                    "已刪除 ${ids.size} 本書"
-                                }
-                            },
-                            onUpdateBookTags = { book, tags ->
-                                repository.updateBookTags(book.id, tags)
-                                reloadShelfState()
-                            },
-                            onBatchAddTags = { ids, tags ->
-                                repository.addTagsToBooks(ids, tags)
-                                reloadShelfState()
-                                val tagLabel = tags.joinToString(" ") { "#$it" }
-                                importStatus = "已為 ${ids.size} 本書加入標籤：$tagLabel"
-                            },
-                            onBatchRemoveTags = { ids, tags ->
-                                repository.removeTagsFromBooks(ids, tags)
-                                reloadShelfState()
-                                val tagLabel = tags.joinToString(" ") { "#$it" }
-                                importStatus = "已從 ${ids.size} 本書移除標籤：$tagLabel"
-                            },
-                            onCreateFolder = { path ->
-                                val created = repository.createFolder(path)
-                                reloadShelfState()
-                                if (created.isNotEmpty()) {
-                                    importStatus = "已建立資料夾「📁 $created」"
-                                }
-                            },
-                            onMoveBooksToFolder = { ids, dest ->
-                                repository.moveBooksToFolder(ids, dest)
-                                reloadShelfState()
-                                importStatus = if (dest.isBlank()) {
-                                    "已將 ${ids.size} 本書移回書架根目錄"
-                                } else {
-                                    "已將 ${ids.size} 本書移至「📁 $dest」"
-                                }
-                            },
-                            onRenameFolder = { oldPath, newName ->
-                                val renamed = repository.renameFolder(oldPath, newName)
-                                reloadShelfState()
-                                importStatus = "已將資料夾重新命名為「📁 $renamed」"
-                            },
-                            onMoveFolder = { oldPath, newParent ->
-                                val moved = repository.moveFolder(oldPath, newParent)
-                                reloadShelfState()
-                                importStatus = if (moved != oldPath) {
-                                    "已移動資料夾至「📁 $moved」"
-                                } else {
-                                    "資料夾位置未變更"
-                                }
-                            },
-                            onDeleteFolder = { path, deleteBooksInside ->
-                                repository.deleteFolder(path, deleteBooksInside)
-                                reloadShelfState()
-                                val autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles = true)
-                                val baseMsg = if (deleteBooksInside) {
-                                    "已刪除資料夾「$path」及內部書籍"
-                                } else {
-                                    "已解散資料夾「$path」，書籍已保留並移至上一層"
-                                }
-                                importStatus = if (autoSynced) "$baseMsg · 已於背景啟動雲端同步" else baseMsg
-                            },
-                            onSetBookReadStatus = { book, isRead ->
-                                repository.setBookReadStatus(book.id, isRead)
-                                reloadShelfState()
-                            },
-                            onBatchSetReadStatus = { ids, isRead ->
-                                repository.setBooksReadStatus(ids, isRead)
-                                reloadShelfState()
-                                importStatus = if (isRead) {
-                                    "已將 ${ids.size} 本書標記為已讀"
-                                } else {
-                                    "已將 ${ids.size} 本書標記為未讀"
-                                }
-                            },
-                            onUpdateBookContentType = { book, newType ->
-                                repository.updateBookContentType(book.id, newType)
-                                reloadShelfState()
-                            },
-                            onSortChange = { field, ascending ->
-                                applyUserSettingsChange(
-                                    settings.copy(
-                                        shelfSortField = field,
-                                        shelfSortAscending = ascending
-                                    )
-                                )
-                            },
-                            onCoverSizeChange = { newSize ->
-                                if (settings.shelfCoverSize != newSize) {
-                                    applyUserSettingsChange(settings.copy(shelfCoverSize = newSize))
-                                }
-                            },
-                            onAppThemeChange = { newMode, newEInk ->
-                                val onlyToggledEInkOff = settings.eInkMode && !newEInk && newMode == settings.appThemeMode
-                                val syncedReaderTheme = when {
-                                    newEInk -> ReaderTheme.EINK
-                                    onlyToggledEInkOff && settings.theme == ReaderTheme.SEPIA -> ReaderTheme.SEPIA
-                                    newMode == AppThemeMode.SYSTEM -> ReaderTheme.SYSTEM
-                                    newMode == AppThemeMode.LIGHT -> ReaderTheme.DAY
-                                    newMode == AppThemeMode.DARK -> ReaderTheme.NIGHT
-                                    else -> ReaderTheme.SYSTEM
-                                }
-                                applyUserSettingsChange(
-                                    settings.copy(
-                                        appThemeMode = newMode,
-                                        eInkMode = newEInk,
-                                        theme = syncedReaderTheme
-                                    )
-                                )
-                            },
-                            onOpenCloudSync = {
-                                showCloudSync = true
-                            }
-                        )
-                    }
+                            route == "bookshelf" -> renderBookshelf()
 
-                    else -> {
+                    currentLocalBook != null -> {
                         val useVisualReader = when (currentLocalBook.contentType) {
                             BookContentType.COMIC -> true
                             BookContentType.PDF -> !settings.pdfReflowMode
@@ -730,7 +877,8 @@ class MainActivity : ComponentActivity() {
                                             applyUserSettingsChange(settings.copy(pdfReflowMode = true))
                                         }
                                     } else null,
-                                    onExitReader = handleExitReader
+                                    onExitReader = handleExitReader,
+                                    syncStatusStrip = globalSyncStripWithSettings,
                                 )
                             } else {
                                 ReaderScreen(
@@ -749,28 +897,84 @@ class MainActivity : ComponentActivity() {
                                             applyUserSettingsChange(settings.copy(pdfReflowMode = false))
                                         }
                                     } else null,
-                                    onExitReader = handleExitReader
+                                    onExitReader = handleExitReader,
+                                    syncStatusStrip = globalSyncStripWithSettings,
                                 )
                             }
                         }
                     }
-                    }
-                }
-                if (animationsEnabled) {
-                    Crossfade(
-                        targetState = activeRoute,
-                        animationSpec = tween(durationMillis = ReadifyMotionTokens.ScreenCrossfadeMs),
-                        label = "readify_root_transition",
-                    ) { route ->
-                        renderRoute(route)
-                    }
-                } else {
-                    renderRoute(activeRoute)
-                }
-                }
 
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                    StorageNoticeBar(modifier = Modifier.navigationBarsPadding())
+                    topTab == TopTab.STUDY -> renderStudyPlaceholder()
+
+                    topTab == TopTab.READING -> {
+                        ReadingEmptyTabScreen(
+                            eInkMode = settings.eInkMode,
+                            onGoToShelf = { topTab = TopTab.SHELF },
+                            syncStatusStrip = globalSyncStripWithSettings,
+                        )
+                    }
+
+                    else -> renderBookshelf()
+                    }
+                }
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .then(
+                                if (showBottomNav) {
+                                    Modifier.consumeWindowInsets(WindowInsets.navigationBars)
+                                } else {
+                                    Modifier
+                                }
+                            ),
+                    ) {
+                        if (animationsEnabled) {
+                            Crossfade(
+                                targetState = activeRoute,
+                                animationSpec = tween(durationMillis = ReadifyMotionTokens.ScreenCrossfadeMs),
+                                label = "readify_root_transition",
+                            ) { route ->
+                                renderRoute(route)
+                            }
+                        } else {
+                            renderRoute(activeRoute)
+                        }
+
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                            StorageNoticeBar(
+                                modifier = if (showBottomNav) Modifier else Modifier.navigationBarsPadding()
+                            )
+                        }
+                    }
+
+                    if (showBottomNav) {
+                        ReadifyBottomNavBar(
+                            selectedTab = topTab,
+                            eInkMode = settings.eInkMode,
+                            onSelectTab = { selected ->
+                                when (selected) {
+                                    TopTab.SHELF -> {
+                                        topTab = TopTab.SHELF
+                                    }
+                                    TopTab.READING -> {
+                                        val target = findLatestUnfinishedBook(books)
+                                        if (target != null) {
+                                            openBookItem(target)
+                                        } else {
+                                            topTab = TopTab.READING
+                                        }
+                                    }
+                                    TopTab.STUDY -> {
+                                        syncConfig = repository.loadCloudSyncConfig()
+                                        topTab = TopTab.STUDY
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
                 }
 
                 if (isOpeningBook) {

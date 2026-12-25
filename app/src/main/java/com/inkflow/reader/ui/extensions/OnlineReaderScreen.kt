@@ -113,6 +113,7 @@ fun OnlineReaderScreen(
     volumeController: ReaderVolumeController,
     onSettingsChange: (ReaderSettings) -> Unit,
     onExitReader: () -> Unit,
+    syncStatusStrip: (@Composable () -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val systemDark = isSystemInDarkTheme()
@@ -735,44 +736,47 @@ fun OnlineReaderScreen(
                         .fillMaxWidth()
                         .align(Alignment.TopCenter),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .statusBarsPadding()
-                            .padding(horizontal = 4.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        IconButton(onClick = {
-                            if (!isLoading && pages.isNotEmpty()) {
-                                persistProgress(currentPageIndex, pages.size, !isVerticalScrollMode && isDualPage)
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(onClick = {
+                                if (!isLoading && pages.isNotEmpty()) {
+                                    persistProgress(currentPageIndex, pages.size, !isVerticalScrollMode && isDualPage)
+                                }
+                                onExitReader()
+                            }) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "離開閱讀", tint = barFg)
                             }
-                            onExitReader()
-                        }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "離開閱讀", tint = barFg)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    currentWork.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = barFg,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val pageDesc = if (totalPages > 0) {
+                                    val second = if (!isVerticalScrollMode && isDualPage && currentPageIndex + 1 < totalPages) {
+                                        "–${currentPageIndex + 2}"
+                                    } else ""
+                                    "${currentChapter.name} · 第 ${currentPageIndex + 1}$second / $totalPages 頁"
+                                } else currentChapter.name
+                                Text(
+                                    pageDesc,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = barSubFg,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                currentWork.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = barFg,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val pageDesc = if (totalPages > 0) {
-                                val second = if (!isVerticalScrollMode && isDualPage && currentPageIndex + 1 < totalPages) {
-                                    "–${currentPageIndex + 2}"
-                                } else ""
-                                "${currentChapter.name} · 第 ${currentPageIndex + 1}$second / $totalPages 頁"
-                            } else currentChapter.name
-                            Text(
-                                pageDesc,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = barSubFg,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        syncStatusStrip?.invoke()
                     }
                 }
 

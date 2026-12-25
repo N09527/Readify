@@ -113,6 +113,7 @@ fun VisualReaderScreen(
     onSettingsChange: (ReaderSettings) -> Unit,
     onSwitchToPdfReflow: (() -> Unit)?,
     onExitReader: () -> Unit,
+    syncStatusStrip: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val systemDark = isSystemInDarkTheme()
@@ -511,44 +512,47 @@ fun VisualReaderScreen(
                         .fillMaxWidth()
                         .align(Alignment.TopCenter),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .statusBarsPadding()
-                            .padding(horizontal = 4.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        IconButton(onClick = { exitReaderSafely() }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回書架", tint = barFg)
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = book.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                color = barFg,
-                            )
-                            Text(
-                                text = "${book.format.label} · 第 ${currentPageIndex + 1} / $totalPages 頁 · $progressPercent%",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = barSubFg,
-                            )
-                        }
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(onClick = { exitReaderSafely() }) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回書架", tint = barFg)
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = book.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = barFg,
+                                )
+                                Text(
+                                    text = "${book.format.label} · 第 ${currentPageIndex + 1} / $totalPages 頁 · $progressPercent%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = barSubFg,
+                                )
+                            }
 
-                        if (isPdf && onSwitchToPdfReflow != null) {
-                            VisualQuickChip(
-                                label = "文字重排",
-                                active = true,
-                                eInkMode = eInk,
-                                onClick = {
-                                    showMenu = false
-                                    onSwitchToPdfReflow()
-                                },
-                            )
-                            Spacer(Modifier.width(8.dp))
+                            if (isPdf && onSwitchToPdfReflow != null) {
+                                VisualQuickChip(
+                                    label = "文字重排",
+                                    active = true,
+                                    eInkMode = eInk,
+                                    onClick = {
+                                        showMenu = false
+                                        onSwitchToPdfReflow()
+                                    },
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            }
                         }
+                        syncStatusStrip?.invoke()
                     }
                 }
 
