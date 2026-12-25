@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -104,6 +105,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -123,8 +125,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.inkflow.reader.model.AppThemeMode
@@ -136,6 +140,8 @@ import com.inkflow.reader.model.ReadStatusFilter
 import com.inkflow.reader.model.ShelfCoverSize
 import com.inkflow.reader.model.ShelfSortField
 import com.inkflow.reader.parser.NaturalSort
+import com.inkflow.reader.sync.CloudLibraryModel
+import com.inkflow.reader.sync.CloudOnlyBook
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.SideEffect
@@ -226,12 +232,23 @@ fun BookshelfScreen(
     onCoverSizeChange: (ShelfCoverSize) -> Unit,
     onAppThemeChange: (AppThemeMode, Boolean) -> Unit,
     onOpenCloudSync: () -> Unit,
+    shelfSource: ShelfSource,
+    onShelfSourceChange: (ShelfSource) -> Unit,
+    cloudLibrary: CloudLibraryModel,
+    onRefreshCloudLibrary: () -> Unit,
+    onRetrieveCloudBook: (CloudOnlyBook) -> Unit,
+    onConfirmCloudDelete: () -> Unit,
+    continueReadingPosition: (BookItem) -> String,
     syncStatusStrip: (@Composable () -> Unit)? = null,
 ) {
     var isGridView by remember { mutableStateOf(true) }
     val haptic = LocalHapticFeedback.current
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
     val isWideScreen = screenWidthDp >= 640
+    // Too low for a fixed header, e.g. a phone held sideways: the header then scrolls with the books.
+    val isLowScreen = LocalConfiguration.current.screenHeightDp < 480
+    val cloudState by cloudLibrary.state.collectAsState()
+    val isCloudOnly = shelfSource == ShelfSource.CLOUD
     val currentCoverSizeState = rememberUpdatedState(coverSize)
     val currentOnCoverSizeChange = rememberUpdatedState(onCoverSizeChange)
 
@@ -315,7 +332,7 @@ fun BookshelfScreen(
         if (books.isEmpty()) isSelectionMode = false
     }
 
-    BackHandler(enabled = isSelectionMode || isSearchActive || normalizedCurrentFolder.isNotEmpty()) {
+    BackHandler(enabled = isSelectionMode || isSearchActive || (!isCloudOnly && normalizedCurrentFolder.isNotEmpty())) {
         when {
             isSelectionMode -> {
                 isSelectionMode = false
@@ -469,9 +486,32 @@ fun BookshelfScreen(
         }
     }
 
+    val visibleCloudBooks = remember(shelfSource, cloudState.books, books, selectedTags, trimmedQuery) {
+        ShelfSources.visibleCloudBooks(
+            source = shelfSource,
+            cloudBooks = cloudState.books.orEmpty(),
+            localIds = books.mapTo(HashSet()) { it.id },
+            hasTagFilter = selectedTags.isNotEmpty(),
+            query = trimmedQuery,
+        )
+    }
+    val shelfEntries = remember(shelfSource, visibleBooks, visibleCloudBooks, sortField, sortAscending, selectedStatus) {
+        ShelfSources.merge(
+            source = shelfSource,
+            localBooks = visibleBooks,
+            cloudBooks = visibleCloudBooks,
+            sortField = sortField,
+            ascending = sortAscending,
+            finishedLast = selectedStatus == ReadStatusFilter.ALL,
+        )
+    }
+    val shownFolders = if (isCloudOnly) emptyList() else visibleFolders
+    val canUseCloud = cloudState.busy == null && !isSelectionMode
+    val continueReadingBook = remember(books) { findLatestUnfinishedBook(books) }
+
     val animationsEnabled = LocalAnimationsEnabled.current
     val prevBookKeysRef = remember { object { var keys: List<String> = emptyList() } }
-    val currentBookKeys = remember(visibleBooks) { visibleBooks.map { it.id } }
+    val currentBookKeys = remember(shelfEntries) { shelfEntries.map { it.key } }
     val shouldAnimateBookDelta = remember(animationsEnabled, currentBookKeys) {
         animationsEnabled && ReadifyMotionTokens.isSmallListDelta(prevBookKeysRef.keys, currentBookKeys)
     }
@@ -580,6 +620,7 @@ fun BookshelfScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             val countText = when {
+                                isCloudOnly -> if (cloudState.books == null) "雲端" else "雲端 ${visibleCloudBooks.size} 本"
                                 normalizedCurrentFolder.isNotEmpty() ->
                                     "${FolderPaths.nameOf(normalizedCurrentFolder)} · ${visibleBooks.size} 本"
                                 filteredBooksAllLevels.size != books.size ->
@@ -613,7 +654,7 @@ fun BookshelfScreen(
                             )
                         }
 
-                        if (isWideScreen && books.isNotEmpty()) {
+                        if (isWideScreen && books.isNotEmpty() && !isCloudOnly) {
                             IconButton(
                                 onClick = {
                                     isSelectionMode = true
@@ -809,128 +850,166 @@ fun BookshelfScreen(
                 }
             }
 
-            // ---------------- Folder Breadcrumb Bar (when inside a folder) ----------------
-            if (normalizedCurrentFolder.isNotEmpty()) {
-                val breadcrumbs = remember(normalizedCurrentFolder) {
-                    FolderPaths.ancestorsAndSelf(normalizedCurrentFolder)
-                }
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    item(key = "crumb_up") {
-                        AssistChip(
-                            onClick = { onCurrentFolderChange(FolderPaths.parentOf(normalizedCurrentFolder)) },
-                            label = { Text("上一層") },
-                            leadingIcon = {
-                                Icon(Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(15.dp))
-                            },
-                            border = assistBorder,
+            val shelfHeader: @Composable () -> Unit = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // ---------------- Continue Reading ----------------
+                    continueReadingBook?.let { book ->
+                        ContinueReadingCard(
+                            book = book,
+                            position = continueReadingPosition(book),
+                            eInkMode = eInkMode,
+                            onContinue = { onOpenBook(book) },
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
                         )
                     }
-                    item(key = "crumb_root") {
-                        FilterChip(
-                            selected = false,
-                            onClick = { onCurrentFolderChange("") },
-                            leadingIcon = {
-                                Icon(Icons.Default.Home, contentDescription = null, modifier = Modifier.size(15.dp))
-                            },
-                            label = { Text("書架") },
-                            border = chipBorder(selected = false),
+
+                    // ---------------- Source Tabs ----------------
+                    ShelfSourceTabs(
+                        selectedSource = shelfSource,
+                        eInkMode = eInkMode,
+                        onSelect = { source ->
+                            // Only books on this device can be selected.
+                            if (source == ShelfSource.CLOUD) exitSelectionMode()
+                            onShelfSourceChange(source)
+                        },
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                    )
+                    if (isCloudOnly) {
+                        CloudShelfStatusRow(
+                            state = cloudState,
+                            eInkMode = eInkMode,
+                            onRetry = onRefreshCloudLibrary,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
                         )
                     }
-                    items(breadcrumbs, key = { "crumb_$it" }) { ancPath ->
-                        val isCurrent = ancPath == normalizedCurrentFolder
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Default.ChevronRight,
-                                contentDescription = null,
-                                tint = subTextColor,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            FilterChip(
-                                selected = isCurrent,
-                                onClick = { if (!isCurrent) onCurrentFolderChange(ancPath) },
-                                leadingIcon = {
-                                    Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(15.dp))
-                                },
-                                label = { Text(FolderPaths.nameOf(ancPath)) },
-                                border = chipBorder(selected = isCurrent),
-                            )
+
+                    // ---------------- Folder Breadcrumb Bar (when inside a folder) ----------------
+                    if (!isCloudOnly && normalizedCurrentFolder.isNotEmpty()) {
+                        val breadcrumbs = remember(normalizedCurrentFolder) {
+                            FolderPaths.ancestorsAndSelf(normalizedCurrentFolder)
+                        }
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            item(key = "crumb_up") {
+                                AssistChip(
+                                    onClick = { onCurrentFolderChange(FolderPaths.parentOf(normalizedCurrentFolder)) },
+                                    label = { Text("上一層") },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    },
+                                    border = assistBorder,
+                                )
+                            }
+                            item(key = "crumb_root") {
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { onCurrentFolderChange("") },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Home, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    },
+                                    label = { Text("書架") },
+                                    border = chipBorder(selected = false),
+                                )
+                            }
+                            items(breadcrumbs, key = { "crumb_$it" }) { ancPath ->
+                                val isCurrent = ancPath == normalizedCurrentFolder
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        Icons.Default.ChevronRight,
+                                        contentDescription = null,
+                                        tint = subTextColor,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    FilterChip(
+                                        selected = isCurrent,
+                                        onClick = { if (!isCurrent) onCurrentFolderChange(ancPath) },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        },
+                                        label = { Text(FolderPaths.nameOf(ancPath)) },
+                                        border = chipBorder(selected = isCurrent),
+                                    )
+                                }
+                            }
+                            if (!isSelectionMode) {
+                                item(key = "crumb_manage_current") {
+                                    IconButton(
+                                        onClick = { managingFolderPath = normalizedCurrentFolder },
+                                        modifier = Modifier.size(40.dp),
+                                    ) {
+                                        Icon(Icons.Default.MoreVert, contentDescription = "管理目前資料夾", tint = textColor)
+                                    }
+                                }
+                            }
                         }
                     }
-                    if (!isSelectionMode) {
-                        item(key = "crumb_manage_current") {
-                            IconButton(
-                                onClick = { managingFolderPath = normalizedCurrentFolder },
-                                modifier = Modifier.size(40.dp),
-                            ) {
-                                Icon(Icons.Default.MoreVert, contentDescription = "管理目前資料夾", tint = textColor)
+
+                    // ---------------- Row 1: Reading Status Filter Strip ----------------
+                    if (!isCloudOnly) {
+                        ReadifySlidingFilterBar(
+                            items = ReadStatusFilter.entries,
+                            selectedItem = selectedStatus,
+                            itemLabel = { it.label },
+                            onSelect = { selectedStatus = it },
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                        )
+                    }
+
+                    // ---------------- Row 2: Multi-Tag Filter Row (Directly Below Reading Status) ----------------
+                    if (!isCloudOnly && allAvailableTags.isNotEmpty()) {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            item(key = "tag_row_leading_icon") {
+                                Icon(
+                                    imageVector = Icons.Default.LocalOffer,
+                                    contentDescription = "標籤分類",
+                                    tint = subTextColor,
+                                    modifier = Modifier.padding(end = 2.dp).size(16.dp),
+                                )
+                            }
+                            if (selectedTags.isNotEmpty()) {
+                                item(key = "clear_tags_chip") {
+                                    AssistChip(
+                                        onClick = { selectedTags = emptySet() },
+                                        label = { Text("清除標籤 (${selectedTags.size})") },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        },
+                                        border = assistBorder,
+                                    )
+                                }
+                            }
+                            items(allAvailableTags, key = { it }) { tag ->
+                                val isTagSelected = tag in selectedTags
+                                FilterChip(
+                                    selected = isTagSelected,
+                                    onClick = {
+                                        selectedTags = if (isTagSelected) selectedTags - tag else selectedTags + tag
+                                    },
+                                    label = { Text("#$tag") },
+                                    border = chipBorder(selected = isTagSelected),
+                                )
                             }
                         }
                     }
                 }
             }
-
-            // ---------------- Row 1: Reading Status Filter Strip ----------------
-            ReadifySlidingFilterBar(
-                items = ReadStatusFilter.entries,
-                selectedItem = selectedStatus,
-                itemLabel = { it.label },
-                onSelect = { selectedStatus = it },
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-            )
-
-            // ---------------- Row 2: Multi-Tag Filter Row (Directly Below Reading Status) ----------------
-            if (allAvailableTags.isNotEmpty()) {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    item(key = "tag_row_leading_icon") {
-                        Icon(
-                            imageVector = Icons.Default.LocalOffer,
-                            contentDescription = "標籤分類",
-                            tint = subTextColor,
-                            modifier = Modifier.padding(end = 2.dp).size(16.dp),
-                        )
-                    }
-                    if (selectedTags.isNotEmpty()) {
-                        item(key = "clear_tags_chip") {
-                            AssistChip(
-                                onClick = { selectedTags = emptySet() },
-                                label = { Text("清除標籤 (${selectedTags.size})") },
-                                leadingIcon = {
-                                    Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(14.dp))
-                                },
-                                border = assistBorder,
-                            )
-                        }
-                    }
-                    items(allAvailableTags, key = { it }) { tag ->
-                        val isTagSelected = tag in selectedTags
-                        FilterChip(
-                            selected = isTagSelected,
-                            onClick = {
-                                selectedTags = if (isTagSelected) selectedTags - tag else selectedTags + tag
-                            },
-                            label = { Text("#$tag") },
-                            border = chipBorder(selected = isTagSelected),
-                        )
-                    }
-                }
-            }
+            if (!isLowScreen) shelfHeader()
 
             // ---------------- Folders + Books Grid / List / Empty State ----------------
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .pointerInput(isSelectionMode, normalizedCurrentFolder) {
-                        if (!isSelectionMode) {
+                    .pointerInput(isSelectionMode, normalizedCurrentFolder, isCloudOnly) {
+                        if (!isSelectionMode && !isCloudOnly) {
                             detectTapGestures(
                                 onLongPress = { offset ->
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -962,11 +1041,24 @@ fun BookshelfScreen(
                     )
                 }
 
-            if (visibleFolders.isEmpty() && visibleBooks.isEmpty()) {
+            if (shownFolders.isEmpty() && shelfEntries.isEmpty()) {
+                Column(
+                    modifier = if (isLowScreen) Modifier.fillMaxSize().verticalScroll(rememberScrollState()) else Modifier.fillMaxSize(),
+                ) {
+                if (isLowScreen) shelfHeader()
                 Box(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = if (isLowScreen) Modifier.fillMaxWidth() else Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
                 ) {
+                    if (isCloudOnly) {
+                        // Until the list has been read, the status row says why there is nothing here.
+                        if (cloudState.books != null) {
+                            CloudShelfEmptyText(
+                                text = if (trimmedQuery.isEmpty()) "目前沒有只存在雲端的書。" else "找不到符合「$trimmedQuery」的雲端書",
+                                eInkMode = eInkMode,
+                            )
+                        }
+                    } else {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier.padding(28.dp),
@@ -1043,6 +1135,8 @@ fun BookshelfScreen(
                             }
                         }
                     }
+                    }
+                }
                 }
             } else if (isGridView) {
                 val hSpacing = when (coverSize) {
@@ -1107,7 +1201,10 @@ fun BookshelfScreen(
                         verticalArrangement = Arrangement.spacedBy(vSpacing),
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        items(visibleFolders, key = { "folder_${it.path}" }) { folder ->
+                        if (isLowScreen) {
+                            item(key = "shelf_header", span = { GridItemSpan(maxLineSpan) }) { shelfHeader() }
+                        }
+                        items(shownFolders, key = { "folder_${it.path}" }) { folder ->
                             FolderGridCard(
                                 folder = folder,
                                 coverSize = coverSize,
@@ -1131,7 +1228,21 @@ fun BookshelfScreen(
                             )
                         }
 
-                        items(visibleBooks, key = { it.id }) { book ->
+                        items(shelfEntries, key = { it.key }) { entry ->
+                            val book = when (entry) {
+                                is ShelfEntry.Local -> entry.book
+                                is ShelfEntry.Cloud -> {
+                                    CloudBookGridCard(
+                                        book = entry.book,
+                                        coverSize = coverSize,
+                                        eInkMode = eInkMode,
+                                        enabled = canUseCloud,
+                                        onRetrieve = { onRetrieveCloudBook(entry.book) },
+                                        onDelete = { cloudLibrary.askDelete(entry.book) },
+                                    )
+                                    return@items
+                                }
+                            }
                             val isSelected = book.id in selectedBookIds
                             val folderHint = if (trimmedQuery.isNotEmpty() && book.folderPath != normalizedCurrentFolder && book.folderPath.isNotBlank()) {
                                 "📁 ${book.folderPath} · ${book.author.ifBlank { "未知作者" }}"
@@ -1214,7 +1325,10 @@ fun BookshelfScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    items(visibleFolders, key = { "folder_row_${it.path}" }) { folder ->
+                    if (isLowScreen) {
+                        item(key = "shelf_header") { shelfHeader() }
+                    }
+                    items(shownFolders, key = { "folder_row_${it.path}" }) { folder ->
                         FolderListRow(
                             folder = folder,
                             eInkMode = eInkMode,
@@ -1237,7 +1351,20 @@ fun BookshelfScreen(
                         )
                     }
 
-                    items(visibleBooks, key = { it.id }) { book ->
+                    items(shelfEntries, key = { it.key }) { entry ->
+                        val book = when (entry) {
+                            is ShelfEntry.Local -> entry.book
+                            is ShelfEntry.Cloud -> {
+                                CloudBookListRow(
+                                    book = entry.book,
+                                    eInkMode = eInkMode,
+                                    enabled = canUseCloud,
+                                    onRetrieve = { onRetrieveCloudBook(entry.book) },
+                                    onDelete = { cloudLibrary.askDelete(entry.book) },
+                                )
+                                return@items
+                            }
+                        }
                         val isSelected = book.id in selectedBookIds
                         Box(
                             modifier = if (shouldAnimateBookDelta) {
@@ -1295,6 +1422,8 @@ fun BookshelfScreen(
         }
     }
 
+    CloudDeleteConfirmDialog(cloudLibrary, enabled = cloudState.busy == null, onConfirm = onConfirmCloudDelete)
+
     // ---------------- Unified Display, Sort, Theme & Batch Select Sheet ----------------
     if (showDisplayAndSortSheet) {
         ModalBottomSheet(
@@ -1322,7 +1451,7 @@ fun BookshelfScreen(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                     )
-                    if (books.isNotEmpty()) {
+                    if (books.isNotEmpty() && !isCloudOnly) {
                         OutlinedButton(
                             onClick = {
                                 showDisplayAndSortSheet = false
@@ -2860,6 +2989,26 @@ private fun FolderCoverCollage(
     }
 }
 
+internal fun shelfCoverCorner(coverSize: ShelfCoverSize): Dp = when (coverSize) {
+    ShelfCoverSize.COMPACT, ShelfCoverSize.STANDARD -> 8.dp
+    ShelfCoverSize.MEDIUM -> 10.dp
+    ShelfCoverSize.LARGE -> 12.dp
+    ShelfCoverSize.EXTRA_LARGE -> 14.dp
+}
+
+@Composable
+internal fun shelfTitleStyle(coverSize: ShelfCoverSize): TextStyle = when (coverSize) {
+    ShelfCoverSize.COMPACT -> MaterialTheme.typography.bodySmall
+    ShelfCoverSize.STANDARD, ShelfCoverSize.MEDIUM -> MaterialTheme.typography.bodyMedium
+    ShelfCoverSize.LARGE, ShelfCoverSize.EXTRA_LARGE -> MaterialTheme.typography.titleSmall
+}
+
+@Composable
+internal fun shelfAuthorStyle(coverSize: ShelfCoverSize): TextStyle = when (coverSize) {
+    ShelfCoverSize.LARGE, ShelfCoverSize.EXTRA_LARGE -> MaterialTheme.typography.bodySmall
+    else -> MaterialTheme.typography.labelSmall
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BookGridCard(
@@ -2880,21 +3029,9 @@ private fun BookGridCard(
         eInkMode -> BorderStroke(1.25.dp, Color.Black)
         else -> BorderStroke(0.75.dp, scheme.outlineVariant)
     }
-    val cornerRadius = when (coverSize) {
-        ShelfCoverSize.COMPACT, ShelfCoverSize.STANDARD -> 8.dp
-        ShelfCoverSize.MEDIUM -> 10.dp
-        ShelfCoverSize.LARGE -> 12.dp
-        ShelfCoverSize.EXTRA_LARGE -> 14.dp
-    }
-    val titleStyle = when (coverSize) {
-        ShelfCoverSize.COMPACT -> MaterialTheme.typography.bodySmall
-        ShelfCoverSize.STANDARD, ShelfCoverSize.MEDIUM -> MaterialTheme.typography.bodyMedium
-        ShelfCoverSize.LARGE, ShelfCoverSize.EXTRA_LARGE -> MaterialTheme.typography.titleSmall
-    }
-    val authorStyle = when (coverSize) {
-        ShelfCoverSize.LARGE, ShelfCoverSize.EXTRA_LARGE -> MaterialTheme.typography.bodySmall
-        else -> MaterialTheme.typography.labelSmall
-    }
+    val cornerRadius = shelfCoverCorner(coverSize)
+    val titleStyle = shelfTitleStyle(coverSize)
+    val authorStyle = shelfAuthorStyle(coverSize)
 
     val progressFraction = when {
         book.isMarkedOrFinishedRead -> 1f
@@ -3287,7 +3424,7 @@ private fun BookListRow(
 }
 
 @Composable
-private fun BookCoverVisual(
+internal fun BookCoverVisual(
     book: BookItem,
     eInkMode: Boolean,
     compact: Boolean = false,

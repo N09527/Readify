@@ -62,6 +62,8 @@ import com.inkflow.reader.model.BookItem
 import com.inkflow.reader.model.DualPageMode
 import com.inkflow.reader.model.ReaderSettings
 import com.inkflow.reader.model.ReaderTheme
+import com.inkflow.reader.sync.CloudLibraryModel
+import com.inkflow.reader.sync.CloudSyncConfig
 import com.inkflow.reader.sync.CloudSyncCoordinator
 import com.inkflow.reader.sync.CloudSyncManager
 import com.inkflow.reader.sync.OAuthPkceHelper
@@ -71,6 +73,7 @@ import com.inkflow.reader.ui.ReaderScreen
 import com.inkflow.reader.ui.ReaderVolumeController
 import com.inkflow.reader.ui.ReadifyBottomNavBar
 import com.inkflow.reader.ui.ReadingEmptyTabScreen
+import com.inkflow.reader.ui.ShelfSource
 import com.inkflow.reader.ui.StorageNoticeBar
 import com.inkflow.reader.ui.SyncStatusStrip
 import com.inkflow.reader.ui.TopTab
@@ -79,6 +82,8 @@ import com.inkflow.reader.ui.extensions.ExtensionsHubScreen
 import com.inkflow.reader.ui.extensions.OnlineReaderScreen
 import com.inkflow.reader.ui.extensions.OnlineWorkScreen
 import com.inkflow.reader.ui.extensions.SourceBrowseScreen
+import com.inkflow.reader.ui.cloudLibraryIdentity
+import com.inkflow.reader.ui.continueReadingPosition
 import com.inkflow.reader.ui.findLatestUnfinishedBook
 import com.inkflow.reader.ui.hasActiveOverlay
 import com.inkflow.reader.ui.resolveActiveRoute
@@ -178,6 +183,7 @@ class MainActivity : ComponentActivity() {
             var activeOnlineWork by remember { mutableStateOf<OnlineWorkRecord?>(null) }
             var activeOnlineReader by remember { mutableStateOf<Pair<OnlineWorkRecord, OnlineChapterRecord>?>(null) }
             var topTab by remember { mutableStateOf(TopTab.SHELF) }
+            var shelfSource by remember { mutableStateOf(ShelfSource.ALL) }
 
             val hasOverlay = hasActiveOverlay(
                 showCloudSync = showCloudSync,
@@ -468,6 +474,42 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val shelfCloudLibrary = remember(cloudLibraryIdentity(syncConfig)) {
+                val onConfigUpdated: (CloudSyncConfig) -> Unit = { syncConfig = it }
+                CloudLibraryModel(
+                    list = {
+                        val config = repository.loadCloudSyncConfig()
+                        if (config.isActiveProviderConfigured) {
+                            syncManager.listCloudOnlyBooks(config, onConfigUpdated)
+                        } else {
+                            Result.failure(IllegalStateException("尚未完成 ${config.activeProvider.label} 連線設定"))
+                        }
+                    },
+                    retrieve = { book ->
+                        syncManager.retrieveCloudOnlyBook(repository.loadCloudSyncConfig(), book, onConfigUpdated).onSuccess {
+                            reloadShelfState()
+                            syncCoordinator.enqueueAutoSyncIfConfigured()
+                        }
+                    },
+                    delete = { book ->
+                        syncManager.deleteCloudOnlyBook(repository.loadCloudSyncConfig(), book, onConfigUpdated)
+                    },
+                )
+            }
+
+            // Runs outside the shelf, so that leaving it does not interrupt a download or a deletion.
+            fun runShelfCloudAction(startMessage: String, action: suspend CloudLibraryModel.() -> Unit) {
+                val library = shelfCloudLibrary
+                if (library.state.value.busy != null) return
+                scope.launch {
+                    // Only the cloud tab shows the state of the library itself.
+                    val useBanner = shelfSource != ShelfSource.CLOUD
+                    if (useBanner) importStatus = startMessage
+                    library.action()
+                    if (useBanner) importStatus = library.state.value.message
+                }
+            }
+
             val openSyncSettingsFromStrip: () -> Unit = {
                 if (activeBook != null || activeOnlineReader != null || activeOnlineWork != null || activeBrowseSource != null || showExtensionsHub) {
                     showCloudSync = true
@@ -571,6 +613,11 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val renderBookshelf: @Composable () -> Unit = {
+                    // On entering the shelf, and after a sync, which can put listed books on the shelf.
+                    LaunchedEffect(shelfCloudLibrary, bgSyncState.lastCompletedVersion) {
+                        // A quiet refresh keeps the last message, so it would leave an old error standing.
+                        shelfCloudLibrary.refresh(quiet = !shelfCloudLibrary.state.value.isError)
+                    }
                     BookshelfScreen(
                         books = books,
                         savedFolders = savedFolders,
@@ -714,6 +761,27 @@ class MainActivity : ComponentActivity() {
                             )
                         },
                         onOpenCloudSync = openSyncSettingsFromStrip,
+                        shelfSource = shelfSource,
+                        onShelfSourceChange = { shelfSource = it },
+                        cloudLibrary = shelfCloudLibrary,
+                        onRefreshCloudLibrary = { scope.launch { shelfCloudLibrary.refresh() } },
+                        onRetrieveCloudBook = { book ->
+                            runShelfCloudAction("正在取回「${book.title}」…") { retrieve(book) }
+                        },
+                        onConfirmCloudDelete = {
+                            shelfCloudLibrary.state.value.pendingDelete?.let { book ->
+                                runShelfCloudAction("正在刪除雲端的「${book.title}」…") { confirmDelete() }
+                            }
+                        },
+                        continueReadingPosition = { book ->
+                            continueReadingPosition(
+                                book = book,
+                                pdfReflowMode = settings.pdfReflowMode,
+                                onlineChapterName = if (book.format == BookFormat.ONLINE) {
+                                    onlineRepository.getWorkByBookId(book.id)?.nextChapterToRead()?.name
+                                } else null,
+                            )
+                        },
                         syncStatusStrip = globalSyncStripWithSettings,
                     )
                 }
