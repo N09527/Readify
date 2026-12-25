@@ -115,6 +115,7 @@ import com.inkflow.reader.engine.PageContent
 import com.inkflow.reader.engine.ReaderCanvasView
 import com.inkflow.reader.engine.ReaderLayoutMetrics
 import com.inkflow.reader.engine.ReadingAnchor
+import com.inkflow.reader.engine.SearchHitLocator
 import com.inkflow.reader.engine.SpreadSnapshot
 import com.inkflow.reader.engine.TextPaginator
 import com.inkflow.reader.model.AppThemeMode
@@ -176,8 +177,9 @@ fun ReaderScreen(
 
     var isLoading by remember(book.id) { mutableStateOf(true) }
     var rawChapters by remember(book.id) { mutableStateOf<List<Chapter>>(emptyList()) }
-    var currentChapterIndex by remember(book.id) { mutableIntStateOf(0) }
-    var targetCharOffset by remember(book.id) { mutableIntStateOf(0) }
+    val position = remember(book.id) { ReaderPosition() }
+    var currentChapterIndex by position::chapterIndex
+    var targetCharOffset by position::targetCharOffset
 
     var viewportWidthPx by remember { mutableIntStateOf(0) }
     var viewportHeightPx by remember { mutableIntStateOf(0) }
@@ -217,7 +219,7 @@ fun ReaderScreen(
     val contentHeightPx = layoutMetrics?.contentHeightPx ?: 0f
 
     var chapterCache by remember(book.id) { mutableStateOf<Map<Int, PaginatedChapterData>>(emptyMap()) }
-    var currentPageIndex by remember(book.id) { mutableIntStateOf(0) }
+    var currentPageIndex by position::pageIndex
 
     var showMenu by remember(book.id) { mutableStateOf(false) }
     var showQuickSwitchRow by remember { mutableStateOf(false) }
@@ -311,7 +313,7 @@ fun ReaderScreen(
         // Publish the page index together with the pages it refers to; pairing it with the previous layout's
         // pages would move targetCharOffset to an unrelated position.
         chapterCache = chapterCache + (currentChapterIndex to curData)
-        currentPageIndex = ReadingAnchor.pageIndexFor(curData.pages, targetCharOffset, isDualPage)
+        position.showTarget(curData.pages, isDualPage)
 
         val nextData = if (currentChapterIndex + 1 in rawChapters.indices) paginateChapterIndex(currentChapterIndex + 1) else null
         val prevData = if (currentChapterIndex - 1 in rawChapters.indices) paginateChapterIndex(currentChapterIndex - 1) else null
@@ -330,7 +332,7 @@ fun ReaderScreen(
         }
         val curPages = updated[currentChapterIndex]?.pages.orEmpty()
         if (curPages.isNotEmpty()) {
-            currentPageIndex = ReadingAnchor.pageIndexFor(curPages, targetCharOffset, isDualPage)
+            position.showTarget(curPages, isDualPage)
         }
         if (currentChapterIndex + 1 in rawChapters.indices && !updated.containsKey(currentChapterIndex + 1)) {
             paginateChapterIndex(currentChapterIndex + 1)?.let { updated[currentChapterIndex + 1] = it }
@@ -1659,8 +1661,12 @@ fun ReaderScreen(
                                             .clip(RoundedCornerShape(8.dp))
                                             .clickable {
                                                 if (rawChapters.isNotEmpty()) {
-                                                    currentChapterIndex = bm.chapterIndex.coerceIn(0, rawChapters.lastIndex)
-                                                    targetCharOffset = bm.charOffset.coerceAtLeast(0)
+                                                    position.jumpTo(
+                                                        bm.chapterIndex.coerceIn(0, rawChapters.lastIndex),
+                                                        bm.charOffset.coerceAtLeast(0),
+                                                        pages,
+                                                        isDualPage,
+                                                    )
                                                 }
                                                 showTocAndBookmarks = false
                                                 showMenu = false
@@ -1738,7 +1744,7 @@ fun ReaderScreen(
                                 SearchHit(
                                     chapterIndex = ch.index,
                                     chapterTitle = convTitle,
-                                    charOffset = idx,
+                                    charOffset = SearchHitLocator.paginatedOffset(convTitle, convBody, idx, settings.paragraphIndentChars),
                                     snippet = convBody.substring(s, e).replace("\n", " "),
                                 )
                             )
@@ -1810,8 +1816,7 @@ fun ReaderScreen(
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(8.dp))
                                         .clickable {
-                                            currentChapterIndex = hit.chapterIndex
-                                            targetCharOffset = hit.charOffset
+                                            position.jumpTo(hit.chapterIndex, hit.charOffset, pages, isDualPage, searchHit = hit)
                                             showSearchDialog = false
                                             showMenu = false
                                         }
