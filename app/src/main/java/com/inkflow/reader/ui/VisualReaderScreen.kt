@@ -26,10 +26,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
@@ -843,6 +841,7 @@ internal fun ComicReaderSettingsSheet(
 ) {
     val systemDark = isSystemInDarkTheme()
     val panelFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    val layersState = remember { ReaderSettingsLayersState() }
     LaunchedEffect(Unit) {
         runCatching { panelFocusRequester.requestFocus() }
     }
@@ -908,13 +907,10 @@ internal fun ComicReaderSettingsSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 8.dp)
                         .navigationBarsPadding(),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Box(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Box(
@@ -926,7 +922,7 @@ internal fun ComicReaderSettingsSheet(
                         )
                     }
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -940,153 +936,156 @@ internal fun ComicReaderSettingsSheet(
                         }
                     }
 
-                Text("背景與面板主題", style = MaterialTheme.typography.labelLarge)
-                ReaderThemeSwatchSelector(
-                    currentTheme = settings.theme,
-                    eInkMode = settings.eInkMode,
-                    systemDark = systemDark,
-                    onSelectTheme = { chosen ->
-                        val nextAppTheme = when (chosen) {
-                            ReaderTheme.SYSTEM -> AppThemeMode.SYSTEM
-                            ReaderTheme.DAY -> AppThemeMode.LIGHT
-                            ReaderTheme.NIGHT -> AppThemeMode.DARK
-                            else -> settings.appThemeMode
-                        }
-                        onSettingsChange(
-                            settings.copy(
-                                theme = chosen,
-                                appThemeMode = nextAppTheme,
-                                eInkMode = chosen == ReaderTheme.EINK,
+                    ReaderSettingsLayers(
+                        state = layersState,
+                        quickLayer = {
+                            if (!eInk && onSessionBrightnessChange != null) {
+                                SessionBrightnessControlRow(
+                                    brightness = sessionBrightness,
+                                    onBrightnessChange = onSessionBrightnessChange,
+                                )
+                            }
+
+                            Text("背景與面板主題", style = MaterialTheme.typography.labelLarge)
+                            ReaderThemeSwatchSelector(
+                                currentTheme = settings.theme,
+                                eInkMode = settings.eInkMode,
+                                systemDark = systemDark,
+                                onSelectTheme = { chosen ->
+                                    val nextAppTheme = when (chosen) {
+                                        ReaderTheme.SYSTEM -> AppThemeMode.SYSTEM
+                                        ReaderTheme.DAY -> AppThemeMode.LIGHT
+                                        ReaderTheme.NIGHT -> AppThemeMode.DARK
+                                        else -> settings.appThemeMode
+                                    }
+                                    onSettingsChange(
+                                        settings.copy(
+                                            theme = chosen,
+                                            appThemeMode = nextAppTheme,
+                                            eInkMode = chosen == ReaderTheme.EINK,
+                                        )
+                                    )
+                                },
                             )
-                        )
-                    },
-                )
+                        },
+                        fullLayer = {
+                            if (isVerticalScrollMode != null && onToggleVerticalScrollMode != null) {
+                                Text("閱讀呈現模式", style = MaterialTheme.typography.labelLarge)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    FilterChip(
+                                        selected = !isVerticalScrollMode,
+                                        onClick = { onToggleVerticalScrollMode(false) },
+                                        label = { Text("分頁翻頁（支援雙頁／動畫）") },
+                                    )
+                                    FilterChip(
+                                        selected = isVerticalScrollMode,
+                                        onClick = { onToggleVerticalScrollMode(true) },
+                                        label = { Text("條漫上下捲動") },
+                                    )
+                                }
+                            }
 
-                HorizontalDivider(color = if (eInk) Color.Black else scheme.outlineVariant)
+                            if (isPdf) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text("PDF 自動裁切白邊", modifier = Modifier.weight(1f))
+                                    Switch(checked = settings.pdfAutoCrop, onCheckedChange = { onSettingsChange(settings.copy(pdfAutoCrop = it)) })
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text("PDF 夜間深色反白", modifier = Modifier.weight(1f))
+                                    Switch(checked = settings.pdfNightInvert, onCheckedChange = { onSettingsChange(settings.copy(pdfNightInvert = it)) })
+                                }
+                                if (onSwitchToPdfReflow != null) {
+                                    Button(
+                                        onClick = onSwitchToPdfReflow,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text("切換至 PDF 文字重排模式（可調字體／直橫排）")
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text("日漫右翻左順序（右頁→左頁，向右滑下一頁）", modifier = Modifier.weight(1f))
+                                    Switch(checked = settings.comicRtl, onCheckedChange = { onSettingsChange(settings.copy(comicRtl = it)) })
+                                }
+                            }
 
-                if (isVerticalScrollMode != null && onToggleVerticalScrollMode != null) {
-                    Text("閱讀呈現模式", style = MaterialTheme.typography.labelLarge)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        FilterChip(
-                            selected = !isVerticalScrollMode,
-                            onClick = { onToggleVerticalScrollMode(false) },
-                            label = { Text("分頁翻頁（支援雙頁／動畫）") },
-                        )
-                        FilterChip(
-                            selected = isVerticalScrollMode,
-                            onClick = { onToggleVerticalScrollMode(true) },
-                            label = { Text("條漫上下捲動") },
-                        )
-                    }
-                }
+                            HorizontalDivider(color = if (eInk) Color.Black else scheme.outlineVariant)
 
-                if (isPdf) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("PDF 自動裁切白邊", modifier = Modifier.weight(1f))
-                        Switch(checked = settings.pdfAutoCrop, onCheckedChange = { onSettingsChange(settings.copy(pdfAutoCrop = it)) })
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("PDF 夜間深色反白", modifier = Modifier.weight(1f))
-                        Switch(checked = settings.pdfNightInvert, onCheckedChange = { onSettingsChange(settings.copy(pdfNightInvert = it)) })
-                    }
-                    if (onSwitchToPdfReflow != null) {
-                        Button(
-                            onClick = onSwitchToPdfReflow,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("切換至 PDF 文字重排模式（可調字體／直橫排）")
-                        }
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("日漫右翻左順序（右頁→左頁，向右滑下一頁）", modifier = Modifier.weight(1f))
-                        Switch(checked = settings.comicRtl, onCheckedChange = { onSettingsChange(settings.copy(comicRtl = it)) })
-                    }
-                }
+                            Text(
+                                text = if (settings.eInkMode) "翻頁動畫模式（電子紙模式已自動停用）" else "翻頁動畫模式",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                PageTurnAnimation.entries.forEach { anim ->
+                                    FilterChip(
+                                        selected = settings.pageTurnAnimation == anim,
+                                        onClick = { onSettingsChange(settings.copy(pageTurnAnimation = anim)) },
+                                        label = { Text(anim.label) },
+                                    )
+                                }
+                            }
 
-                HorizontalDivider(color = if (eInk) Color.Black else scheme.outlineVariant)
+                            Text("雙頁與橫向跨頁排版", style = MaterialTheme.typography.labelLarge)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                DualPageMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = settings.dualPageMode == mode,
+                                        onClick = { onSettingsChange(settings.copy(dualPageMode = mode)) },
+                                        label = { Text(mode.label) },
+                                    )
+                                }
+                            }
 
-                Text(
-                    text = if (settings.eInkMode) "翻頁動畫模式（電子紙模式已自動停用）" else "翻頁動畫模式",
-                    style = MaterialTheme.typography.labelLarge,
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    PageTurnAnimation.entries.forEach { anim ->
-                        FilterChip(
-                            selected = settings.pageTurnAnimation == anim,
-                            onClick = { onSettingsChange(settings.copy(pageTurnAnimation = anim)) },
-                            label = { Text(anim.label) },
-                        )
-                    }
-                }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("雙頁中間仿真書脊陰影", modifier = Modifier.weight(1f))
+                                Switch(checked = settings.showSpineShadow, onCheckedChange = { onSettingsChange(settings.copy(showSpineShadow = it)) })
+                            }
 
-                Text("雙頁與橫向跨頁排版", style = MaterialTheme.typography.labelLarge)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    DualPageMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = settings.dualPageMode == mode,
-                            onClick = { onSettingsChange(settings.copy(dualPageMode = mode)) },
-                            label = { Text(mode.label) },
-                        )
-                    }
-                }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("電子紙（E-Ink）高對比模式（純黑白、零動畫）", modifier = Modifier.weight(1f))
+                                Switch(checked = settings.eInkMode, onCheckedChange = { toggleEInkCleanly(it) })
+                            }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("雙頁中間仿真書脊陰影", modifier = Modifier.weight(1f))
-                    Switch(checked = settings.showSpineShadow, onCheckedChange = { onSettingsChange(settings.copy(showSpineShadow = it)) })
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("電子紙（E-Ink）高對比模式（純黑白、零動畫）", modifier = Modifier.weight(1f))
-                    Switch(checked = settings.eInkMode, onCheckedChange = { toggleEInkCleanly(it) })
-                }
-
-                if (!eInk && onSessionBrightnessChange != null) {
-                    SessionBrightnessControlRow(
-                        brightness = sessionBrightness,
-                        onBrightnessChange = onSessionBrightnessChange,
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("實體音量鍵翻頁", modifier = Modifier.weight(1f))
+                                Switch(checked = settings.volumeKeyPageTurn, onCheckedChange = { onSettingsChange(settings.copy(volumeKeyPageTurn = it)) })
+                            }
+                            Spacer(Modifier.height(10.dp))
+                        },
                     )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("實體音量鍵翻頁", modifier = Modifier.weight(1f))
-                    Switch(checked = settings.volumeKeyPageTurn, onCheckedChange = { onSettingsChange(settings.copy(volumeKeyPageTurn = it)) })
-                }
-
-                Spacer(Modifier.height(14.dp))
                 }
             }
         }
