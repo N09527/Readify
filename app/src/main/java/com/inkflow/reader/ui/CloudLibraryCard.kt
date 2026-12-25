@@ -84,32 +84,39 @@ fun CloudLibraryCard(model: CloudLibraryModel, enabled: Boolean) {
             }
         }
     }
-    state.pendingDelete?.let { book ->
-        AlertDialog(
-            onDismissRequest = model::cancelDelete,
-            title = { Text("從雲端書庫刪除「${book.title}」？") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("這本書會從所有裝置的雲端書庫消失，無法復原。本機已下載的副本不受影響。")
-                    Text("如果其他裝置的書架上還有這本書，那台裝置之後同步時會再次上傳。")
-                }
-            },
-            confirmButton = {
-                Button(enabled = canAct, onClick = { scope.launch { model.confirmDelete() } }) { Text("確認刪除") }
-            },
-            dismissButton = { TextButton(onClick = model::cancelDelete) { Text("取消") } }
-        )
-    }
+    CloudDeleteConfirmDialog(model, enabled = canAct, onConfirm = { scope.launch { model.confirmDelete() } })
 }
+
+/** Second step of deleting a cloud book, shown while [CloudLibraryModel.State.pendingDelete] is set. */
+@Composable
+internal fun CloudDeleteConfirmDialog(model: CloudLibraryModel, enabled: Boolean, onConfirm: () -> Unit) {
+    val state by model.state.collectAsState()
+    val book = state.pendingDelete ?: return
+    AlertDialog(
+        onDismissRequest = model::cancelDelete,
+        title = { Text("從雲端書庫刪除「${book.title}」？") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("這本書會從所有裝置的雲端書庫消失，無法復原。本機已下載的副本不受影響。")
+                Text("如果其他裝置的書架上還有這本書，那台裝置之後同步時會再次上傳。")
+            }
+        },
+        confirmButton = { Button(enabled = enabled, onClick = onConfirm) { Text("確認刪除") } },
+        dismissButton = { TextButton(onClick = model::cancelDelete) { Text("取消") } }
+    )
+}
+
+internal const val CLOUD_FILE_MISSING = "雲端沒有書檔，無法取回"
+
+internal fun cloudBookDetails(book: CloudOnlyBook): String = listOfNotNull(
+    book.author.takeIf { it.isNotBlank() },
+    book.format.label,
+    book.sizeBytes.takeIf { it > 0L }?.let(::sizeLabel),
+    CLOUD_FILE_MISSING.takeIf { !book.fileInCloud }
+).joinToString(" · ")
 
 @Composable
 private fun CloudBookRow(book: CloudOnlyBook, enabled: Boolean, onRetrieve: () -> Unit, onDelete: () -> Unit) {
-    val details = listOfNotNull(
-        book.author.takeIf { it.isNotBlank() },
-        book.format.label,
-        book.sizeBytes.takeIf { it > 0L }?.let(::sizeLabel),
-        "雲端沒有書檔，無法取回".takeIf { !book.fileInCloud }
-    ).joinToString(" · ")
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -117,7 +124,7 @@ private fun CloudBookRow(book: CloudOnlyBook, enabled: Boolean, onRetrieve: () -
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(book.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-            Text(details, style = MaterialTheme.typography.bodySmall)
+            Text(cloudBookDetails(book), style = MaterialTheme.typography.bodySmall)
         }
         TextButton(enabled = enabled && book.fileInCloud, onClick = onRetrieve) { Text("取回") }
         TextButton(enabled = enabled, onClick = onDelete) { Text("刪除") }
