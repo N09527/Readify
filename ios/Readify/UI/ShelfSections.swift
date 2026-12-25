@@ -210,7 +210,8 @@ struct CloudBookGridCard: View {
             Text(subtitle)
                 .font(isLarge ? .caption : .caption2)
                 .foregroundStyle(p.textSecondary)
-                .lineLimit(book.fileInCloud ? 1 : 2)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
         }
         .contentShape(Rectangle())
         .contextMenu {
@@ -264,18 +265,19 @@ struct CloudBookGridCard: View {
         return Button(action: onRetrieve) {
             Label("取回", systemImage: "icloud.and.arrow.down")
                 .font(.footnote.weight(.bold))
-                .foregroundStyle(canRetrieve ? p.onControlTint : p.textSecondary)
+                .foregroundStyle(canRetrieve ? p.onControlTint : p.textPrimary)
                 .frame(maxWidth: .infinity, minHeight: 44)
-                .background(background)
-                .overlay(alignment: .top) {
-                    if p.isEInk {
-                        Rectangle().fill(Color.black).frame(height: 1.25)
-                    }
-                }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!canRetrieve)
+        // Outside the button, because a disabled button is drawn translucent.
+        .background(background)
+        .overlay(alignment: .top) {
+            if p.isEInk {
+                Rectangle().fill(Color.black).frame(height: 1.25)
+            }
+        }
         .accessibilityLabel("取回「\(book.title)」")
     }
 }
@@ -326,7 +328,7 @@ struct CloudBookListRow: View {
             Button(action: onRetrieve) {
                 Text("取回")
                     .font(.subheadline.weight(.bold))
-                    .foregroundStyle(canRetrieve ? p.primary : p.textSecondary.opacity(0.6))
+                    .foregroundStyle(canRetrieve ? p.primary : p.textPrimary)
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
