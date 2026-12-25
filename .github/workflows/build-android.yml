@@ -26,9 +26,9 @@ on:
         required: false
         default: ""
       apk_version:
-        description: "（選填）安裝檔版本號標籤（例如 v1.6.0，將輸出 Readify-v1.6.0-android-debug.apk）"
+        description: "（選填）安裝檔版本號標籤（例如 v1.7.0，將輸出 Readify-v1.7.0-android-debug.apk）"
         required: false
-        default: "v1.6.0"
+        default: "v1.7.0"
 
 permissions:
   contents: write

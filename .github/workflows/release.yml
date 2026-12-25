@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "發佈版本號標籤（例如 v1.6.0）"
+        description: "發佈版本號標籤（例如 v1.7.0）"
         required: true
-        default: "v1.6.0"
+        default: "v1.7.0"
       prerelease:
         description: "標記為預覽版（Pre-release）"
         required: false
@@ -547,10 +547,9 @@ jobs:
 
           NOTES_HEADER=$(cat <<'EOF' | sed "s/__TAG__/${TAG}/g"
           ### ✨ 本次更新重點（__TAG__）
-          - **Google Drive 同步改成直接登入，不需要自己申請 API**：
-            - 安裝檔已內建 Readify 的 Google OAuth 用戶端。在「雲端同步」選 Google Drive，點「瀏覽器授權登入 Google」並登入帳號即可，不必再到 Google Cloud Console 建立專案、申請 Client ID 與 Client Secret。
-            - 已經用自己 Client ID 登入的使用者不受影響，原本的設定照常同步。想改用內建登入，可到「進階：自訂 OAuth 用戶端」清空 Client ID 後重新登入；原本的雲端資料夾若是用其他 Google Cloud 專案建立的，改用內建登入後第一次同步會重新建立雲端資料夾並上傳書檔。
-            - 自訂 OAuth 用戶端的申請說明改為把發布狀態設為「實際運作中」，避免停在「測試中」時授權 7 天就失效。
+          - **介面重新設計「一條閱讀線」（Android）**：導覽收成書架／閱讀／書房三項；同步狀態列在每個畫面都看得見，點開可立即同步；雲端書庫併入書架的「全部／本機／雲端」分頁，雲端書可直接取回；同步、雲端、備份、偏好與擴充集中到書房頁；閱讀器設定分快捷層與「更多設定」完整層。原有功能（tag、資料夾、排序、擴充、字體等）全數保留，只調整入口位置。
+          - **改設定不再退頁**：修正以往變更排版設定會使閱讀位置往前退一頁的問題，書籤與搜尋跳轉到頁首也更準確。
+          - **平台說明**：本版重新設計僅適用 Android；Windows 與 iOS 功能同 v1.6.0，僅版號對齊，介面移植排在後續階段。
 
           ### 📦 三平台安裝檔說明
           - **Windows PC 版 (`Readify-__TAG__-windows-x64-setup.exe`)**：適用於 Windows 10 / 11（64 位元），免系統管理員權限即可安裝，內建 Java 執行環境與擴充主機，支援鍵盤方向鍵／空白鍵翻頁、`Ctrl+滾輪` 縮放與拖放匯入。
