@@ -77,6 +77,233 @@ class CloudSyncManager(
         }
     }
 
+    /** Books in the cloud library that are not on this device's shelf. Changes nothing. */
+    suspend fun listCloudOnlyBooks(
+        config: CloudSyncConfig,
+        onConfigUpdated: (CloudSyncConfig) -> Unit
+    ): Result<List<CloudOnlyBook>> = withCloudLibrary(config, onConfigUpdated) { _, library ->
+        library.cloudOnly.map { it.book }.sortedBy { it.title.lowercase() }
+    }
+
+    /** Downloads [book] and puts it on this device's shelf. The cloud is left as it is. */
+    suspend fun retrieveCloudOnlyBook(
+        config: CloudSyncConfig,
+        book: CloudOnlyBook,
+        onConfigUpdated: (CloudSyncConfig) -> Unit
+    ): Result<BookItem> = withCloudLibrary(config, onConfigUpdated) { client, library ->
+        val entry = library.require(book)
+        val downloaded = if (entry.record != null) {
+            downloadBook(client, entry.record).getOrThrow()
+        } else {
+            downloadUnrecordedBook(client, entry.book)
+        } ?: throw IllegalStateException("雲端沒有這本書的書檔")
+        repository.addDownloadedBook(downloaded)
+        downloaded
+    }
+
+    /**
+     * Deletes [book] from the cloud library: first its record, then its file. Call only after the user has confirmed.
+     * No deletion record is left, because that would delete the copies on other devices as well.
+     */
+    suspend fun deleteCloudOnlyBook(
+        config: CloudSyncConfig,
+        book: CloudOnlyBook,
+        onConfigUpdated: (CloudSyncConfig) -> Unit
+    ): Result<Unit> = withCloudLibrary(config, onConfigUpdated) { client, library ->
+        val entry = library.require(book)
+        val state = library.state
+        if (entry.record != null && state != null) {
+            val books = state.getJSONArray("books")
+            state.put("books", JSONArray().apply {
+                for (i in 0 until books.length()) {
+                    if (books.optJSONObject(i)?.optString("id")?.trim() != entry.record.id) put(books.get(i))
+                }
+            })
+            state.put("updatedAtMs", System.currentTimeMillis())
+            client.uploadBytes(
+                remotePath = STATE_FILE,
+                data = state.toString(2).toByteArray(Charsets.UTF_8),
+                contentType = "application/json; charset=utf-8"
+            ).getOrThrow()
+        }
+        for (fileName in entry.files) {
+            client.deleteFile("$BOOKS_SUBFOLDER/$fileName").getOrElse {
+                throw IllegalStateException("書檔還在雲端，請重新整理後再刪除一次（${it.message}）", it)
+            }
+        }
+    }
+
+    private class CloudLibraryEntry(val book: CloudOnlyBook, val record: RemoteBookRecord?, val files: Set<String>)
+
+    private class CloudLibrarySnapshot(val state: JSONObject?, val cloudOnly: List<CloudLibraryEntry>) {
+        /** The list the user chose from may be out of date, so every action looks the book up again. */
+        fun require(book: CloudOnlyBook): CloudLibraryEntry =
+            cloudOnly.find { it.book.id == book.id && it.book.fileName == book.fileName }
+                ?: throw IllegalStateException("這本書已不在雲端清單中，請重新整理")
+    }
+
+    private suspend fun <T> withCloudLibrary(
+        config: CloudSyncConfig,
+        onConfigUpdated: (CloudSyncConfig) -> Unit,
+        action: suspend (CloudStorageClient, CloudLibrarySnapshot) -> T
+    ): Result<T> = withContext(Dispatchers.IO) {
+        syncMutex.withLock {
+            runCatching {
+                val client = createClient(config, onConfigUpdated)
+                client.ensureRootFolder().getOrThrow()
+                action(client, readCloudLibrary(client))
+            }
+        }
+    }
+
+    private suspend fun readCloudLibrary(client: CloudStorageClient): CloudLibrarySnapshot {
+        val state = client.downloadBytes(STATE_FILE).getOrThrow()?.let { bytes ->
+            runCatching { JSONObject(String(bytes, Charsets.UTF_8)) }.getOrElse { cause ->
+                throw CorruptCloudStateException("雲端同步紀錄 ($STATE_FILE) 損壞或下載不完整，請先重新同步", cause)
+            }
+        }
+        val files = client.listFiles(BOOKS_SUBFOLDER).getOrThrow().filterNot { it.isDirectory }.associateBy { it.name }
+        // Throws if the shelf cannot be read; every cloud book would look like it is missing here.
+        val local = repository.readSyncSnapshot(OnlineLibraryRepository.getInstance())
+        val localDeletedBooks = local.deletedBooks
+        val shelf = local.books.map { book ->
+            if (book.contentHash.isBlank()) book.copy(contentHash = repository.computeFastFingerprint(File(book.localPath))) else book
+        }
+        val tombstones = mergeDeletedBookTombstones(localDeletedBooks, parseRemoteDeletedBooks(state))
+        val allRecords = parseRemoteBooks(state).filter { it.format != BookFormat.ONLINE }
+        val records = allRecords.filterNot { r ->
+            isKilledByTombstone(
+                r.addedTime,
+                findMatchingTombstone(r.id, r.contentHash, r.sourceFileName, r.fileSizeBytes, tombstones)
+            )
+        }
+        val onShelf = mutableSetOf<String>()
+        for (local in shelf) findMatchingRemoteBook(local, records, onShelf)?.let { onShelf.add(it.id) }
+
+        val shelfFiles = shelf.map { buildRemoteBookFileName(it) }.toSet()
+        val recorded = records.filter { it.id !in onShelf }.map { r ->
+            val othersFiles = records.filter { it.id != r.id }.flatMap { cloudFileNames(it) }.toSet()
+            val own = cloudFileNames(r).filter { it in files && it !in othersFiles && it !in shelfFiles }
+            // The same file a sync would download.
+            val fileName = r.remoteFileName.ifBlank { cloudFileNames(r).first() }
+            CloudLibraryEntry(
+                book = CloudOnlyBook(
+                    id = r.id,
+                    title = r.title.ifBlank { r.sourceFileName.ifBlank { fileName } },
+                    author = r.author,
+                    format = r.format,
+                    fileName = fileName,
+                    sizeBytes = files[fileName]?.sizeBytes?.takeIf { it > 0L } ?: r.fileSizeBytes,
+                    fileInCloud = fileName in files
+                ),
+                record = r,
+                files = own.toSet()
+            )
+        }
+        // Files of deleted books are left out: the next sync removes them.
+        val known = shelfFiles + allRecords.flatMap { cloudFileNames(it) } + tombstones.map { it.remoteFileName }
+        val shelfIds = shelf.map { it.id }.toSet()
+        val unrecorded = CloudLibrary.unrecordedFiles(files.values, known, EXT_APK_CLOUD_PREFIX, repository::resolveSupportedFormat)
+            .filter { it.id !in shelfIds }
+            .map { CloudLibraryEntry(it, null, setOf(it.fileName)) }
+        return CloudLibrarySnapshot(state, recorded + unrecorded)
+    }
+
+    /** Names the file of [record] can have in the cloud. */
+    private fun cloudFileNames(record: RemoteBookRecord): List<String> = listOfNotNull(
+        record.remoteFileName.takeIf { it.isNotBlank() },
+        "${record.id}.${record.ext.ifBlank { record.format.name.lowercase() }}"
+    )
+
+    /** A file without a record is treated like a new import, except that it keeps the id its name carries. */
+    private suspend fun downloadUnrecordedBook(client: CloudStorageClient, book: CloudOnlyBook): BookItem? {
+        val record = RemoteBookRecord(
+            id = book.id,
+            title = "",
+            author = "",
+            format = book.format,
+            contentType = BookContentType.TEXT,
+            ext = book.fileName.substringAfterLast('.').lowercase(),
+            remoteFileName = book.fileName,
+            tags = emptyList(),
+            folderPath = "",
+            hasFolderPathKey = false,
+            lastChapterIndex = 0,
+            lastCharOffset = 0,
+            lastPageIndex = 0,
+            lastReadTime = 0L,
+            addedTime = 0L,
+            sourceFileName = book.fileName,
+            fileSizeBytes = book.sizeBytes,
+            contentHash = "",
+            readingProgress = 0f,
+            isRead = false,
+            hasStartedReading = false
+        )
+        val downloaded = downloadBook(client, record, recorded = false).getOrThrow() ?: return null
+        val now = repository.resolveImportTimestampAndPruneTombstones(
+            id = downloaded.id,
+            contentHash = downloaded.contentHash,
+            sourceFileName = downloaded.sourceFileName,
+            fileSizeBytes = downloaded.fileSizeBytes
+        )
+        return downloaded.copy(addedTime = now, lastReadTime = now)
+    }
+
+    /**
+     * Downloads the file of [remote] and builds the shelf entry. null if the file is not in the cloud.
+     * @param recorded false if [remote] was made up from a file name, so that the book file knows better
+     */
+    private suspend fun downloadBook(
+        client: CloudStorageClient,
+        remote: RemoteBookRecord,
+        recorded: Boolean = true
+    ): Result<BookItem?> {
+        val ext = remote.ext.ifBlank { remote.format.name.lowercase() }
+        val remoteFileName = remote.remoteFileName.ifBlank { "${remote.id}.$ext" }
+        val destFile = File(repository.getBooksDir(), "${remote.id}.$ext")
+        val downloaded = client.downloadFile("$BOOKS_SUBFOLDER/$remoteFileName", destFile)
+            .getOrElse { return Result.failure(it) }
+        if (!downloaded || !destFile.exists() || destFile.length() <= 0L) return Result.success(null)
+
+        val parsed = runCatching {
+            BookParser.parseMetadataAndCover(destFile, remote.format, remote.title.ifBlank { remote.sourceFileName })
+        }.getOrNull()
+
+        var coverPath: String? = null
+        val coverBytes = parsed?.coverBytes
+        if (coverBytes != null && coverBytes.isNotEmpty()) {
+            val coverFile = File(repository.getCoversDir(), "${remote.id}.img")
+            coverFile.writeBytes(coverBytes)
+            coverPath = coverFile.absolutePath
+        }
+
+        return Result.success(
+            BookItem(
+                id = remote.id,
+                title = remote.title.ifBlank { parsed?.title ?: remote.sourceFileName },
+                author = remote.author.ifBlank { parsed?.author ?: "未知作者" },
+                format = remote.format,
+                contentType = if (recorded) remote.contentType else parsed?.contentType ?: remote.contentType,
+                localPath = destFile.absolutePath,
+                coverPath = coverPath,
+                tags = remote.tags,
+                folderPath = remote.folderPath,
+                lastChapterIndex = remote.lastChapterIndex,
+                lastCharOffset = remote.lastCharOffset,
+                lastPageIndex = remote.lastPageIndex,
+                lastReadTime = remote.lastReadTime,
+                addedTime = remote.addedTime,
+                sourceFileName = remote.sourceFileName,
+                fileSizeBytes = destFile.length(),
+                contentHash = remote.contentHash.ifBlank { repository.computeFastFingerprint(destFile) },
+                readingProgress = remote.readingProgress,
+                isRead = remote.isRead,
+                hasStartedReading = remote.hasStartedReading
+            )
+        )
+    }
+
     suspend fun syncNow(
         config: CloudSyncConfig,
         syncBookFilesOverride: Boolean? = null,
@@ -164,7 +391,6 @@ class CloudSyncManager(
                     CloudStateRepair.backUp(client, STATE_FILE, damaged)
                 }
 
-                val rebuiltMark = remoteJson?.has(OrphanCleanup.REBUILT_MARK) == true
                 val remoteSupportsFolders = remoteJson?.let {
                     it.has("folderTimestamps") || it.has("deletedFolderTimestamps")
                 } ?: false
@@ -298,59 +524,19 @@ class CloudSyncManager(
                 val totalDownloads = unmatchedRemoteBooks.size
 
                 unmatchedRemoteBooks.forEachIndexed { dlIdx, remote ->
-                    if (effectiveSyncBookFiles) {
-                        val remoteFileName = remote.remoteFileName.ifBlank {
-                            "${remote.id}.${remote.ext.ifBlank { remote.format.name.lowercase() }}"
-                        }
-                        val destFile = File(repository.getBooksDir(), "${remote.id}.${remote.ext.ifBlank { remote.format.name.lowercase() }}")
-                        onProgress("正在從雲端下載 (${dlIdx + 1} / $totalDownloads)：${remote.title}…")
-                        val dlRes = client.downloadFile("$BOOKS_SUBFOLDER/$remoteFileName", destFile)
-                        val downloaded = dlRes.getOrDefault(false)
-                        if (dlRes.isFailure) {
-                            errors.add("下載「${remote.title}」失敗：${dlRes.exceptionOrNull()?.message}")
-                            preservedRemoteOnlyRecords.add(remote)
-                        } else if (downloaded && destFile.exists() && destFile.length() > 0L) {
-                            val parsed = runCatching {
-                                BookParser.parseMetadataAndCover(destFile, remote.format, remote.title)
-                            }.getOrNull()
-
-                            var coverPath: String? = null
-                            val coverBytes = parsed?.coverBytes
-                            if (coverBytes != null && coverBytes.isNotEmpty()) {
-                                val coverFile = File(repository.getCoversDir(), "${remote.id}.img")
-                                coverFile.writeBytes(coverBytes)
-                                coverPath = coverFile.absolutePath
-                            }
-
-                            mergedBooks.add(
-                                BookItem(
-                                    id = remote.id,
-                                    title = remote.title.ifBlank { parsed?.title ?: remote.sourceFileName },
-                                    author = remote.author.ifBlank { parsed?.author ?: "未知作者" },
-                                    format = remote.format,
-                                    contentType = remote.contentType,
-                                    localPath = destFile.absolutePath,
-                                    coverPath = coverPath,
-                                    tags = remote.tags,
-                                    folderPath = remote.folderPath,
-                                    lastChapterIndex = remote.lastChapterIndex,
-                                    lastCharOffset = remote.lastCharOffset,
-                                    lastPageIndex = remote.lastPageIndex,
-                                    lastReadTime = remote.lastReadTime,
-                                    addedTime = remote.addedTime,
-                                    sourceFileName = remote.sourceFileName,
-                                    fileSizeBytes = destFile.length(),
-                                    contentHash = remote.contentHash.ifBlank { repository.computeFastFingerprint(destFile) },
-                                    readingProgress = remote.readingProgress,
-                                    isRead = remote.isRead,
-                                    hasStartedReading = remote.hasStartedReading
-                                )
-                            )
-                            downloadedBooks++
-                        } else {
-                            preservedRemoteOnlyRecords.add(remote)
-                        }
+                    if (!effectiveSyncBookFiles) {
+                        preservedRemoteOnlyRecords.add(remote)
+                        return@forEachIndexed
+                    }
+                    onProgress("正在從雲端下載 (${dlIdx + 1} / $totalDownloads)：${remote.title}…")
+                    val dlRes = downloadBook(client, remote)
+                    dlRes.onFailure { errors.add("下載「${remote.title}」失敗：${it.message}") }
+                    val newLocal = dlRes.getOrNull()
+                    if (newLocal != null) {
+                        mergedBooks.add(newLocal)
+                        downloadedBooks++
                     } else {
+                        // Not in the cloud (e.g. the other device disabled syncBookFiles) or not downloaded: keep its record.
                         preservedRemoteOnlyRecords.add(remote)
                     }
                 }
@@ -504,9 +690,6 @@ class CloudSyncManager(
                     settingsUpdatedAtMs = effectiveSettingsUpdatedAt,
                     extensionsBackup = mergedExtensionsObj
                 )
-                if (OrphanCleanup.markNextState(damagedState != null, rebuiltMark, remoteListSucceeded)) {
-                    statePayload.put(OrphanCleanup.REBUILT_MARK, true)
-                }
                 val stateBytes = statePayload.toString(2).toByteArray(Charsets.UTF_8)
                 val damaged = damagedState
                 if (damaged != null) {
@@ -533,13 +716,7 @@ class CloudSyncManager(
                     } else emptySet()
 
                     val filesToDeleteFromCloud: List<String> = if (remoteListSucceeded) {
-                        val explicitExisting = (explicitRemoteFilesToDelete - expectedLiveBookFiles)
-                            .filter { it in existingRemoteBookFiles }
-                        val orphanedBooks = if (remoteJson != null) {
-                            OrphanCleanup.orphans(existingRemoteBookFiles, expectedLiveBookFiles, EXT_APK_CLOUD_PREFIX, rebuiltMark)
-                        } else emptyList()
-                        val uninstalledExts = uninstalledExtApkFiles.filter { it in existingRemoteBookFiles }
-                        (explicitExisting + orphanedBooks + uninstalledExts).distinct().sorted()
+                        CloudLibrary.filesToDelete(explicitRemoteFilesToDelete, expectedLiveBookFiles, uninstalledExtApkFiles, existingRemoteBookFiles)
                     } else {
                         val killedNames = killedRemoteBooks.flatMap { killed ->
                             val fallbackExt = killed.ext.ifBlank { killed.format.name.lowercase() }

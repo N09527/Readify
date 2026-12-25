@@ -27,7 +27,7 @@ import java.io.IOException
 class CloudStateRebuildTests {
 
     /** The shared fake cloud plus a log of every change, and hooks to make single calls misbehave. */
-    private class HookedCloud(
+    internal class HookedCloud(
         private val fake: SyncOverwriteWindowTests.FakeCloud,
     ) : CloudStorageClient by fake {
         val changes = mutableListOf<String>()
@@ -36,6 +36,7 @@ class CloudStateRebuildTests {
         var afterUpload: (String) -> Unit = {}
         var failAfterUpload: (String) -> Boolean = { false }
         var failList = false
+        var failDelete = false
 
         override suspend fun listFiles(subFolder: String): Result<List<RemoteFileEntry>> =
             if (failList) Result.failure(IOException("模擬列檔失敗")) else fake.listFiles(subFolder)
@@ -54,6 +55,7 @@ class CloudStateRebuildTests {
         }
 
         override suspend fun deleteFile(remotePath: String): Result<Unit> {
+            if (failDelete) return Result.failure(IOException("模擬刪除失敗"))
             changes += "deleteFile $remotePath"
             return fake.deleteFile(remotePath)
         }
@@ -185,23 +187,25 @@ class CloudStateRebuildTests {
     private fun Setup.ownFiles() = setOf("${local.id}.txt")
     private fun Setup.rebuilt() = apply { damage(); confirmRebuild(); assertEquals(4, fake.bookFiles().size) }
 
-    /** The confirmation dialog warns about the later removal; if it ever changes, the text has to change too. */
+    // Cloud-only books are kept for good: no sync, however many rounds and on whichever device, removes them.
+
     @Test
-    fun `the first sync after a rebuild keeps cloud-only book files and the second cleans up again`(@TempDir root: File) {
+    fun `syncs after a rebuild keep cloud-only book files round after round`(@TempDir root: File) {
         val setup = Setup(root).rebuilt()
         val all = setup.fake.bookFiles()
 
         setup.sync()
         assertFalse(setup.state.isError, setup.state.statusMessage)
-        assertEquals(all, setup.fake.bookFiles(), "首輪同步不得刪除只存在雲端的書檔")
+        repeat(3) {
+            setup.sync()
+            setup.autoSync()
+        }
+        assertEquals(all, setup.fake.bookFiles(), "同步不得刪除只存在雲端的書檔")
         assertEquals(emptyList<String>(), setup.cloud.changes.filter { it.startsWith("delete") })
-
-        setup.sync()
-        assertEquals(setup.ownFiles(), setup.fake.bookFiles(), "次輪起恢復清理")
     }
 
     @Test
-    fun `the first sync keeps cloud-only book files when another device runs it`(@TempDir root: File) {
+    fun `syncs from another device keep cloud-only book files`(@TempDir root: File) {
         val setup = Setup(root).rebuilt()
         val all = setup.fake.bookFiles()
 
@@ -211,11 +215,11 @@ class CloudStateRebuildTests {
         assertEquals(all, setup.fake.bookFiles())
 
         third.sync()
-        assertEquals(setup.ownFiles(), setup.fake.bookFiles())
+        assertEquals(all, setup.fake.bookFiles())
     }
 
     @Test
-    fun `an aborted first sync does not use up the protection`(@TempDir root: File) {
+    fun `cloud-only book files survive an aborted sync and the ones after it`(@TempDir root: File) {
         val setup = Setup(root).rebuilt()
         val all = setup.fake.bookFiles()
 
@@ -226,14 +230,14 @@ class CloudStateRebuildTests {
 
         setup.cloud.failUpload = { false }
         setup.sync()
-        assertEquals(all, setup.fake.bookFiles(), "中止的同步不算首輪")
+        assertEquals(all, setup.fake.bookFiles())
 
         setup.sync()
-        assertEquals(setup.ownFiles(), setup.fake.bookFiles())
+        assertEquals(all, setup.fake.bookFiles())
     }
 
     @Test
-    fun `the protection survives an app restart`(@TempDir root: File) {
+    fun `cloud-only book files survive syncs after an app restart`(@TempDir root: File) {
         val setup = Setup(root).rebuilt()
         val all = setup.fake.bookFiles()
 
@@ -242,11 +246,11 @@ class CloudStateRebuildTests {
         assertEquals(all, setup.fake.bookFiles())
 
         restarted.sync()
-        assertEquals(setup.ownFiles(), setup.fake.bookFiles())
+        assertEquals(all, setup.fake.bookFiles())
     }
 
     @Test
-    fun `a sync that does not handle book files does not use up the protection`(@TempDir root: File) {
+    fun `cloud-only book files survive a mix of light, failed and full syncs`(@TempDir root: File) {
         val setup = Setup(root).rebuilt()
         val all = setup.fake.bookFiles()
 
@@ -255,14 +259,14 @@ class CloudStateRebuildTests {
         setup.sync()
         setup.cloud.failList = false
         setup.sync()
-        assertEquals(all, setup.fake.bookFiles(), "只同步進度或讀不到書檔清單的同步不算首輪")
+        assertEquals(all, setup.fake.bookFiles())
 
         setup.sync()
-        assertEquals(setup.ownFiles(), setup.fake.bookFiles())
+        assertEquals(all, setup.fake.bookFiles())
     }
 
     @Test
-    fun `the protection holds when the rebuilt state arrived although its upload was reported as failed`(
+    fun `cloud-only book files survive when the rebuilt state arrived although its upload was reported as failed`(
         @TempDir root: File,
     ) {
         val setup = Setup(root)
@@ -278,7 +282,7 @@ class CloudStateRebuildTests {
     }
 
     @Test
-    fun `a book the user deletes after a rebuild is still removed from the cloud by the first sync`(@TempDir root: File) {
+    fun `a book the user deletes after a rebuild is still removed from the cloud by the next sync`(@TempDir root: File) {
         val setup = Setup(root).rebuilt()
         val all = setup.fake.bookFiles()
 
@@ -289,14 +293,15 @@ class CloudStateRebuildTests {
     }
 
     @Test
-    fun `control - without a rebuild unreferenced book files are cleaned up by the next sync`(@TempDir root: File) {
+    fun `without a rebuild unreferenced book files are kept as well`(@TempDir root: File) {
         val setup = Setup(root)
         File(setup.cloudDir, "books/stray.txt").writeText("stray")
 
-        setup.sync()
+        repeat(3) { setup.sync() }
 
-        assertFalse("stray.txt" in setup.fake.bookFiles())
-        assertEquals(4, setup.fake.bookFiles().size)
+        assertTrue("stray.txt" in setup.fake.bookFiles())
+        assertEquals(5, setup.fake.bookFiles().size)
+        assertEquals(emptyList<String>(), setup.cloud.changes.filter { it.startsWith("delete") })
     }
 
     private fun Setup.assertUntouched(expectedState: ByteArray) = assertAll(

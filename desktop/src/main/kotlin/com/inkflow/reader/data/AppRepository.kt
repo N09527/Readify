@@ -206,6 +206,14 @@ class AppRepository(
         SafeJsonFile.write(booksJsonFile, arr.toString(2))
     }
 
+    /** Puts a book downloaded from the cloud library on the shelf. */
+    fun addDownloadedBook(book: BookItem) = synchronized(ioLock) {
+        val current = loadBooks()
+        if (SafeJsonFile.isPaused(booksJsonFile)) throw StoragePausedException()
+        check(current.none { it.id == book.id }) { "這本書已在書架上" }
+        saveBooks(listOf(book) + current)
+    }
+
     fun resolveSupportedFormat(fileName: String): BookFormat? {
         val ext = fileName.substringAfterLast('.', "").lowercase()
         return when (ext) {
