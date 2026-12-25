@@ -47,6 +47,7 @@ import com.inkflow.reader.engine.InteractivePageTurnBox
 import com.inkflow.reader.engine.PageContent
 import com.inkflow.reader.engine.ReaderLayoutMetrics
 import com.inkflow.reader.engine.ReadingAnchor
+import com.inkflow.reader.engine.SearchHitLocator
 import com.inkflow.reader.engine.SpineFlipGeometry
 import com.inkflow.reader.engine.TextPaginator
 import com.inkflow.reader.engine.TextSpreadCanvas
@@ -60,6 +61,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import kotlin.math.roundToInt
+
+/** A jump whose target page is not on screen yet. */
+private data class PendingJump(val chapterIndex: Int, val charOffset: Int, val isSearchHit: Boolean)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -85,6 +89,7 @@ fun ReaderScreen(
     var chapterIndex by remember(book.id) { mutableIntStateOf(book.lastChapterIndex.coerceAtLeast(0)) }
     var anchorCharOffset by remember(book.id) { mutableIntStateOf(book.lastCharOffset.coerceAtLeast(0)) }
     var pageStartIndex by remember { mutableIntStateOf(0) }
+    var pendingJump by remember(book.id) { mutableStateOf<PendingJump?>(null) }
 
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var pages by remember { mutableStateOf<List<PageContent>>(emptyList()) }
@@ -126,7 +131,8 @@ fun ReaderScreen(
     }
 
     val chapters = parsedBook?.chapters.orEmpty()
-    val activeChapter = chapters.getOrNull(chapterIndex)
+    val activeChapterIndex = chapterIndex
+    val activeChapter = chapters.getOrNull(activeChapterIndex)
 
     var lastViewportLandscape by remember { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(viewportSize) {
@@ -161,10 +167,51 @@ fun ReaderScreen(
         )
     }
 
-    /** Bookmark and search jumps. Staying in the chapter does not re-paginate, so the page is set here. */
-    fun jumpTo(targetChapter: Int, charOffset: Int) {
-        anchorCharOffset = charOffset
-        if (targetChapter == chapterIndex) showAnchoredSpread(pages) else chapterIndex = targetChapter
+    /** Off the UI thread: every save waits for the disk. */
+    fun saveProgress(chapter: Int, charOffset: Int, fraction: Float) {
+        ReadingProgressSaver.submit { repository.updateBookProgress(book.id, chapter, charOffset, fraction) }
+    }
+
+    fun persistProgress(chIdx: Int, pgIdx: Int, pageList: List<PageContent> = pages) {
+        if (chapters.isEmpty()) return
+        val curPage = pageList.getOrNull(pgIdx)
+        val offset = curPage?.startOffset ?: 0
+        anchorCharOffset = offset
+        val chCount = chapters.size.coerceAtLeast(1)
+        val withinCh = if (pageList.size <= 1) 1f else (pgIdx + (if (isDualPage) 2 else 1)).coerceAtMost(pageList.size).toFloat() / pageList.size.toFloat()
+        val overall = ((chIdx.toFloat() + withinCh) / chCount.toFloat()).coerceIn(0f, 1f)
+        saveProgress(chIdx, offset, overall)
+    }
+
+    /** Shows the jump target and saves it right away; reading on from there may never turn a page. */
+    fun completeJump(jump: PendingJump, pageList: List<PageContent>) {
+        pendingJump = null
+        anchorCharOffset = if (jump.isSearchHit) SearchHitLocator.anchorFor(pageList, jump.charOffset) else jump.charOffset
+        showAnchoredSpread(pageList)
+        val anchor = anchorCharOffset
+        persistProgress(jump.chapterIndex, pageStartIndex, pageList)
+        anchorCharOffset = anchor
+    }
+
+    /** Jumps to an offset whose page is only known once the chapter is paginated, which a jump inside the chapter already has. */
+    fun jumpTo(targetChapter: Int, charOffset: Int, isSearchHit: Boolean = false) {
+        val jump = PendingJump(targetChapter, charOffset, isSearchHit)
+        if (targetChapter == chapterIndex && pendingJump == null && pages.isNotEmpty()) {
+            completeJump(jump, pages)
+        } else {
+            pendingJump = jump
+            anchorCharOffset = charOffset
+            chapterIndex = targetChapter
+        }
+    }
+
+    /** Opens a chapter at its first page. */
+    fun openChapter(index: Int) {
+        pendingJump = null
+        chapterIndex = index
+        anchorCharOffset = 0
+        pageStartIndex = 0
+        saveProgress(index, 0, ((index + 0.01f) / chapters.size.coerceAtLeast(1)).coerceIn(0f, 1f))
     }
 
     LaunchedEffect(
@@ -208,23 +255,8 @@ fun ReaderScreen(
             )
         }
         pages = computed
-        showAnchoredSpread(computed)
-    }
-
-    /** Off the UI thread: every save waits for the disk. */
-    fun saveProgress(chapter: Int, charOffset: Int, fraction: Float) {
-        ReadingProgressSaver.submit { repository.updateBookProgress(book.id, chapter, charOffset, fraction) }
-    }
-
-    fun persistProgress(chIdx: Int, pgIdx: Int, pageList: List<PageContent> = pages) {
-        if (chapters.isEmpty()) return
-        val curPage = pageList.getOrNull(pgIdx)
-        val offset = curPage?.startOffset ?: 0
-        anchorCharOffset = offset
-        val chCount = chapters.size.coerceAtLeast(1)
-        val withinCh = if (pageList.size <= 1) 1f else (pgIdx + (if (isDualPage) 2 else 1)).coerceAtMost(pageList.size).toFloat() / pageList.size.toFloat()
-        val overall = ((chIdx.toFloat() + withinCh) / chCount.toFloat()).coerceIn(0f, 1f)
-        saveProgress(chIdx, offset, overall)
+        val jump = pendingJump?.takeIf { it.chapterIndex == activeChapterIndex && computed.isNotEmpty() }
+        if (jump != null) completeJump(jump, computed) else showAnchoredSpread(computed)
     }
 
     /** Snaps to the first page of a spread, the same alignment a re-pagination uses. */
@@ -242,11 +274,7 @@ fun ReaderScreen(
             pageStartIndex = nextIdx
             persistProgress(chapterIndex, nextIdx)
         } else if (chapterIndex + 1 < chapters.size) {
-            val nextCh = chapterIndex + 1
-            chapterIndex = nextCh
-            anchorCharOffset = 0
-            pageStartIndex = 0
-            saveProgress(nextCh, 0, ((nextCh + 0.01f) / chapters.size).coerceIn(0f, 1f))
+            openChapter(chapterIndex + 1)
         } else {
             saveProgress(chapterIndex, anchorCharOffset, 1f)
             snackMessage = "已到達本書最後一頁"
@@ -261,9 +289,7 @@ fun ReaderScreen(
             pageStartIndex = prevIdx
             persistProgress(chapterIndex, prevIdx)
         } else if (chapterIndex > 0) {
-            val prevCh = chapterIndex - 1
-            chapterIndex = prevCh
-            anchorCharOffset = Int.MAX_VALUE / 2
+            jumpTo(chapterIndex - 1, Int.MAX_VALUE / 2)
         } else {
             snackMessage = "已是第一頁"
         }
@@ -724,16 +750,8 @@ fun ReaderScreen(
                                     totalProgressPercent = overlayProgressPercent,
                                     isRtlSlider = isRtlTurn,
                                     onScrubPage = ::scrubToPage,
-                                    onPrevChapter = {
-                                        chapterIndex = (chapterIndex - 1).coerceAtLeast(0)
-                                        anchorCharOffset = 0
-                                        pageStartIndex = 0
-                                    },
-                                    onNextChapter = {
-                                        chapterIndex = (chapterIndex + 1).coerceAtMost((chapters.size - 1).coerceAtLeast(0))
-                                        anchorCharOffset = 0
-                                        pageStartIndex = 0
-                                    },
+                                    onPrevChapter = { openChapter((chapterIndex - 1).coerceAtLeast(0)) },
+                                    onNextChapter = { openChapter((chapterIndex + 1).coerceAtMost((chapters.size - 1).coerceAtLeast(0))) },
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
                                         .padding(horizontal = 16.dp, vertical = 16.dp)
@@ -822,16 +840,8 @@ fun ReaderScreen(
                                         totalProgressPercent = overlayProgressPercent,
                                         isRtlSlider = isRtlTurn,
                                         onScrubPage = ::scrubToPage,
-                                        onPrevChapter = {
-                                            chapterIndex = (chapterIndex - 1).coerceAtLeast(0)
-                                            anchorCharOffset = 0
-                                            pageStartIndex = 0
-                                        },
-                                        onNextChapter = {
-                                            chapterIndex = (chapterIndex + 1).coerceAtMost((chapters.size - 1).coerceAtLeast(0))
-                                            anchorCharOffset = 0
-                                            pageStartIndex = 0
-                                        }
+                                        onPrevChapter = { openChapter((chapterIndex - 1).coerceAtLeast(0)) },
+                                        onNextChapter = { openChapter((chapterIndex + 1).coerceAtMost((chapters.size - 1).coerceAtLeast(0))) }
                                     )
                                 }
                                 HorizontalDivider(color = if (eInk) Color.Black else cs.outlineVariant)
@@ -993,14 +1003,7 @@ fun ReaderScreen(
                                     modifier = Modifier
                                         .pointerHoverIcon(PointerIcon.Hand)
                                         .clickable {
-                                            chapterIndex = ch.index
-                                            anchorCharOffset = 0
-                                            pageStartIndex = 0
-                                            saveProgress(
-                                                ch.index,
-                                                0,
-                                                ((ch.index + 0.01f) / chapters.size.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                            )
+                                            openChapter(ch.index)
                                             showTocDialog = false
                                             showMenuOverlay = false
                                         }
@@ -1104,6 +1107,7 @@ fun ReaderScreen(
                         val res = mutableListOf<SearchHit>()
                         for (ch in chapters) {
                             val text = ChineseConverter.convert(ch.content, settings.chineseConvertMode)
+                            val title = ChineseConverter.convert(ch.title, settings.chineseConvertMode)
                             var idx = text.indexOf(q, ignoreCase = true)
                             while (idx >= 0 && res.size < 150) {
                                 val s0 = (idx - 18).coerceAtLeast(0)
@@ -1111,8 +1115,8 @@ fun ReaderScreen(
                                 res.add(
                                     SearchHit(
                                         chapterIndex = ch.index,
-                                        chapterTitle = ChineseConverter.convert(ch.title, settings.chineseConvertMode),
-                                        charOffset = idx,
+                                        chapterTitle = title,
+                                        charOffset = SearchHitLocator.paginatedOffset(title, text, idx, settings.paragraphIndentChars),
                                         snippet = text.substring(s0, s1).replace('\n', ' ')
                                     )
                                 )
@@ -1200,7 +1204,7 @@ fun ReaderScreen(
                                         modifier = Modifier
                                             .pointerHoverIcon(PointerIcon.Hand)
                                             .clickable {
-                                                jumpTo(h.chapterIndex, h.charOffset)
+                                                jumpTo(h.chapterIndex, h.charOffset, isSearchHit = true)
                                                 showSearchDialog = false
                                                 showMenuOverlay = false
                                             }
