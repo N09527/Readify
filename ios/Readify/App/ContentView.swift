@@ -16,7 +16,11 @@ struct ContentView: View {
     @State private var currentBookshelfFolder: String = ""
     @State private var settings = ReaderSettings()
     @State private var activeBook: BookItem?
-    @State private var showCloudSync = false
+    @State private var tabs = TopTabState()
+    /// The stored configuration, as shown by the sync status strip.
+    @State private var syncConfig = CloudSyncConfig()
+    /// Changes when the study tab has to reload the configuration, because it holds its own copy.
+    @State private var studyConfigVersion = 0
     @State private var showExtensionsHub = false
     @State private var activeBrowseSource: ExtensionSource?
     @State private var activeOnlineWork: OnlineWorkRecord?
@@ -118,21 +122,6 @@ struct ContentView: View {
                         }
                     )
                     .preferredColorScheme(settings.preferredSwiftUIColorScheme)
-                } else if showCloudSync {
-                    CloudSyncScreen(
-                        repository: repository,
-                        eInkMode: settings.eInkMode,
-                        onSyncCompleted: {
-                            reloadShelfState()
-                            settings = repository.loadSettings()
-                        },
-                        onBack: {
-                            reloadShelfState()
-                            settings = repository.loadSettings()
-                            showCloudSync = false
-                        }
-                    )
-                    .preferredColorScheme(settings.preferredSwiftUIColorScheme)
                 } else if let current = activeBook {
                     let useVisualReader: Bool = {
                         switch current.contentType {
@@ -191,130 +180,7 @@ struct ContentView: View {
                         .persistentSystemOverlays(isReaderMenuVisible ? .automatic : .hidden)
                     }
                 } else {
-                    BookshelfScreen(
-                        books: books,
-                        savedFolders: savedFolders,
-                        currentFolderPath: currentBookshelfFolder,
-                        onCurrentFolderChange: { currentBookshelfFolder = $0 },
-                        repository: repository,
-                        appThemeMode: settings.appThemeMode,
-                        eInkMode: settings.eInkMode,
-                        sortField: settings.shelfSortField,
-                        sortAscending: settings.shelfSortAscending,
-                        coverSize: settings.shelfCoverSize,
-                        isImporting: isImporting,
-                        importStatusMessage: importStatus,
-                        onDismissStatus: { importStatus = nil },
-                        onImportFilesClick: { activePicker = .bookFiles },
-                        onImportFolderClick: { activePicker = .bookFolder },
-                        onScanFilesAppClick: { triggerScanDroppedFiles(showFeedbackWhenZero: true) },
-                        onOpenBook: { book in
-                            openBookWithOptionalAutoSync(book)
-                        },
-                        onDeleteBook: { book in
-                            repository.deleteBook(book.id)
-                            reloadShelfState()
-                            let autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true)
-                            importStatus = autoSynced
-                                ? "已刪除「\(book.title)」· 已於背景啟動雲端同步刪除"
-                                : "已刪除「\(book.title)」"
-                        },
-                        onBatchDeleteBooks: { ids in
-                            repository.deleteBooks(ids)
-                            reloadShelfState()
-                            let autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true)
-                            importStatus = autoSynced
-                                ? "已刪除 \(ids.count) 本書 · 已於背景啟動雲端同步刪除"
-                                : "已刪除 \(ids.count) 本書"
-                        },
-                        onUpdateBookTags: { book, tags in
-                            repository.updateBookTags(bookId: book.id, newTags: tags)
-                            reloadShelfState()
-                        },
-                        onBatchAddTags: { ids, tags in
-                            repository.addTagsToBooks(ids, tagsToAdd: tags)
-                            reloadShelfState()
-                            let tagLabel = tags.map { "#\($0)" }.joined(separator: " ")
-                            importStatus = "已為 \(ids.count) 本書加入標籤：\(tagLabel)"
-                        },
-                        onBatchRemoveTags: { ids, tags in
-                            repository.removeTagsFromBooks(ids, tagsToRemove: tags)
-                            reloadShelfState()
-                            let tagLabel = tags.map { "#\($0)" }.joined(separator: " ")
-                            importStatus = "已從 \(ids.count) 本書移除標籤：\(tagLabel)"
-                        },
-                        onCreateFolder: { path in
-                            let created = repository.createFolder(path)
-                            reloadShelfState()
-                            if !created.isEmpty {
-                                importStatus = "已建立資料夾「📁 \(created)」"
-                            }
-                        },
-                        onMoveBooksToFolder: { ids, dest in
-                            repository.moveBooksToFolder(ids, targetFolderPath: dest)
-                            reloadShelfState()
-                            importStatus = dest.isEmpty
-                                ? "已將 \(ids.count) 本書移回書架根目錄"
-                                : "已將 \(ids.count) 本書移至「📁 \(dest)」"
-                        },
-                        onRenameFolder: { oldPath, newName in
-                            let renamed = repository.renameFolder(oldFolderPath: oldPath, newSegmentName: newName)
-                            reloadShelfState()
-                            importStatus = "已將資料夾重新命名為「📁 \(renamed)」"
-                        },
-                        onMoveFolder: { oldPath, newParent in
-                            let moved = repository.moveFolder(oldFolderPath: oldPath, newParentFolderPath: newParent)
-                            reloadShelfState()
-                            importStatus = (moved != oldPath)
-                                ? "已移動資料夾至「📁 \(moved)」"
-                                : "資料夾位置未變更"
-                        },
-                        onDeleteFolder: { path, deleteBooksInside in
-                            repository.deleteFolder(path, deleteBooksInside: deleteBooksInside)
-                            reloadShelfState()
-                            let autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true)
-                            let baseMsg = deleteBooksInside
-                                ? "已刪除資料夾「\(path)」及內部書籍"
-                                : "已解散資料夾「\(path)」，書籍已保留並移至上一層"
-                            importStatus = autoSynced ? "\(baseMsg) · 已於背景啟動雲端同步" : baseMsg
-                        },
-                        onSetBookReadStatus: { book, isRead in
-                            repository.setBookReadStatus(bookId: book.id, isRead: isRead)
-                            reloadShelfState()
-                        },
-                        onBatchSetReadStatus: { ids, isRead in
-                            repository.setBooksReadStatus(ids, isRead: isRead)
-                            reloadShelfState()
-                            importStatus = isRead ? "已將 \(ids.count) 本書標記為已讀" : "已將 \(ids.count) 本書標記為未讀"
-                        },
-                        onUpdateBookContentType: { book, newType in
-                            repository.updateBookContentType(bookId: book.id, newType: newType)
-                            reloadShelfState()
-                        },
-                        onSortChange: { field, asc in
-                            var updated = settings
-                            updated.shelfSortField = field
-                            updated.shelfSortAscending = asc
-                            applyUserSettingsChange(updated)
-                        },
-                        onCoverSizeChange: { newSize in
-                            guard settings.shelfCoverSize != newSize else { return }
-                            var updated = settings
-                            updated.shelfCoverSize = newSize
-                            applyUserSettingsChange(updated)
-                        },
-                        onAppThemeChange: { newMode, newEInk in
-                            let updated = settings.applyingAppTheme(newMode, eInk: newEInk)
-                            applyUserSettingsChange(updated)
-                        },
-                        onOpenCloudSync: {
-                            showCloudSync = true
-                        },
-                        onOpenExtensions: {
-                            showExtensionsHub = true
-                        }
-                    )
-                    .preferredColorScheme(settings.preferredSwiftUIColorScheme)
+                    mainTabs
                 }
             }
 
@@ -362,6 +228,7 @@ struct ContentView: View {
         .onAppear {
             OnlineLibraryStore.shared.reconcileAllWithBookshelf(repository: repository)
             reloadShelfState()
+            refreshSyncConfig()
             var loadedSettings = repository.loadSettings()
             if loadedSettings.dualPageMode != .AUTO {
                 loadedSettings.dualPageMode = .AUTO
@@ -383,8 +250,16 @@ struct ContentView: View {
                 }
             }
         }
+        .onChange(of: isCoveringTabs) { covering in
+            if covering {
+                tabs.didCoverTabs()
+            } else {
+                refreshSyncConfig()
+            }
+        }
         .onChange(of: syncCoordinator.lastCompletedVersion) { _ in
             reloadShelfState()
+            refreshSyncConfig()
             if syncCoordinator.lastSettingsUpdatedFromRemote {
                 settings = repository.loadSettings()
             }
@@ -393,7 +268,7 @@ struct ContentView: View {
                 activeOnlineWork = refreshed
             }
             if !syncCoordinator.lastTriggerWasSilentSettings &&
-               !isImporting && !showCloudSync && activeBook == nil && activeOnlineReader == nil,
+               !isImporting && tabs.selected != .study && activeBook == nil && activeOnlineReader == nil,
                let summary = syncCoordinator.lastCompletedSummary {
                 importStatus = summary
                 Task {
@@ -408,6 +283,7 @@ struct ContentView: View {
         }
         .onChange(of: scenePhase) { phase in
             if phase == .active {
+                refreshSyncConfig()
                 fontScanVersion += 1
                 syncCoordinator.handleAppBecameActive()
                 triggerScanDroppedFiles(showFeedbackWhenZero: false)
@@ -440,6 +316,216 @@ struct ContentView: View {
                             lastRootLandscape = nowLandscape
                         }
                     }
+            }
+        )
+    }
+
+    // MARK: - Tabs
+
+    /// True while a full-screen page (reader, online work, source or extensions) takes the place of the tabs.
+    private var isCoveringTabs: Bool {
+        activeOnlineReader != nil || activeOnlineWork != nil || activeBrowseSource != nil ||
+            showExtensionsHub || activeBook != nil
+    }
+
+    private var mainTabs: some View {
+        TabView(selection: Binding(get: { tabs.selected }, set: { selectTab($0) })) {
+            tabPage(.shelf) { bookshelfPage }
+            tabPage(.reading) {
+                ReadingTabScreen(
+                    book: findLatestUnfinishedBook(books),
+                    eInkMode: settings.eInkMode,
+                    onContinueReading: { openBookWithOptionalAutoSync($0) },
+                    onGoToShelf: { selectTab(.shelf) }
+                )
+            }
+            tabPage(.study) { studyPage }
+        }
+        .tint(settings.eInkMode ? Color.black : nil)
+        .preferredColorScheme(settings.preferredSwiftUIColorScheme)
+    }
+
+    private func tabPage<Content: View>(_ tab: TopTab, @ViewBuilder content: () -> Content) -> some View {
+        VStack(spacing: 0) {
+            SyncStatusStrip(
+                config: syncConfig,
+                eInkMode: settings.eInkMode,
+                onSyncNow: {
+                    syncCoordinator.startManualSync(config: repository.loadCloudSyncConfig())
+                },
+                onSetAutoSync: { enabled in
+                    var updated = repository.loadCloudSyncConfig()
+                    updated.autoSyncOnBookOpenClose = enabled
+                    repository.saveCloudSyncConfig(updated)
+                    syncConfig = updated
+                    studyConfigVersion += 1
+                },
+                onOpenSyncSettings: tab == .study ? nil : { selectTab(.study) }
+            )
+            content()
+        }
+        .tabItem { Label(tab.label, systemImage: tab.systemImage) }
+        .tag(tab)
+    }
+
+    private func selectTab(_ tab: TopTab) {
+        if tabs.selected == .study && tab != .study {
+            OAuthPkceHelper.cancelActiveSession()
+            reloadShelfState()
+            settings = repository.loadSettings()
+        }
+        refreshSyncConfig()
+        if tab == .study && tabs.selected != .study {
+            studyConfigVersion += 1
+        }
+        tabs.select(tab)
+        if tab == .reading, let book = findLatestUnfinishedBook(books) {
+            openBookWithOptionalAutoSync(book)
+        }
+    }
+
+    private func refreshSyncConfig() {
+        let latest = repository.loadCloudSyncConfig()
+        if latest != syncConfig {
+            syncConfig = latest
+        }
+    }
+
+    private var studyPage: some View {
+        CloudSyncScreen(
+            repository: repository,
+            eInkMode: settings.eInkMode,
+            storedConfigVersion: studyConfigVersion,
+            onConfigChanged: { _ in refreshSyncConfig() },
+            onSyncCompleted: {
+                reloadShelfState()
+                settings = repository.loadSettings()
+            }
+        )
+    }
+
+    private var bookshelfPage: some View {
+        BookshelfScreen(
+            books: books,
+            savedFolders: savedFolders,
+            currentFolderPath: currentBookshelfFolder,
+            onCurrentFolderChange: { currentBookshelfFolder = $0 },
+            repository: repository,
+            appThemeMode: settings.appThemeMode,
+            eInkMode: settings.eInkMode,
+            sortField: settings.shelfSortField,
+            sortAscending: settings.shelfSortAscending,
+            coverSize: settings.shelfCoverSize,
+            isImporting: isImporting,
+            importStatusMessage: importStatus,
+            onDismissStatus: { importStatus = nil },
+            onImportFilesClick: { activePicker = .bookFiles },
+            onImportFolderClick: { activePicker = .bookFolder },
+            onScanFilesAppClick: { triggerScanDroppedFiles(showFeedbackWhenZero: true) },
+            onOpenBook: { book in
+                openBookWithOptionalAutoSync(book)
+            },
+            onDeleteBook: { book in
+                repository.deleteBook(book.id)
+                reloadShelfState()
+                let autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true)
+                importStatus = autoSynced
+                    ? "已刪除「\(book.title)」· 已於背景啟動雲端同步刪除"
+                    : "已刪除「\(book.title)」"
+            },
+            onBatchDeleteBooks: { ids in
+                repository.deleteBooks(ids)
+                reloadShelfState()
+                let autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true)
+                importStatus = autoSynced
+                    ? "已刪除 \(ids.count) 本書 · 已於背景啟動雲端同步刪除"
+                    : "已刪除 \(ids.count) 本書"
+            },
+            onUpdateBookTags: { book, tags in
+                repository.updateBookTags(bookId: book.id, newTags: tags)
+                reloadShelfState()
+            },
+            onBatchAddTags: { ids, tags in
+                repository.addTagsToBooks(ids, tagsToAdd: tags)
+                reloadShelfState()
+                let tagLabel = tags.map { "#\($0)" }.joined(separator: " ")
+                importStatus = "已為 \(ids.count) 本書加入標籤：\(tagLabel)"
+            },
+            onBatchRemoveTags: { ids, tags in
+                repository.removeTagsFromBooks(ids, tagsToRemove: tags)
+                reloadShelfState()
+                let tagLabel = tags.map { "#\($0)" }.joined(separator: " ")
+                importStatus = "已從 \(ids.count) 本書移除標籤：\(tagLabel)"
+            },
+            onCreateFolder: { path in
+                let created = repository.createFolder(path)
+                reloadShelfState()
+                if !created.isEmpty {
+                    importStatus = "已建立資料夾「📁 \(created)」"
+                }
+            },
+            onMoveBooksToFolder: { ids, dest in
+                repository.moveBooksToFolder(ids, targetFolderPath: dest)
+                reloadShelfState()
+                importStatus = dest.isEmpty
+                    ? "已將 \(ids.count) 本書移回書架根目錄"
+                    : "已將 \(ids.count) 本書移至「📁 \(dest)」"
+            },
+            onRenameFolder: { oldPath, newName in
+                let renamed = repository.renameFolder(oldFolderPath: oldPath, newSegmentName: newName)
+                reloadShelfState()
+                importStatus = "已將資料夾重新命名為「📁 \(renamed)」"
+            },
+            onMoveFolder: { oldPath, newParent in
+                let moved = repository.moveFolder(oldFolderPath: oldPath, newParentFolderPath: newParent)
+                reloadShelfState()
+                importStatus = (moved != oldPath)
+                    ? "已移動資料夾至「📁 \(moved)」"
+                    : "資料夾位置未變更"
+            },
+            onDeleteFolder: { path, deleteBooksInside in
+                repository.deleteFolder(path, deleteBooksInside: deleteBooksInside)
+                reloadShelfState()
+                let autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true)
+                let baseMsg = deleteBooksInside
+                    ? "已刪除資料夾「\(path)」及內部書籍"
+                    : "已解散資料夾「\(path)」，書籍已保留並移至上一層"
+                importStatus = autoSynced ? "\(baseMsg) · 已於背景啟動雲端同步" : baseMsg
+            },
+            onSetBookReadStatus: { book, isRead in
+                repository.setBookReadStatus(bookId: book.id, isRead: isRead)
+                reloadShelfState()
+            },
+            onBatchSetReadStatus: { ids, isRead in
+                repository.setBooksReadStatus(ids, isRead: isRead)
+                reloadShelfState()
+                importStatus = isRead ? "已將 \(ids.count) 本書標記為已讀" : "已將 \(ids.count) 本書標記為未讀"
+            },
+            onUpdateBookContentType: { book, newType in
+                repository.updateBookContentType(bookId: book.id, newType: newType)
+                reloadShelfState()
+            },
+            onSortChange: { field, asc in
+                var updated = settings
+                updated.shelfSortField = field
+                updated.shelfSortAscending = asc
+                applyUserSettingsChange(updated)
+            },
+            onCoverSizeChange: { newSize in
+                guard settings.shelfCoverSize != newSize else { return }
+                var updated = settings
+                updated.shelfCoverSize = newSize
+                applyUserSettingsChange(updated)
+            },
+            onAppThemeChange: { newMode, newEInk in
+                let updated = settings.applyingAppTheme(newMode, eInk: newEInk)
+                applyUserSettingsChange(updated)
+            },
+            onOpenCloudSync: {
+                selectTab(.study)
+            },
+            onOpenExtensions: {
+                showExtensionsHub = true
             }
         )
     }
@@ -502,6 +588,7 @@ struct ContentView: View {
                         activeOnlineWork = onlineWork
                     } else {
                         importStatus = "找不到此線上作品紀錄：\(targetBook.title)"
+                        selectTab(.shelf)
                     }
                 }
                 return
@@ -649,7 +736,6 @@ struct ContentView: View {
                 activeOnlineWork = nil
                 activeBrowseSource = nil
                 activeBook = nil
-                showCloudSync = false
                 showExtensionsHub = true
             }
             return
@@ -661,7 +747,6 @@ struct ContentView: View {
             activeOnlineWork = nil
             activeBrowseSource = nil
             activeBook = nil
-            showCloudSync = false
             showExtensionsHub = true
             Task {
                 await ExtensionsModel.shared.installLocalFile(url)
