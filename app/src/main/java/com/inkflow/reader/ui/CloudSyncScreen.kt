@@ -118,6 +118,9 @@ fun CloudSyncScreen(
     eInkMode: Boolean,
     onSyncCompleted: () -> Unit,
     onBack: () -> Unit,
+    syncStatusStrip: (@Composable () -> Unit)? = null,
+    onConfigChanged: (CloudSyncConfig) -> Unit = {},
+    externalConfigVersion: Int = 0,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -149,8 +152,18 @@ fun CloudSyncScreen(
     LaunchedEffect(bgSyncState.lastCompletedVersion) {
         if (bgSyncState.lastCompletedVersion != seenCompletedSyncVersion) {
             seenCompletedSyncVersion = bgSyncState.lastCompletedVersion
-            config = repository.loadCloudSyncConfig()
+            val latest = repository.loadCloudSyncConfig()
+            config = latest
+            onConfigChanged(latest)
             onSyncCompleted()
+        }
+    }
+    LaunchedEffect(externalConfigVersion) {
+        if (externalConfigVersion > 0) {
+            val latest = repository.loadCloudSyncConfig()
+            if (latest != config) {
+                config = latest
+            }
         }
     }
     var showPassword by remember { mutableStateOf(false) }
@@ -173,7 +186,9 @@ fun CloudSyncScreen(
                 statusMessage = "已收到授權回呼，正在交換存取權杖與 Refresh Token…"
             }
             is OAuthFlowState.Succeeded -> {
-                config = repository.loadCloudSyncConfig()
+                val latest = repository.loadCloudSyncConfig()
+                config = latest
+                onConfigChanged(latest)
                 showManualCallbackBox = false
                 showAdvancedOAuth = false
                 manualCallbackText = ""
@@ -181,7 +196,9 @@ fun CloudSyncScreen(
                 statusMessage = st.message
             }
             is OAuthFlowState.Failed -> {
-                config = repository.loadCloudSyncConfig()
+                val latest = repository.loadCloudSyncConfig()
+                config = latest
+                onConfigChanged(latest)
                 statusIsError = true
                 statusMessage = st.message
             }
@@ -195,6 +212,7 @@ fun CloudSyncScreen(
                 val latest = repository.loadCloudSyncConfig()
                 if (latest != config) {
                     config = latest
+                    onConfigChanged(latest)
                 }
             }
         }
@@ -268,6 +286,7 @@ fun CloudSyncScreen(
     fun updateConfig(updated: CloudSyncConfig) {
         config = updated
         repository.saveCloudSyncConfig(updated)
+        onConfigChanged(updated)
     }
 
     fun executeTestConnection() {
@@ -276,7 +295,10 @@ fun CloudSyncScreen(
             localBusy = true
             statusIsError = false
             statusMessage = "正在測試 ${config.activeProvider.label} 連線…"
-            val res = syncManager.testConnection(config) { updated -> config = updated }
+            val res = syncManager.testConnection(config) { updated ->
+                config = updated
+                onConfigChanged(updated)
+            }
             res.onSuccess { msg ->
                 statusIsError = false
                 statusMessage = msg
@@ -298,14 +320,27 @@ fun CloudSyncScreen(
     val latestConfig by rememberUpdatedState(config)
     val cloudLibrary = remember(config.activeProvider) {
         CloudLibraryModel(
-            list = { syncManager.listCloudOnlyBooks(latestConfig) { config = it } },
+            list = {
+                syncManager.listCloudOnlyBooks(latestConfig) {
+                    config = it
+                    onConfigChanged(it)
+                }
+            },
             retrieve = { book ->
-                syncManager.retrieveCloudOnlyBook(latestConfig, book) { config = it }.onSuccess {
+                syncManager.retrieveCloudOnlyBook(latestConfig, book) {
+                    config = it
+                    onConfigChanged(it)
+                }.onSuccess {
                     onSyncCompleted()
                     syncCoordinator.enqueueAutoSyncIfConfigured()
                 }
             },
-            delete = { book -> syncManager.deleteCloudOnlyBook(latestConfig, book) { config = it } }
+            delete = { book ->
+                syncManager.deleteCloudOnlyBook(latestConfig, book) {
+                    config = it
+                    onConfigChanged(it)
+                }
+            }
         )
     }
     // A sync can put listed books on the shelf.
@@ -358,13 +393,19 @@ fun CloudSyncScreen(
             )
         },
     ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentAlignment = Alignment.TopCenter,
         ) {
-            Column(
+            syncStatusStrip?.invoke()
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                Column(
                 modifier = Modifier
                     .widthIn(max = 760.dp)
                     .fillMaxWidth()
@@ -1067,7 +1108,10 @@ fun CloudSyncScreen(
                                     localBusy = true
                                     statusIsError = false
                                     statusMessage = "正在讀取雲端同步資料夾清單…"
-                                    val res = syncManager.listCloudFiles(config) { updated -> config = updated }
+                                    val res = syncManager.listCloudFiles(config) { updated ->
+                                        config = updated
+                                        onConfigChanged(updated)
+                                    }
                                     res.onSuccess { list ->
                                         remoteFilesPreview = list
                                         statusMessage = "雲端共偵測到 ${list.size} 個項目"
@@ -1227,6 +1271,7 @@ fun CloudSyncScreen(
                 }
 
                 Spacer(Modifier.height(20.dp))
+            }
             }
         }
     }

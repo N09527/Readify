@@ -167,6 +167,7 @@ fun ReaderScreen(
     onPickFontsFolder: () -> Unit,
     onSwitchBackToPdfOriginal: (() -> Unit)? = null,
     onExitReader: () -> Unit,
+    syncStatusStrip: (@Composable () -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val systemDark = isSystemInDarkTheme()
@@ -760,64 +761,65 @@ fun ReaderScreen(
                         .fillMaxWidth()
                         .align(Alignment.TopCenter),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .statusBarsPadding()
-                            .padding(horizontal = 4.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        IconButton(onClick = { exitReaderSafely() }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回書架", tint = barFg)
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = ChineseConverter.convert(book.title, settings.chineseConvertMode),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                color = barFg,
-                            )
-                            Text(
-                                text = currentChapterData?.title?.ifBlank { "第 ${currentChapterIndex + 1} 章" }
-                                    ?: "第 ${currentChapterIndex + 1} / ${rawChapters.size.coerceAtLeast(1)} 章",
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                color = barSubFg,
-                            )
-                        }
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(onClick = { exitReaderSafely() }) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回書架", tint = barFg)
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = ChineseConverter.convert(book.title, settings.chineseConvertMode),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = barFg,
+                                )
+                                Text(
+                                    text = currentChapterData?.title?.ifBlank { "第 ${currentChapterIndex + 1} 章" }
+                                        ?: "第 ${currentChapterIndex + 1} / ${rawChapters.size.coerceAtLeast(1)} 章",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = barSubFg,
+                                )
+                            }
 
-                        if (onSwitchBackToPdfOriginal != null) {
-                            QuickToggleChip(
-                                label = "原版 PDF",
-                                active = true,
-                                eInkMode = eInk,
+                            if (onSwitchBackToPdfOriginal != null) {
+                                QuickToggleChip(
+                                    label = "原版 PDF",
+                                    active = true,
+                                    eInkMode = eInk,
+                                    onClick = {
+                                        showMenu = false
+                                        onSwitchBackToPdfOriginal()
+                                    },
+                                )
+                                Spacer(Modifier.width(4.dp))
+                            }
+
+                            IconButton(onClick = { showSearchDialog = true }) {
+                                Icon(Icons.Default.Search, contentDescription = "全書搜尋", tint = barFg)
+                            }
+
+                            IconButton(
                                 onClick = {
-                                    showMenu = false
-                                    onSwitchBackToPdfOriginal()
-                                },
-                            )
-                            Spacer(Modifier.width(4.dp))
-                        }
-
-                        IconButton(onClick = { showSearchDialog = true }) {
-                            Icon(Icons.Default.Search, contentDescription = "全書搜尋", tint = barFg)
-                        }
-
-                        IconButton(
-                            onClick = {
-                                if (hasBookmarkOnCurrentSpread) {
-                                    activePageBookmarks.forEach { bm -> repository.deleteBookmark(bm.id) }
-                                    bookmarks = repository.loadBookmarksForBook(book.id)
-                                    toastMessage = "已移除本頁書籤"
-                                } else {
-                                    val title = currentChapterData?.title
-                                    val pg = pages.getOrNull(currentPageIndex)
-                                    if (title != null && pg != null) {
-                                        val preview = pg.lines.joinToString("") { it.text }.trim().take(50)
-                                        val bm = BookmarkItem(
+                                    if (hasBookmarkOnCurrentSpread) {
+                                        activePageBookmarks.forEach { bm -> repository.deleteBookmark(bm.id) }
+                                        bookmarks = repository.loadBookmarksForBook(book.id)
+                                        toastMessage = "已移除本頁書籤"
+                                    } else {
+                                        val title = currentChapterData?.title
+                                        val pg = pages.getOrNull(currentPageIndex)
+                                        if (title != null && pg != null) {
+                                            val preview = pg.lines.joinToString("") { it.text }.trim().take(50)
+                                            val bm = BookmarkItem(
                                             id = UUID.randomUUID().toString(),
                                             bookId = book.id,
                                             chapterIndex = currentChapterIndex,
@@ -832,16 +834,18 @@ fun ReaderScreen(
                                 }
                             }
                         ) {
-                            Icon(
-                                imageVector = if (hasBookmarkOnCurrentSpread) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                                contentDescription = if (hasBookmarkOnCurrentSpread) "移除書籤" else "加入書籤",
-                                tint = when {
-                                    eInk -> Color.Black
-                                    hasBookmarkOnCurrentSpread -> scheme.tertiary
-                                    else -> barFg
-                                },
-                            )
+                                Icon(
+                                    imageVector = if (hasBookmarkOnCurrentSpread) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                    contentDescription = if (hasBookmarkOnCurrentSpread) "移除書籤" else "加入書籤",
+                                    tint = when {
+                                        eInk -> Color.Black
+                                        hasBookmarkOnCurrentSpread -> scheme.tertiary
+                                        else -> barFg
+                                    },
+                                )
+                            }
                         }
+                        syncStatusStrip?.invoke()
                     }
                 }
 

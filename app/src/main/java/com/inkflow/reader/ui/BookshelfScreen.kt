@@ -226,6 +226,7 @@ fun BookshelfScreen(
     onCoverSizeChange: (ShelfCoverSize) -> Unit,
     onAppThemeChange: (AppThemeMode, Boolean) -> Unit,
     onOpenCloudSync: () -> Unit,
+    syncStatusStrip: (@Composable () -> Unit)? = null,
 ) {
     var isGridView by remember { mutableStateOf(true) }
     val haptic = LocalHapticFeedback.current
@@ -738,6 +739,8 @@ fun BookshelfScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            syncStatusStrip?.invoke()
+
             // ---------------- Bookshelf Search Bar ----------------
             if (isSearchActive && !isSelectionMode) {
                 OutlinedTextField(
