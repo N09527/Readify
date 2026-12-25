@@ -274,7 +274,7 @@ fun StudyScreen(
     isSyncSettingsOverlay: Boolean = false,
 ) {
     val eInk = LocalEInkMode.current
-    val animationsEnabled = LocalAnimationsEnabled.current
+    val animationsEnabled = LocalAnimationsEnabled.current && !eInk
     val cs = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
 
@@ -648,7 +648,7 @@ fun StudyScreen(
                                         Surface(
                                             shape = RoundedCornerShape(if (eInk) 6.dp else 10.dp),
                                             color = if (eInk) Color(0xFFEDEDED) else if (isConfigured) cs.primaryContainer else cs.surfaceVariant,
-                                            border = if (eInk) BorderStroke(1.dp, Color.Black) else null,
+                                            border = if (eInk) BorderStroke(1.25.dp, Color.Black) else null,
                                             modifier = Modifier.size(40.dp),
                                         ) {
                                             Box(contentAlignment = Alignment.Center) {
@@ -674,7 +674,7 @@ fun StudyScreen(
                                                 Surface(
                                                     shape = RoundedCornerShape(4.dp),
                                                     color = if (eInk) Color(0xFFEDEDED) else if (isConfigured) cs.primaryContainer else cs.surfaceContainerHighest,
-                                                    border = if (eInk) BorderStroke(1.dp, Color.Black) else null,
+                                                    border = if (eInk) BorderStroke(1.25.dp, Color.Black) else null,
                                                     modifier = Modifier.align(Alignment.CenterVertically),
                                                 ) {
                                                     Text(
@@ -734,10 +734,13 @@ fun StudyScreen(
                                         Button(
                                             enabled = !isBusy && isConfigured,
                                             onClick = ::triggerTwoWaySync,
+                                            border = if (eInk) BorderStroke(1.25.dp, Color.Black) else null,
                                             colors = if (eInk) {
                                                 ButtonDefaults.buttonColors(
                                                     containerColor = Color.Black,
                                                     contentColor = Color.White,
+                                                    disabledContainerColor = Color(0xFFEDEDED),
+                                                    disabledContentColor = Color(0xFF444444),
                                                 )
                                             } else {
                                                 ButtonDefaults.buttonColors()
@@ -1016,10 +1019,13 @@ fun StudyScreen(
                                                     localBusy = false
                                                 }
                                             },
+                                            border = if (eInk) BorderStroke(1.25.dp, Color.Black) else null,
                                             colors = if (eInk) {
                                                 ButtonDefaults.buttonColors(
                                                     containerColor = Color.Black,
                                                     contentColor = Color.White,
+                                                    disabledContainerColor = Color(0xFFEDEDED),
+                                                    disabledContentColor = Color(0xFF444444),
                                                 )
                                             } else {
                                                 ButtonDefaults.buttonColors()
@@ -1033,6 +1039,17 @@ fun StudyScreen(
 
                                         FilledTonalButton(
                                             enabled = !isBusy,
+                                            border = if (eInk) BorderStroke(1.25.dp, Color.Black) else null,
+                                            colors = if (eInk) {
+                                                ButtonDefaults.filledTonalButtonColors(
+                                                    containerColor = Color.White,
+                                                    contentColor = Color.Black,
+                                                    disabledContainerColor = Color(0xFFEDEDED),
+                                                    disabledContentColor = Color(0xFF444444),
+                                                )
+                                            } else {
+                                                ButtonDefaults.filledTonalButtonColors()
+                                            },
                                             onClick = {
                                                 scope.launch {
                                                     val src = FileDialogs.pickOpenBackupFile() ?: return@launch

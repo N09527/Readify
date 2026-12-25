@@ -253,7 +253,7 @@ internal fun CloudBookGridCard(
                 Column(modifier = Modifier.align(Alignment.TopStart)) {
                     Surface(
                         color = if (eInk) Color.White else Color.Black.copy(alpha = 0.68f),
-                        border = if (eInk) BorderStroke(1.dp, Color.Black) else null,
+                        border = if (eInk) BorderStroke(1.25.dp, Color.Black) else null,
                         shape = RoundedCornerShape(bottomEnd = 8.dp),
                     ) {
                         Text(
@@ -275,7 +275,7 @@ internal fun CloudBookGridCard(
                     ) {
                         Surface(
                             color = if (eInk) Color.White else Color.Black.copy(alpha = 0.52f),
-                            border = if (eInk) BorderStroke(1.dp, Color.Black) else null,
+                            border = if (eInk) BorderStroke(1.25.dp, Color.Black) else null,
                             shape = CircleShape,
                         ) {
                             Icon(
@@ -333,11 +333,16 @@ internal fun CloudBookListRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            val thumbShape = RoundedCornerShape(if (eInk) 3.dp else 6.dp)
             ReadifyBookCoverFallback(
                 title = book.title,
                 badgeLabel = book.format.label,
                 compact = true,
-                modifier = Modifier.width(45.dp).height(63.dp).clip(RoundedCornerShape(if (eInk) 3.dp else 6.dp)),
+                modifier = Modifier
+                    .width(45.dp)
+                    .height(63.dp)
+                    .clip(thumbShape)
+                    .then(if (eInk) Modifier.border(1.25.dp, Color.Black, thumbShape) else Modifier),
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
@@ -478,7 +483,7 @@ private fun RetrieveStrip(enabled: Boolean, onClick: () -> Unit, modifier: Modif
         else -> cs.surfaceContainerHighest
     }
     val foreground = when {
-        eInk -> if (enabled) Color.White else Color(0xFF6B6B6B)
+        eInk -> if (enabled) Color.White else Color(0xFF444444)
         enabled -> cs.onPrimary
         else -> cs.onSurfaceVariant
     }

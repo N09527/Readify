@@ -333,7 +333,7 @@ fun DesktopTopNavBar(
                             else -> scheme.onSurfaceVariant
                         }
                         val itemBorder = if (eInkMode) {
-                            BorderStroke(if (isSelected) 1.5.dp else 1.dp, Color.Black)
+                            BorderStroke(if (isSelected) 1.5.dp else 1.25.dp, Color.Black)
                         } else {
                             null
                         }
@@ -400,7 +400,7 @@ fun DesktopTopNavBar(
                                     contentColor = if (eInkMode) Color.Black else scheme.inverseOnSurface,
                                     shape = RoundedCornerShape(if (eInkMode) 4.dp else 6.dp),
                                     shadowElevation = if (eInkMode) 0.dp else 4.dp,
-                                    border = if (eInkMode) BorderStroke(1.dp, Color.Black) else null,
+                                    border = if (eInkMode) BorderStroke(1.25.dp, Color.Black) else null,
                                 ) {
                                     Text(
                                         text = tooltipText,

@@ -710,7 +710,7 @@ fun ReaderThemeSwatchSelector(
                     selected -> MaterialTheme.colorScheme.primary
                     else -> spec.borderCol
                 }
-                val ringWidth = if (selected) 2.dp else 1.dp
+                val ringWidth = if (selected) 2.dp else if (eInk) 1.25.dp else 1.dp
 
                 Surface(
                     shape = RoundedCornerShape(if (eInk) 6.dp else 10.dp),
@@ -754,7 +754,7 @@ fun ReaderThemeSwatchSelector(
                         }
                         Text(
                             text = spec.shortLabel,
-                            color = spec.inkFg.copy(alpha = 0.85f),
+                            color = if (eInk) spec.inkFg else spec.inkFg.copy(alpha = 0.85f),
                             fontSize = 10.sp,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1
@@ -796,7 +796,7 @@ fun SettingStepperSliderRow(
                 )
                 Surface(
                     color = if (eInk) Color.White else MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = if (eInk) BorderStroke(1.dp, Color.Black) else null,
+                    border = if (eInk) BorderStroke(1.25.dp, Color.Black) else null,
                     shape = RoundedCornerShape(4.dp)
                 ) {
                     Text(
@@ -827,7 +827,7 @@ fun SettingStepperSliderRow(
                 modifier = Modifier
                     .size(28.dp)
                     .then(if (canDec) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier),
-                border = BorderStroke(1.dp, if (eInk) Color.Black else MaterialTheme.colorScheme.outlineVariant)
+                border = BorderStroke(if (eInk) 1.25.dp else 1.dp, if (eInk) Color.Black else MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Icon(Icons.Default.Remove, contentDescription = "減少$label", modifier = Modifier.size(14.dp))
             }
@@ -846,7 +846,7 @@ fun SettingStepperSliderRow(
                 modifier = Modifier
                     .size(28.dp)
                     .then(if (canInc) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier),
-                border = BorderStroke(1.dp, if (eInk) Color.Black else MaterialTheme.colorScheme.outlineVariant)
+                border = BorderStroke(if (eInk) 1.25.dp else 1.dp, if (eInk) Color.Black else MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Icon(Icons.Default.Add, contentDescription = "增加$label", modifier = Modifier.size(14.dp))
             }
