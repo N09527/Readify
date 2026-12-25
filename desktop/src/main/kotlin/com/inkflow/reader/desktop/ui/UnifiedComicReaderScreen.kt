@@ -108,6 +108,7 @@ fun UnifiedComicReaderScreen(
 
     var showMenuOverlay by remember { mutableStateOf(false) }
     var showRightInspector by remember { mutableStateOf(true) }
+    val settingsLayers = remember(showMenuOverlay) { ReaderSettingsLayersState() }
     var showOnlineChapterDialog by remember { mutableStateOf(false) }
     var isCursorNearTopEdge by remember { mutableStateOf(false) }
     var snackMessage by remember { mutableStateOf<String?>(null) }
@@ -971,6 +972,7 @@ fun UnifiedComicReaderScreen(
                                         )
                                         ComicInspectorContent(
                                             settings = settings,
+                                            layersState = settingsLayers,
                                             isPdf = isPdf,
                                             isWebtoonStripMode = isWebtoonStripMode,
                                             zoomScale = zoomScale,
@@ -1051,6 +1053,7 @@ fun UnifiedComicReaderScreen(
                                 HorizontalDivider(color = if (eInk) Color.Black else cs.outlineVariant)
                                 ComicInspectorContent(
                                     settings = settings,
+                                    layersState = settingsLayers,
                                     isPdf = isPdf,
                                     isWebtoonStripMode = isWebtoonStripMode,
                                     zoomScale = zoomScale,
@@ -1366,6 +1369,7 @@ private fun ComicProgressScrubberContent(
 @Composable
 private fun ComicInspectorContent(
     settings: ReaderSettings,
+    layersState: ReaderSettingsLayersState,
     isPdf: Boolean,
     isWebtoonStripMode: Boolean,
     zoomScale: Float,
@@ -1379,42 +1383,33 @@ private fun ComicInspectorContent(
 ) {
     val eInk = LocalEInkMode.current
     val cs = MaterialTheme.colorScheme
-    val scrollState = rememberScrollState()
 
-    Box(modifier = modifier) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(scrollState)
-                .padding(start = 14.dp, end = 18.dp, top = 12.dp, bottom = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            ReaderThemeSwatchSelector(
+    val renderItem: @Composable (ComicPanelItem) -> Unit = { item ->
+        when (item) {
+            ComicPanelItem.DIMMING -> SettingStepperSliderRow(
+                label = "閱讀調光（離開還原）",
+                valueText = "${(sessionDimLevel * 100f).roundToInt()}%",
+                value = sessionDimLevel,
+                valueRange = 0.45f..1f,
+                stepDelta = 0.05f,
+                onValueChange = { onSessionDimChange(it.coerceIn(0.45f, 1f)) },
+                trailingHeader = {
+                    if (sessionDimLevel < 0.999f) {
+                        TextButton(
+                            onClick = { onSessionDimChange(1f) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier.height(24.dp).pointerHoverIcon(PointerIcon.Hand)
+                        ) { Text("100%", fontSize = 11.sp) }
+                    }
+                }
+            )
+
+            ComicPanelItem.THEME_SWATCHES -> ReaderThemeSwatchSelector(
                 settings = settings,
                 onUpdateSettings = onUpdateSettings
             )
 
-            if (!eInk) {
-                SettingStepperSliderRow(
-                    label = "閱讀調光（離開還原）",
-                    valueText = "${(sessionDimLevel * 100f).roundToInt()}%",
-                    value = sessionDimLevel,
-                    valueRange = 0.45f..1f,
-                    stepDelta = 0.05f,
-                    onValueChange = { onSessionDimChange(it.coerceIn(0.45f, 1f)) },
-                    trailingHeader = {
-                        if (sessionDimLevel < 0.999f) {
-                            TextButton(
-                                onClick = { onSessionDimChange(1f) },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                modifier = Modifier.height(24.dp).pointerHoverIcon(PointerIcon.Hand)
-                            ) { Text("100%", fontSize = 11.sp) }
-                        }
-                    }
-                )
-            }
-
-            SettingStepperSliderRow(
+            ComicPanelItem.ZOOM -> SettingStepperSliderRow(
                 label = "畫面縮放比例",
                 valueText = "${(zoomScale * 100).roundToInt()}%",
                 value = zoomScale,
@@ -1432,7 +1427,7 @@ private fun ComicInspectorContent(
                 }
             )
 
-            SettingChipSection("分頁與翻頁方向") {
+            ComicPanelItem.PAGE_MODE_AND_STRIP -> SettingChipSection("分頁模式") {
                 DualPageMode.entries.forEach { dm ->
                     FilterChip(
                         selected = !isWebtoonStripMode && settings.dualPageMode == dm,
@@ -1450,23 +1445,24 @@ private fun ComicInspectorContent(
                     label = { Text("條漫捲動", fontSize = 12.sp) },
                     modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
                 )
-                if (!isPdf && !isWebtoonStripMode) {
-                    FilterChip(
-                        selected = settings.comicRtl,
-                        onClick = { onUpdateSettings(settings.copy(comicRtl = true)) },
-                        label = { Text("右翻左（日漫）", fontSize = 12.sp) },
-                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
-                    )
-                    FilterChip(
-                        selected = !settings.comicRtl,
-                        onClick = { onUpdateSettings(settings.copy(comicRtl = false)) },
-                        label = { Text("左翻右", fontSize = 12.sp) },
-                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
-                    )
-                }
             }
 
-            SettingChipSection("翻頁動畫與書脊") {
+            ComicPanelItem.COMIC_DIRECTION -> SettingChipSection("翻頁方向") {
+                FilterChip(
+                    selected = settings.comicRtl,
+                    onClick = { onUpdateSettings(settings.copy(comicRtl = true)) },
+                    label = { Text("右翻左（日漫）", fontSize = 12.sp) },
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                )
+                FilterChip(
+                    selected = !settings.comicRtl,
+                    onClick = { onUpdateSettings(settings.copy(comicRtl = false)) },
+                    label = { Text("左翻右", fontSize = 12.sp) },
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                )
+            }
+
+            ComicPanelItem.PAGE_TURN_AND_SPINE -> SettingChipSection("翻頁動畫與書脊") {
                 PageTurnAnimation.entries.forEach { anim ->
                     FilterChip(
                         selected = settings.pageTurnAnimation == anim,
@@ -1483,24 +1479,22 @@ private fun ComicInspectorContent(
                 )
             }
 
-            if (isPdf) {
-                SettingChipSection("PDF 檢視增強") {
-                    FilterChip(
-                        selected = settings.pdfAutoCrop,
-                        onClick = { onUpdateSettings(settings.copy(pdfAutoCrop = !settings.pdfAutoCrop)) },
-                        label = { Text("自動裁切白邊", fontSize = 12.sp) },
-                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
-                    )
-                    FilterChip(
-                        selected = settings.pdfNightInvert,
-                        onClick = { onUpdateSettings(settings.copy(pdfNightInvert = !settings.pdfNightInvert)) },
-                        label = { Text("PDF 夜間反相", fontSize = 12.sp) },
-                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
-                    )
-                }
+            ComicPanelItem.PDF_ENHANCEMENTS -> SettingChipSection("PDF 檢視增強") {
+                FilterChip(
+                    selected = settings.pdfAutoCrop,
+                    onClick = { onUpdateSettings(settings.copy(pdfAutoCrop = !settings.pdfAutoCrop)) },
+                    label = { Text("自動裁切白邊", fontSize = 12.sp) },
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                )
+                FilterChip(
+                    selected = settings.pdfNightInvert,
+                    onClick = { onUpdateSettings(settings.copy(pdfNightInvert = !settings.pdfNightInvert)) },
+                    label = { Text("PDF 夜間反相", fontSize = 12.sp) },
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                )
             }
 
-            OutlinedButton(
+            ComicPanelItem.RESET -> OutlinedButton(
                 onClick = onResetDefaults,
                 border = BorderStroke(1.dp, if (eInk) Color.Black else cs.outlineVariant),
                 modifier = Modifier.fillMaxWidth().pointerHoverIcon(PointerIcon.Hand)
@@ -1510,12 +1504,20 @@ private fun ComicInspectorContent(
                 Text("重設預設值", fontSize = 12.sp)
             }
         }
-
-        ReadifyVerticalScrollbar(
-            scrollState = scrollState,
-            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 4.dp, horizontal = 2.dp)
-        )
     }
+
+    ReaderSettingsLayers(
+        state = layersState,
+        modifier = modifier,
+        quickLayer = {
+            ComicPanelItem.visible(quick = true, eInk = eInk, isPdf = isPdf, isStripMode = isWebtoonStripMode)
+                .forEach { renderItem(it) }
+        },
+        fullLayer = {
+            ComicPanelItem.visible(quick = false, eInk = eInk, isPdf = isPdf, isStripMode = isWebtoonStripMode)
+                .forEach { renderItem(it) }
+        }
+    )
 }
 
 @Composable
