@@ -193,7 +193,7 @@ fun resolveSyncStripModel(
 
     if (syncState.isError) {
         val headline = extractStripSingleLine(
-            syncState.statusMessage ?: config.lastSyncSummary,
+            syncState.statusMessage?.takeIf { it.isNotBlank() } ?: config.lastSyncSummary,
             fallback = "同步發生異常",
         )
         val fullDetail = buildString {
