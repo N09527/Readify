@@ -344,7 +344,7 @@ fun DesktopTopNavBar(
                             } else {
                                 "目前沒有進行中的書籍"
                             }
-                            DesktopTopTab.STUDY -> "書房（同步與設定占位，DP3 展開完整書房頁）"
+                            DesktopTopTab.STUDY -> "書房（同步、雲端、備份、偏好與擴充）"
                         }
 
                         val tabPill: @Composable () -> Unit = {
