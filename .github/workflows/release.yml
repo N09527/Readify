@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "發佈版本號標籤（例如 v1.5.5）"
+        description: "發佈版本號標籤（例如 v1.6.0）"
         required: true
         default: "v1.6.0"
       prerelease:
