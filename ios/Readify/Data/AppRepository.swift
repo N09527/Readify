@@ -278,6 +278,29 @@ final class AppRepository: @unchecked Sendable {
         }
     }
 
+    /// `loadBooks` returns an empty shelf when the file cannot be read; this tells the two apart.
+    func checkShelfReadable() throws {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        guard FileManager.default.fileExists(atPath: booksJsonURL.path) else { return }
+        guard let data = try? Data(contentsOf: booksJsonURL),
+              (try? JSONSerialization.jsonObject(with: data)) is [[String: Any]] else {
+            throw CloudSyncError("無法讀取這台裝置的書架")
+        }
+    }
+
+    /// Puts a book that was retrieved from the cloud on the shelf. Its file must already be in `booksDir`.
+    func addDownloadedBook(_ book: BookItem) throws {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        try checkShelfReadable()
+        let current = loadBooks()
+        // An entry whose file was missing is hidden by `loadBooks` and returns with the file; keep its progress.
+        if current.contains(where: { $0.id == book.id }) { return }
+        saveBooks([book] + current)
+        guard loadBooks().contains(where: { $0.id == book.id }) else { throw CloudSyncError("無法寫入這台裝置的書架") }
+    }
+
     // MARK: - Import Books (Files, Folders, AirDrop / Open-In, & Finder File Sharing)
 
     private func isDuplicateBook(existing: [BookItem], displayName: String, sizeBytes: Int64) -> Bool {

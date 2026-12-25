@@ -4,46 +4,6 @@ import XCTest
 /// A cloud `sync_state.json` that downloads fine but cannot be read in full must stop the sync.
 /// Treating it as "no cloud data yet" would replace the cloud record with this device's data.
 final class CorruptCloudStateTests: XCTestCase {
-    /// In-memory cloud that records every call that would change it.
-    private final class FakeCloud: CloudStorageClient {
-        let providerType: CloudProviderType = .WEBDAV
-        var files: [String: Data] = [:]
-        private(set) var writes: [String] = []
-
-        func testConnection() async throws -> String { "ok" }
-        func ensureRootFolder() async throws {}
-
-        func listFiles(subFolder: String) async throws -> [RemoteFileEntry] {
-            let prefix = subFolder.isEmpty ? "" : "\(subFolder)/"
-            return files.keys
-                .filter { $0.hasPrefix(prefix) && !$0.dropFirst(prefix.count).contains("/") }
-                .map { RemoteFileEntry(name: String($0.dropFirst(prefix.count))) }
-        }
-
-        func downloadBytes(remotePath: String) async throws -> Data? { files[remotePath] }
-
-        func uploadBytes(remotePath: String, data: Data, contentType: String) async throws {
-            writes.append("uploadBytes \(remotePath)")
-            files[remotePath] = data
-        }
-
-        func downloadFile(remotePath: String, destURL: URL) async throws -> Bool {
-            guard let data = files[remotePath] else { return false }
-            try data.write(to: destURL)
-            return true
-        }
-
-        func uploadFile(remotePath: String, sourceURL: URL, contentType: String) async throws {
-            writes.append("uploadFile \(remotePath)")
-            files[remotePath] = try Data(contentsOf: sourceURL)
-        }
-
-        func deleteFile(remotePath: String) async throws {
-            writes.append("deleteFile \(remotePath)")
-            files[remotePath] = nil
-        }
-    }
-
     private static let stateFile = "sync_state.json"
     private let repo = AppRepository.shared
     private var cloud = FakeCloud()
