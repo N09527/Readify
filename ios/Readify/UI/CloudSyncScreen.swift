@@ -56,6 +56,16 @@ struct CloudSyncScreen: View {
 
                         syncScopeCard
 
+                        if config.isActiveProviderConfigured {
+                            CloudLibraryCard(
+                                palette: p,
+                                enabled: !isBusy,
+                                syncVersion: syncCoordinator.lastCompletedVersion,
+                                model: makeCloudLibraryModel()
+                            )
+                            .id(config.activeProvider)
+                        }
+
                         localBackupAndRestoreCard
 
                         if let files = remoteFilesPreview {
@@ -134,6 +144,35 @@ struct CloudSyncScreen: View {
     private func updateConfig(_ updated: CloudSyncConfig) {
         config = updated
         repository.saveCloudSyncConfig(updated)
+    }
+
+    /// Reads the stored configuration for every action, because the model outlives changes made on this screen.
+    private func makeCloudLibraryModel() -> CloudLibraryModel {
+        let repo = repository
+        let manager = CloudSyncManager(repository: repo)
+        let onConfigUpdated: @Sendable (CloudSyncConfig) -> Void = { updated in
+            Task { @MainActor in config = updated }
+        }
+        return CloudLibraryModel(
+            list: {
+                try await manager.listCloudOnlyBooks(config: repo.loadCloudSyncConfig(), onConfigUpdated: onConfigUpdated)
+            },
+            retrieve: { book in
+                let added = try await manager.retrieveCloudOnlyBook(
+                    config: repo.loadCloudSyncConfig(), book: book, onConfigUpdated: onConfigUpdated
+                )
+                await MainActor.run {
+                    onSyncCompleted()
+                    _ = CloudSyncCoordinator.shared.enqueueAutoSyncIfConfigured()
+                }
+                return added
+            },
+            delete: { book in
+                try await manager.deleteCloudOnlyBook(
+                    config: repo.loadCloudSyncConfig(), book: book, onConfigUpdated: onConfigUpdated
+                )
+            }
+        )
     }
 
     // MARK: - Header Bar

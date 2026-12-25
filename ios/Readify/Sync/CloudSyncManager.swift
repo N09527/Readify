@@ -92,6 +92,281 @@ final class CloudSyncManager {
         return (filteredRoot + mappedBooks).sorted { $0.name.lowercased() < $1.name.lowercased() }
     }
 
+    // MARK: - Cloud Library
+
+    /// Books in the cloud library that are not on this device's shelf. Changes nothing.
+    func listCloudOnlyBooks(
+        config: CloudSyncConfig,
+        onConfigUpdated: @escaping @Sendable (CloudSyncConfig) -> Void
+    ) async throws -> [CloudOnlyBook] {
+        try await withCloudLibrary(config: config, onConfigUpdated: onConfigUpdated) { _, library in
+            library.cloudOnly.map(\.book).sorted { $0.title.lowercased() < $1.title.lowercased() }
+        }
+    }
+
+    /// Downloads `book` and puts it on this device's shelf. The cloud is left as it is.
+    func retrieveCloudOnlyBook(
+        config: CloudSyncConfig,
+        book: CloudOnlyBook,
+        onConfigUpdated: @escaping @Sendable (CloudSyncConfig) -> Void
+    ) async throws -> BookItem {
+        try await withCloudLibrary(config: config, onConfigUpdated: onConfigUpdated) { client, library in
+            let entry = try library.require(book)
+            let found: BookItem?
+            if let record = entry.record {
+                found = try await self.downloadBook(client: client, remote: record)
+            } else {
+                found = try await self.downloadUnrecordedBook(client: client, book: entry.book)
+            }
+            guard let downloaded = found else { throw CloudSyncError("雲端沒有這本書的書檔") }
+            try self.repository.addDownloadedBook(downloaded)
+            return downloaded
+        }
+    }
+
+    /// Deletes `book` from the cloud library: first its record, then its file. Call only after the user has confirmed.
+    /// No deletion record is left, because that would delete the copies on other devices as well.
+    func deleteCloudOnlyBook(
+        config: CloudSyncConfig,
+        book: CloudOnlyBook,
+        onConfigUpdated: @escaping @Sendable (CloudSyncConfig) -> Void
+    ) async throws {
+        try await withCloudLibrary(config: config, onConfigUpdated: onConfigUpdated) { client, library in
+            let entry = try library.require(book)
+            if let record = entry.record, var state = library.state,
+               let books = state["books"] as? [[String: Any]] {
+                state["books"] = books.filter {
+                    ($0["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) != record.id
+                }
+                state["updatedAtMs"] = BookItem.nowMs()
+                try await client.uploadBytes(
+                    remotePath: Self.stateFile,
+                    data: try JSONSerialization.data(withJSONObject: state, options: [.prettyPrinted]),
+                    contentType: "application/json; charset=utf-8"
+                )
+            }
+            for fileName in entry.files.sorted() {
+                do {
+                    try await client.deleteFile(remotePath: "\(Self.booksSubfolder)/\(fileName)")
+                } catch {
+                    throw CloudSyncError("書檔還在雲端，請重新整理後再刪除一次（\(error.localizedDescription)）")
+                }
+            }
+        }
+    }
+
+    private struct CloudLibraryEntry {
+        var book: CloudOnlyBook
+        var record: RemoteBookRecord?
+        var files: Set<String>
+    }
+
+    private struct CloudLibrarySnapshot {
+        var state: [String: Any]?
+        var cloudOnly: [CloudLibraryEntry]
+
+        /// The list the user chose from may be out of date, so every action looks the book up again.
+        func require(_ book: CloudOnlyBook) throws -> CloudLibraryEntry {
+            guard let entry = cloudOnly.first(where: { $0.book.id == book.id }) else {
+                throw CloudSyncError("這本書已不在雲端清單中，請重新整理")
+            }
+            return entry
+        }
+    }
+
+    private func withCloudLibrary<T>(
+        config: CloudSyncConfig,
+        onConfigUpdated: @escaping @Sendable (CloudSyncConfig) -> Void,
+        action: (CloudStorageClient, CloudLibrarySnapshot) async throws -> T
+    ) async throws -> T {
+        await CloudSyncGate.shared.acquire()
+        do {
+            let client = createClient(config: config, onConfigUpdated: onConfigUpdated)
+            try await client.ensureRootFolder()
+            let result = try await action(client, try await readCloudLibrary(client: client))
+            await CloudSyncGate.shared.release()
+            return result
+        } catch {
+            await CloudSyncGate.shared.release()
+            throw error
+        }
+    }
+
+    private func readCloudLibrary(client: CloudStorageClient) async throws -> CloudLibrarySnapshot {
+        let state = try CloudStateReader.read(
+            try await client.downloadBytes(remotePath: Self.stateFile), fileName: Self.stateFile
+        )
+        let files = try await client.listFiles(subFolder: Self.booksSubfolder).filter { !$0.isDirectory }
+        let sizes = Dictionary(files.map { ($0.name, $0.sizeBytes) }, uniquingKeysWith: { first, _ in first })
+
+        // With an unreadable shelf, every cloud book would look like it is missing here.
+        try repository.checkShelfReadable()
+        let shelf: [BookItem] = repository.loadBooks().filter { $0.format != .ONLINE }.map { book in
+            guard book.contentHash.isEmpty else { return book }
+            var copy = book
+            copy.contentHash = repository.computeFastFingerprint(fileURL: repository.resolveBookFileURL(book))
+            return copy
+        }
+
+        let tombstones = mergeDeletedBookTombstones(
+            local: repository.loadDeletedBookTombstones(), remote: parseRemoteDeletedBooks(state)
+        )
+        let allRecords = parseRemoteBooks(state).filter { $0.format != .ONLINE }
+        let records = allRecords.filter { r in
+            !isKilledByTombstone(
+                bookAddedTime: r.addedTime,
+                tombstone: findMatchingTombstone(
+                    id: r.id,
+                    contentHash: r.contentHash,
+                    sourceFileName: r.sourceFileName,
+                    fileSizeBytes: r.fileSizeBytes,
+                    tombstones: tombstones
+                )
+            )
+        }
+        var onShelf: Set<String> = []
+        for local in shelf {
+            if let match = findMatchingRemoteBook(local: local, remoteBooks: records, alreadyMatchedIds: onShelf) {
+                onShelf.insert(match.id)
+            }
+        }
+
+        let shelfFiles = Set(shelf.map { buildRemoteBookFileName($0) })
+        // A file that another record can refer to must not be deleted along with this one.
+        var owners: [String: Set<String>] = [:]
+        for r in records {
+            for name in cloudFileNames(r) { owners[name, default: []].insert(r.id) }
+        }
+        let recorded: [CloudLibraryEntry] = records.filter { !onShelf.contains($0.id) }.map { r in
+            let names = cloudFileNames(r)
+            // The same file a sync would download.
+            let fileName = names[0]
+            let size = sizes[fileName] ?? 0
+            return CloudLibraryEntry(
+                book: CloudOnlyBook(
+                    bookId: r.id,
+                    title: r.title.isEmpty ? (r.sourceFileName.isEmpty ? fileName : r.sourceFileName) : r.title,
+                    author: r.author,
+                    format: r.format,
+                    fileName: fileName,
+                    sizeBytes: size > 0 ? size : r.fileSizeBytes,
+                    fileInCloud: sizes[fileName] != nil
+                ),
+                record: r,
+                files: Set(names.filter { sizes[$0] != nil && owners[$0]?.count == 1 && !shelfFiles.contains($0) })
+            )
+        }
+
+        // Files of deleted books are left out: the next sync removes them.
+        let known = shelfFiles
+            .union(allRecords.flatMap { cloudFileNames($0) })
+            .union(tombstones.map(\.remoteFileName))
+        let shelfIds = Set(shelf.map(\.id))
+        let unrecorded = CloudLibrary.unrecordedFiles(files, known: known, extensionPrefix: Self.extApkCloudPrefix)
+            .filter { !shelfIds.contains($0.bookId) }
+            .map { CloudLibraryEntry(book: $0, record: nil, files: [$0.fileName]) }
+        return CloudLibrarySnapshot(state: state, cloudOnly: recorded + unrecorded)
+    }
+
+    /// Names the file of `record` can have in the cloud; the first is the one a sync downloads.
+    private func cloudFileNames(_ record: RemoteBookRecord) -> [String] {
+        let fallback = "\(record.id).\(record.ext.isEmpty ? record.format.rawValue.lowercased() : record.ext)"
+        return record.remoteFileName.isEmpty ? [fallback] : [record.remoteFileName, fallback]
+    }
+
+    /// A file without a record is treated like a new import, except that it keeps the id its name carries.
+    private func downloadUnrecordedBook(client: CloudStorageClient, book: CloudOnlyBook) async throws -> BookItem? {
+        let record = RemoteBookRecord(
+            id: book.bookId,
+            title: "",
+            author: "",
+            format: book.format,
+            contentType: .TEXT,
+            ext: (book.fileName as NSString).pathExtension.lowercased(),
+            remoteFileName: book.fileName,
+            tags: [],
+            folderPath: "",
+            hasFolderPathKey: false,
+            lastChapterIndex: 0,
+            lastCharOffset: 0,
+            lastPageIndex: 0,
+            lastReadTime: 0,
+            addedTime: 0,
+            sourceFileName: book.fileName,
+            fileSizeBytes: book.sizeBytes,
+            contentHash: "",
+            readingProgress: 0,
+            isRead: false,
+            hasStartedReading: false
+        )
+        guard var downloaded = try await downloadBook(client: client, remote: record, recorded: false) else { return nil }
+        let now = repository.resolveImportTimestampAndPruneTombstones(
+            id: downloaded.id,
+            contentHash: downloaded.contentHash,
+            sourceFileName: downloaded.sourceFileName,
+            fileSizeBytes: downloaded.fileSizeBytes
+        )
+        downloaded.addedTime = now
+        downloaded.lastReadTime = now
+        return downloaded
+    }
+
+    /// Downloads the file of `remote` and builds the shelf entry. nil if the file is not in the cloud.
+    /// - Parameter recorded: false if `remote` was made up from a file name, so that the book file knows better.
+    private func downloadBook(
+        client: CloudStorageClient,
+        remote: RemoteBookRecord,
+        recorded: Bool = true
+    ) async throws -> BookItem? {
+        let fm = FileManager.default
+        let ext = remote.ext.isEmpty ? remote.format.rawValue.lowercased() : remote.ext
+        let remoteFileName = remote.remoteFileName.isEmpty ? "\(remote.id).\(ext)" : remote.remoteFileName
+        let destURL = repository.booksDir.appendingPathComponent("\(remote.id).\(ext)")
+        let downloaded = try await client.downloadFile(
+            remotePath: "\(Self.booksSubfolder)/\(remoteFileName)",
+            destURL: destURL
+        )
+        let sizeBytes = ((try? fm.attributesOfItem(atPath: destURL.path))?[.size] as? NSNumber)?.int64Value ?? 0
+        guard downloaded && fm.fileExists(atPath: destURL.path) && sizeBytes > 0 else { return nil }
+
+        let parsed = BookParser.parseMetadataAndCover(
+            fileURL: destURL,
+            format: remote.format,
+            fallbackTitle: remote.title.isEmpty ? remote.sourceFileName : remote.title
+        )
+        var relCoverPath: String?
+        if let coverBytes = parsed.coverBytes, !coverBytes.isEmpty {
+            let relCover = "Covers/\(remote.id).img"
+            let coverURL = repository.appSupportDir.appendingPathComponent(relCover)
+            if (try? coverBytes.write(to: coverURL, options: .atomic)) != nil {
+                relCoverPath = relCover
+            }
+        }
+
+        return BookItem(
+            id: remote.id,
+            title: remote.title.isEmpty ? parsed.title : remote.title,
+            author: remote.author.isEmpty ? parsed.author : remote.author,
+            format: remote.format,
+            contentType: recorded ? remote.contentType : parsed.contentType,
+            localPath: "Books/\(remote.id).\(ext)",
+            coverPath: relCoverPath,
+            tags: remote.tags,
+            folderPath: remote.folderPath,
+            lastChapterIndex: remote.lastChapterIndex,
+            lastCharOffset: remote.lastCharOffset,
+            lastPageIndex: remote.lastPageIndex,
+            lastReadTime: remote.lastReadTime,
+            addedTime: remote.addedTime,
+            sourceFileName: remote.sourceFileName,
+            fileSizeBytes: sizeBytes,
+            contentHash: remote.contentHash.isEmpty ? repository.computeFastFingerprint(fileURL: destURL) : remote.contentHash,
+            readingProgress: remote.readingProgress,
+            isRead: remote.isRead,
+            hasStartedReading: remote.hasStartedReading
+        )
+    }
+
     func syncNow(
         config: CloudSyncConfig,
         syncBookFilesOverride: Bool? = nil,
@@ -310,56 +585,9 @@ final class CloudSyncManager {
 
         for (dlIdx, remote) in unmatchedRemoteBooks.enumerated() {
             if effectiveSyncBookFiles {
-                let safeExt = remote.ext.isEmpty ? remote.format.rawValue.lowercased() : remote.ext
-                let remoteFileName = remote.remoteFileName.isEmpty ? "\(remote.id).\(safeExt)" : remote.remoteFileName
-                let relBookPath = "Books/\(remote.id).\(safeExt)"
-                let destURL = repository.booksDir.appendingPathComponent("\(remote.id).\(safeExt)")
-
                 await onProgress("正在從雲端下載 (\(dlIdx + 1) / \(totalDownloads))：\(remote.title)…")
                 do {
-                    let downloaded = try await client.downloadFile(
-                        remotePath: "\(Self.booksSubfolder)/\(remoteFileName)",
-                        destURL: destURL
-                    )
-                    let sizeBytes = ((try? fm.attributesOfItem(atPath: destURL.path))?[.size] as? NSNumber)?.int64Value ?? 0
-                    if downloaded && fm.fileExists(atPath: destURL.path) && sizeBytes > 0 {
-                        let parsed = BookParser.parseMetadataAndCover(
-                            fileURL: destURL,
-                            format: remote.format,
-                            fallbackTitle: remote.title.isEmpty ? remote.sourceFileName : remote.title
-                        )
-
-                        var relCoverPath: String?
-                        if let coverBytes = parsed.coverBytes, !coverBytes.isEmpty {
-                            let relCover = "Covers/\(remote.id).img"
-                            let coverURL = repository.appSupportDir.appendingPathComponent(relCover)
-                            if (try? coverBytes.write(to: coverURL, options: .atomic)) != nil {
-                                relCoverPath = relCover
-                            }
-                        }
-
-                        let newLocal = BookItem(
-                            id: remote.id,
-                            title: remote.title.isEmpty ? parsed.title : remote.title,
-                            author: remote.author.isEmpty ? parsed.author : remote.author,
-                            format: remote.format,
-                            contentType: remote.contentType,
-                            localPath: relBookPath,
-                            coverPath: relCoverPath,
-                            tags: remote.tags,
-                            folderPath: remote.folderPath,
-                            lastChapterIndex: remote.lastChapterIndex,
-                            lastCharOffset: remote.lastCharOffset,
-                            lastPageIndex: remote.lastPageIndex,
-                            lastReadTime: remote.lastReadTime,
-                            addedTime: remote.addedTime,
-                            sourceFileName: remote.sourceFileName,
-                            fileSizeBytes: sizeBytes,
-                            contentHash: remote.contentHash.isEmpty ? repository.computeFastFingerprint(fileURL: destURL) : remote.contentHash,
-                            readingProgress: remote.readingProgress,
-                            isRead: remote.isRead,
-                            hasStartedReading: remote.hasStartedReading
-                        )
+                    if let newLocal = try await downloadBook(client: client, remote: remote) {
                         mergedBooks.append(newLocal)
                         downloadedBooks += 1
                     } else {
@@ -545,7 +773,7 @@ final class CloudSyncManager {
             contentType: "application/json; charset=utf-8"
         )
 
-        // Step G2: Delete removed book files, orphaned book files & uninstalled extension APKs from cloud storage
+        // Step G2: Delete files of books the user deleted & uninstalled extension APKs from cloud storage
         if effectiveSyncBookFiles {
             var expectedLiveBookFiles: Set<String> = []
             for r in allRemoteRecords {
@@ -563,16 +791,12 @@ final class CloudSyncManager {
 
             let filesToDeleteFromCloud: [String]
             if remoteListSucceeded {
-                let explicitExisting = explicitRemoteFilesToDelete
-                    .subtracting(expectedLiveBookFiles)
-                    .filter { remoteBookFileSet.contains($0) }
-                let orphanedBooks: [String] = (remoteJson != nil)
-                    ? remoteBookFileSet.filter { name in
-                        !name.hasPrefix(Self.extApkCloudPrefix) && !expectedLiveBookFiles.contains(name)
-                    }
-                    : []
-                let uninstalledExts = uninstalledExtApkFiles.filter { remoteBookFileSet.contains($0) }
-                filesToDeleteFromCloud = Set(explicitExisting).union(orphanedBooks).union(uninstalledExts).sorted()
+                filesToDeleteFromCloud = CloudLibrary.filesToDelete(
+                    deletedBooks: explicitRemoteFilesToDelete,
+                    live: expectedLiveBookFiles,
+                    uninstalledExtensions: uninstalledExtApkFiles,
+                    existing: remoteBookFileSet
+                )
             } else {
                 var killedNames: Set<String> = []
                 for killed in killedRemoteBooks {
