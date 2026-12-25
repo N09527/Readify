@@ -14,6 +14,8 @@ struct ContentView: View {
     @State private var books: [BookItem] = []
     @State private var savedFolders: Set<String> = []
     @State private var currentBookshelfFolder: String = ""
+    @State private var shelfSource: ShelfSource = .all
+    @StateObject private var shelfCloudLibrary = ShelfCloudLibrary(repository: AppRepository.shared)
     @State private var settings = ReaderSettings()
     @State private var activeBook: BookItem?
     @State private var tabs = TopTabState()
@@ -257,9 +259,16 @@ struct ContentView: View {
                 refreshSyncConfig()
             }
         }
+        .onChange(of: syncConfig) { updated in
+            if shelfCloudLibrary.use(updated) {
+                refreshShelfCloudLibraryIfVisible()
+            }
+        }
         .onChange(of: syncCoordinator.lastCompletedVersion) { _ in
             reloadShelfState()
             refreshSyncConfig()
+            // A sync can put listed books on the shelf.
+            refreshShelfCloudLibraryIfVisible()
             if syncCoordinator.lastSettingsUpdatedFromRemote {
                 settings = repository.loadSettings()
             }
@@ -330,7 +339,10 @@ struct ContentView: View {
 
     private var mainTabs: some View {
         TabView(selection: Binding(get: { tabs.selected }, set: { selectTab($0) })) {
-            tabPage(.shelf) { bookshelfPage }
+            tabPage(.shelf) {
+                bookshelfPage
+                    .onAppear { refreshShelfCloudLibrary() }
+            }
             tabPage(.reading) {
                 ReadingTabScreen(
                     book: findLatestUnfinishedBook(books),
@@ -388,6 +400,52 @@ struct ContentView: View {
         let latest = repository.loadCloudSyncConfig()
         if latest != syncConfig {
             syncConfig = latest
+        }
+    }
+
+    // MARK: - Cloud library on the shelf
+
+    private func refreshShelfCloudLibrary() {
+        Task { await shelfCloudLibrary.refreshInBackground() }
+    }
+
+    /// Entering the shelf reads the list anyway.
+    private func refreshShelfCloudLibraryIfVisible() {
+        if tabs.selected == .shelf && !isCoveringTabs {
+            refreshShelfCloudLibrary()
+        }
+    }
+
+    private func retrieveCloudBook(_ book: CloudOnlyBook) {
+        runShelfCloudAction("正在取回「\(book.title)」…") { library in
+            await library.retrieve(book)
+            reloadShelfState()
+            if !library.state.isError {
+                syncCoordinator.enqueueAutoSyncIfConfigured()
+            }
+        }
+    }
+
+    /// Call only after the user has confirmed.
+    private func deleteCloudBook(_ book: CloudOnlyBook) {
+        runShelfCloudAction("正在刪除雲端的「\(book.title)」…") { library in
+            await library.confirmDelete(book)
+        }
+    }
+
+    /// Runs outside the shelf, so that leaving it does not interrupt a download or a deletion.
+    private func runShelfCloudAction(
+        _ startMessage: String,
+        action: @escaping @MainActor (CloudLibraryModel) async -> Void
+    ) {
+        let library = shelfCloudLibrary.model
+        guard library.state.busy == nil else { return }
+        // Only the cloud tab shows the state of the library itself.
+        let useBanner = shelfSource != .cloud
+        Task { @MainActor in
+            if useBanner { importStatus = startMessage }
+            await action(library)
+            if useBanner { importStatus = library.state.message }
         }
     }
 
@@ -526,6 +584,24 @@ struct ContentView: View {
             },
             onOpenExtensions: {
                 showExtensionsHub = true
+            },
+            shelfSource: shelfSource,
+            onShelfSourceChange: { shelfSource = $0 },
+            cloudLibrary: shelfCloudLibrary.model,
+            onRefreshCloudLibrary: {
+                let library = shelfCloudLibrary.model
+                Task { await library.refresh() }
+            },
+            onRetrieveCloudBook: retrieveCloudBook,
+            onDeleteCloudBook: deleteCloudBook,
+            continueReadingPosition: { book in
+                continueReadingPosition(
+                    book,
+                    pdfReflowMode: settings.pdfReflowMode,
+                    onlineChapterName: book.format == .ONLINE
+                        ? OnlineLibraryStore.shared.getWorkByBookId(book.id)?.nextChapterToRead()?.name
+                        : nil
+                )
             }
         )
     }

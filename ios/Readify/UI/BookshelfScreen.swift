@@ -70,8 +70,17 @@ struct BookshelfScreen: View {
     let onAppThemeChange: (AppThemeMode, Bool) -> Void
     let onOpenCloudSync: () -> Void
     let onOpenExtensions: () -> Void
+    let shelfSource: ShelfSource
+    let onShelfSourceChange: (ShelfSource) -> Void
+    @ObservedObject var cloudLibrary: CloudLibraryModel
+    let onRefreshCloudLibrary: () -> Void
+    let onRetrieveCloudBook: (CloudOnlyBook) -> Void
+    /// Called after the user has confirmed the deletion.
+    let onDeleteCloudBook: (CloudOnlyBook) -> Void
+    let continueReadingPosition: (BookItem) -> String
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var isGridView = true
@@ -264,6 +273,34 @@ struct BookshelfScreen: View {
         }
     }
 
+    private var isCloudOnly: Bool { shelfSource == .cloud }
+
+    /// Too low for a fixed header, e.g. a phone held sideways: the header then scrolls with the books.
+    private var isLowScreen: Bool { verticalSizeClass == .compact }
+
+    private var canUseCloud: Bool { cloudLibrary.state.busy == nil && !isSelectionMode }
+
+    private var visibleCloudBooks: [CloudOnlyBook] {
+        ShelfSources.visibleCloudBooks(
+            source: shelfSource,
+            cloudBooks: cloudLibrary.state.books ?? [],
+            localIds: Set(books.map(\.id)),
+            hasTagFilter: !selectedTags.isEmpty,
+            query: trimmedQuery
+        )
+    }
+
+    private var shelfEntries: [ShelfEntry] {
+        ShelfSources.merge(
+            source: shelfSource,
+            localBooks: isCloudOnly ? [] : visibleBooks,
+            cloudBooks: visibleCloudBooks,
+            sortField: sortField,
+            ascending: sortAscending,
+            finishedLast: selectedStatus == .ALL
+        )
+    }
+
     private var allVisibleSelected: Bool {
         !visibleBooks.isEmpty && visibleBooks.allSatisfy { selectedBookIds.contains($0.id) }
     }
@@ -295,35 +332,13 @@ struct BookshelfScreen: View {
                     importStatusBanner(msg)
                 }
 
-                if !normalizedCurrentFolder.isEmpty {
-                    folderBreadcrumbBar
+                if !isLowScreen {
+                    shelfHeader
                 }
 
-                consolidatedFilterStrip
-
-                if !allAvailableTags.isEmpty {
-                    tagFilterDrawerBar
-                }
-
-                if visibleFolders.isEmpty && visibleBooks.isEmpty {
-                    ZStack {
-                        Color.clear
-                            .contentShape(Rectangle())
-                            .onLongPressGesture(minimumDuration: 0.45) {
-                                if !isSelectionMode {
-                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                    showEmptySpaceMenu = true
-                                }
-                            }
-                        emptyShelfView
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if isGridView {
-                    gridShelfContent
-                } else {
-                    listShelfContent
-                }
+                shelfContent
             }
+            .cloudDeleteConfirmation(cloudLibrary, onConfirm: onDeleteCloudBook)
 
             if !isSelectionMode {
                 floatingImportButton
@@ -546,6 +561,94 @@ struct BookshelfScreen: View {
         }
     }
 
+    // MARK: - Shelf Header & Content
+
+    /// Everything between the title bar and the books.
+    private var shelfHeader: some View {
+        let p = palette
+        return VStack(spacing: 6) {
+            if let book = findLatestUnfinishedBook(books) {
+                ContinueReadingCard(
+                    book: book,
+                    position: continueReadingPosition(book),
+                    coverURL: repository.resolveCoverFileURL(book),
+                    palette: p,
+                    onContinue: { onOpenBook(book) }
+                )
+                .padding(.horizontal, 16)
+            }
+
+            ShelfSourceTabs(selected: shelfSource, palette: p) { source in
+                // Only books on this device can be selected.
+                if source == .cloud { exitSelectionMode() }
+                onShelfSourceChange(source)
+            }
+            .padding(.horizontal, 16)
+
+            if isCloudOnly {
+                CloudShelfStatusRow(state: cloudLibrary.state, palette: p, onRetry: onRefreshCloudLibrary)
+                    .padding(.horizontal, 16)
+            } else {
+                if !normalizedCurrentFolder.isEmpty {
+                    folderBreadcrumbBar
+                }
+
+                consolidatedFilterStrip
+
+                if !allAvailableTags.isEmpty {
+                    tagFilterDrawerBar
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var shelfContent: some View {
+        let folders = isCloudOnly ? [] : visibleFolders
+        let entries = shelfEntries
+        if !folders.isEmpty || !entries.isEmpty {
+            if isGridView {
+                gridShelfContent(folders: folders, entries: entries)
+            } else {
+                listShelfContent(folders: folders, entries: entries)
+            }
+        } else if isLowScreen {
+            ScrollView {
+                shelfHeader
+                emptyContent
+            }
+        } else {
+            ZStack {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onLongPressGesture(minimumDuration: 0.45, perform: openEmptySpaceMenu)
+                emptyContent
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    @ViewBuilder
+    private var emptyContent: some View {
+        if !isCloudOnly {
+            emptyShelfView
+        } else if cloudLibrary.state.books != nil {
+            ReadifyEmptyStateView(
+                systemImage: "icloud",
+                title: trimmedQuery.isEmpty ? "目前沒有只存在雲端的書。" : "找不到符合「\(trimmedQuery)」的雲端書",
+                eInkMode: eInkMode,
+                palette: palette
+            )
+        }
+        // Until the list has been read, the status row says why there is nothing here.
+    }
+
+    private func openEmptySpaceMenu() {
+        guard !isSelectionMode && !isCloudOnly else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        showEmptySpaceMenu = true
+    }
+
     // MARK: - Top Header & Sub-bars
 
     @ViewBuilder
@@ -596,6 +699,9 @@ struct BookshelfScreen: View {
             .padding(.bottom, 4)
         } else {
             let countText: String = {
+                if isCloudOnly {
+                    return cloudLibrary.state.books == nil ? "雲端" : "雲端 \(visibleCloudBooks.count) 本"
+                }
                 if !normalizedCurrentFolder.isEmpty {
                     return "📁 \(FolderPaths.nameOf(normalizedCurrentFolder)) · \(visibleBooks.count) 本"
                 }
@@ -674,7 +780,7 @@ struct BookshelfScreen: View {
                             isGridView.toggle()
                         }
 
-                        if !books.isEmpty {
+                        if !books.isEmpty && !isCloudOnly {
                             HeaderIconButton(
                                 systemImage: "checkmark.circle",
                                 accessibilityTitle: "批次選取管理",
@@ -712,7 +818,7 @@ struct BookshelfScreen: View {
                     Label("清單卡片檢視", systemImage: !isGridView ? "checkmark" : "list.bullet")
                 }
 
-                if !books.isEmpty {
+                if !books.isEmpty && !isCloudOnly {
                     Button {
                         isSelectionMode = true
                         selectedBookIds = []
@@ -1009,26 +1115,24 @@ struct BookshelfScreen: View {
 
     // MARK: - Grid & List Content
 
-    private var gridShelfContent: some View {
+    private func gridShelfContent(folders: [ShelfFolderEntry], entries: [ShelfEntry]) -> some View {
         GeometryReader { geo in
             ZStack(alignment: .top) {
                 ScrollView {
+                    if isLowScreen {
+                        shelfHeader
+                    }
                     ZStack(alignment: .top) {
                         Color.clear
                             .frame(maxWidth: .infinity, minHeight: max(1, geo.size.height))
                             .contentShape(Rectangle())
-                            .onLongPressGesture(minimumDuration: 0.45) {
-                                if !isSelectionMode {
-                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                    showEmptySpaceMenu = true
-                                }
-                            }
+                            .onLongPressGesture(minimumDuration: 0.45, perform: openEmptySpaceMenu)
 
                         LazyVGrid(
                             columns: [GridItem(.adaptive(minimum: coverSize.minWidth), spacing: coverSize.gridSpacing)],
                             spacing: coverSize.gridSpacing + 4
                         ) {
-                            ForEach(visibleFolders) { folder in
+                            ForEach(folders) { folder in
                                 FolderGridCardView(
                                     folder: folder,
                                     repository: repository,
@@ -1046,28 +1150,19 @@ struct BookshelfScreen: View {
                                 }
                             }
 
-                            ForEach(visibleBooks) { book in
-                                let selected = selectedBookIds.contains(book.id)
-                                let folderHint: String? = (!trimmedQuery.isEmpty && book.folderPath != normalizedCurrentFolder && !book.folderPath.isEmpty)
-                                    ? "📁 \(book.folderPath) · \(book.author.isEmpty ? "未知作者" : book.author)"
-                                    : nil
-                                BookGridCardView(
-                                    book: book,
-                                    subtitleOverride: folderHint,
-                                    coverURL: repository.resolveCoverFileURL(book),
-                                    coverSize: coverSize,
-                                    eInkMode: eInkMode,
-                                    palette: palette,
-                                    isSelectionMode: isSelectionMode,
-                                    isSelected: selected,
-                                    onTap: {
-                                        if isSelectionMode { toggleSelection(book.id) }
-                                        else { onOpenBook(book) }
-                                    },
-                                    onMoreTap: { editingBook = book }
-                                )
-                                .contextMenu {
-                                    bookContextMenuItems(for: book)
+                            ForEach(entries) { entry in
+                                switch entry {
+                                case .local(let book):
+                                    localGridCard(book)
+                                case .cloud(let book):
+                                    CloudBookGridCard(
+                                        book: book,
+                                        coverSize: coverSize,
+                                        palette: palette,
+                                        enabled: canUseCloud,
+                                        onRetrieve: { onRetrieveCloudBook(book) },
+                                        onDelete: { cloudLibrary.askDelete(book) }
+                                    )
                                 }
                             }
                         }
@@ -1102,26 +1197,24 @@ struct BookshelfScreen: View {
         }
     }
 
-    private var listShelfContent: some View {
+    private func listShelfContent(folders: [ShelfFolderEntry], entries: [ShelfEntry]) -> some View {
         let columns: [GridItem] = horizontalSizeClass == .regular
             ? [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
             : [GridItem(.flexible(), spacing: 10)]
 
         return GeometryReader { geo in
             ScrollView {
+                if isLowScreen {
+                    shelfHeader
+                }
                 ZStack(alignment: .top) {
                     Color.clear
                         .frame(maxWidth: .infinity, minHeight: max(1, geo.size.height))
                         .contentShape(Rectangle())
-                        .onLongPressGesture(minimumDuration: 0.45) {
-                            if !isSelectionMode {
-                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                showEmptySpaceMenu = true
-                            }
-                        }
+                        .onLongPressGesture(minimumDuration: 0.45, perform: openEmptySpaceMenu)
 
                     LazyVGrid(columns: columns, spacing: 11) {
-                        ForEach(visibleFolders) { folder in
+                        ForEach(folders) { folder in
                             FolderListRowView(
                                 folder: folder,
                                 repository: repository,
@@ -1138,24 +1231,18 @@ struct BookshelfScreen: View {
                             }
                         }
 
-                        ForEach(visibleBooks) { book in
-                            let selected = selectedBookIds.contains(book.id)
-                            BookListRowView(
-                                book: book,
-                                showFolderBadge: !trimmedQuery.isEmpty && book.folderPath != normalizedCurrentFolder,
-                                coverURL: repository.resolveCoverFileURL(book),
-                                eInkMode: eInkMode,
-                                palette: palette,
-                                isSelectionMode: isSelectionMode,
-                                isSelected: selected,
-                                onTap: {
-                                    if isSelectionMode { toggleSelection(book.id) }
-                                    else { onOpenBook(book) }
-                                },
-                                onMoreTap: { editingBook = book }
-                            )
-                            .contextMenu {
-                                bookContextMenuItems(for: book)
+                        ForEach(entries) { entry in
+                            switch entry {
+                            case .local(let book):
+                                localListRow(book)
+                            case .cloud(let book):
+                                CloudBookListRow(
+                                    book: book,
+                                    palette: palette,
+                                    enabled: canUseCloud,
+                                    onRetrieve: { onRetrieveCloudBook(book) },
+                                    onDelete: { cloudLibrary.askDelete(book) }
+                                )
                             }
                         }
                     }
@@ -1164,6 +1251,52 @@ struct BookshelfScreen: View {
                     .padding(.bottom, 96)
                 }
             }
+        }
+    }
+
+    private func localGridCard(_ book: BookItem) -> some View {
+        let selected = selectedBookIds.contains(book.id)
+        let folderHint: String? = (!trimmedQuery.isEmpty && book.folderPath != normalizedCurrentFolder && !book.folderPath.isEmpty)
+            ? "📁 \(book.folderPath) · \(book.author.isEmpty ? "未知作者" : book.author)"
+            : nil
+        return BookGridCardView(
+            book: book,
+            subtitleOverride: folderHint,
+            coverURL: repository.resolveCoverFileURL(book),
+            coverSize: coverSize,
+            eInkMode: eInkMode,
+            palette: palette,
+            isSelectionMode: isSelectionMode,
+            isSelected: selected,
+            onTap: {
+                if isSelectionMode { toggleSelection(book.id) }
+                else { onOpenBook(book) }
+            },
+            onMoreTap: { editingBook = book }
+        )
+        .contextMenu {
+            bookContextMenuItems(for: book)
+        }
+    }
+
+    private func localListRow(_ book: BookItem) -> some View {
+        let selected = selectedBookIds.contains(book.id)
+        return BookListRowView(
+            book: book,
+            showFolderBadge: !trimmedQuery.isEmpty && book.folderPath != normalizedCurrentFolder,
+            coverURL: repository.resolveCoverFileURL(book),
+            eInkMode: eInkMode,
+            palette: palette,
+            isSelectionMode: isSelectionMode,
+            isSelected: selected,
+            onTap: {
+                if isSelectionMode { toggleSelection(book.id) }
+                else { onOpenBook(book) }
+            },
+            onMoreTap: { editingBook = book }
+        )
+        .contextMenu {
+            bookContextMenuItems(for: book)
         }
     }
 
