@@ -131,8 +131,6 @@ fun BookshelfScreen(
     onImportFilesClick: () -> Unit,
     onImportFolderClick: () -> Unit,
     onOpenBook: (BookItem) -> Unit,
-    onOpenExtensionsHub: () -> Unit,
-    onOpenCloudSync: () -> Unit,
     onUpdateSettings: (ReaderSettings) -> Unit,
     onCreateFolder: (String) -> Unit,
     onRenameFolder: (oldPath: String, newName: String) -> Unit,
@@ -334,18 +332,7 @@ fun BookshelfScreen(
 
     // Fixed SEPIA lock bug: explicitly picking Light / Dark / System always updates cleanly
     fun applyAppThemeMode(mode: AppThemeMode) {
-        val syncedReaderTheme = when (mode) {
-            AppThemeMode.SYSTEM -> ReaderTheme.SYSTEM
-            AppThemeMode.LIGHT -> ReaderTheme.DAY
-            AppThemeMode.DARK -> ReaderTheme.NIGHT
-        }
-        onUpdateSettings(
-            settings.copy(
-                eInkMode = false,
-                appThemeMode = mode,
-                theme = syncedReaderTheme
-            )
-        )
+        onUpdateSettings(applyAppThemeChangeToSettings(settings, mode, newEInk = false))
     }
 
     var wheelZoomCooldownMs by remember { mutableLongStateOf(0L) }
@@ -390,8 +377,6 @@ fun BookshelfScreen(
                         if (isCloudOnly) onShelfSourceChange(ShelfSource.ALL)
                         onNavigateFolder(path)
                     },
-                    onOpenExtensionsHub = onOpenExtensionsHub,
-                    onOpenCloudSync = onOpenCloudSync,
                     onRenameFolder = { path ->
                         folderToRename = path
                         renameFolderInput = FolderPaths.nameOf(path)
@@ -399,7 +384,7 @@ fun BookshelfScreen(
                     onMoveFolder = { path -> folderToMove = path },
                     onDeleteFolder = { path -> folderToDelete = path },
                     onApplyAppTheme = ::applyAppThemeMode,
-                    onToggleEInk = { onUpdateSettings(settings.copy(eInkMode = !settings.eInkMode)) },
+                    onToggleEInk = { onUpdateSettings(applyAppThemeChangeToSettings(settings, settings.appThemeMode, !settings.eInkMode)) },
                     modifier = Modifier.width(216.dp).fillMaxHeight()
                 )
                 VerticalDivider(
@@ -805,22 +790,6 @@ fun BookshelfScreen(
                                 }
 
                                 ReadifyTooltipIconButton(
-                                    tooltip = "擴充來源中心",
-                                    onClick = onOpenExtensionsHub,
-                                    size = 34.dp
-                                ) {
-                                    Icon(Icons.Default.Extension, contentDescription = "擴充來源")
-                                }
-
-                                ReadifyTooltipIconButton(
-                                    tooltip = "雲端同步與備份",
-                                    onClick = onOpenCloudSync,
-                                    size = 34.dp
-                                ) {
-                                    Icon(Icons.Default.CloudSync, contentDescription = "雲端與備份")
-                                }
-
-                                ReadifyTooltipIconButton(
                                     tooltip = "版面、排序與外觀設定",
                                     onClick = { showShelfDisplayDialog = true },
                                     size = 34.dp
@@ -1107,7 +1076,7 @@ fun BookshelfScreen(
                                 text = if (hasActiveFilter) {
                                     "請嘗試放寬關鍵字、閱讀狀態或 #標籤篩選條件。"
                                 } else {
-                                    "直接將 EPUB / TXT / PDF / CBZ / CBR / MOBI / AZW3 檔案或資料夾拖曳進視窗即可匯入，也可前往「擴充來源中心」探索線上作品或透過「雲端同步」還原書庫。"
+                                    "直接將 EPUB / TXT / PDF / CBZ / CBR / MOBI / AZW3 檔案或資料夾拖曳進視窗即可匯入，也可前往上方「書房」探索擴充來源或透過雲端同步／備份還原書庫。"
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1135,14 +1104,6 @@ fun BookshelfScreen(
                                         Spacer(Modifier.width(4.dp))
                                         Text("選擇書籍匯入")
                                     }
-                                    OutlinedButton(
-                                        onClick = onOpenExtensionsHub,
-                                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
-                                    ) { Text("探索擴充來源") }
-                                    OutlinedButton(
-                                        onClick = onOpenCloudSync,
-                                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
-                                    ) { Text("雲端同步 / 還原") }
                                 }
                             }
                         }
@@ -1419,7 +1380,7 @@ fun BookshelfScreen(
                 }
                 FilterChip(
                     selected = settings.eInkMode,
-                    onClick = { onUpdateSettings(settings.copy(eInkMode = !settings.eInkMode)) },
+                    onClick = { onUpdateSettings(applyAppThemeChangeToSettings(settings, settings.appThemeMode, !settings.eInkMode)) },
                     label = { Text("電子紙 (E-Ink)", fontSize = 12.sp) }
                 )
             }
@@ -1709,8 +1670,6 @@ private fun DesktopShelfSidebar(
     currentFolder: String,
     settings: ReaderSettings,
     onNavigateFolder: (String) -> Unit,
-    onOpenExtensionsHub: () -> Unit,
-    onOpenCloudSync: () -> Unit,
     onRenameFolder: (String) -> Unit,
     onMoveFolder: (String) -> Unit,
     onDeleteFolder: (String) -> Unit,
@@ -1777,18 +1736,6 @@ private fun DesktopShelfSidebar(
                     badge = totalBookCount.toString(),
                     selected = true,
                     onClick = { if (currentFolder.isNotEmpty()) onNavigateFolder("") }
-                )
-                SidebarNavButton(
-                    icon = Icons.Default.Extension,
-                    label = "擴充來源中心",
-                    selected = false,
-                    onClick = onOpenExtensionsHub
-                )
-                SidebarNavButton(
-                    icon = Icons.Default.CloudSync,
-                    label = "雲端同步與備份",
-                    selected = false,
-                    onClick = onOpenCloudSync
                 )
             }
 

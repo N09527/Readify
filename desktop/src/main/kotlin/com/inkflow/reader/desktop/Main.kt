@@ -41,6 +41,7 @@ import com.inkflow.reader.sync.CloudLibraryModel
 import com.inkflow.reader.sync.CloudSyncConfig
 import com.inkflow.reader.sync.CloudSyncCoordinator
 import com.inkflow.reader.sync.CloudSyncManager
+import com.inkflow.reader.sync.OAuthPkceHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -129,6 +130,9 @@ fun main(args: Array<String>) {
         var activeOnlineWork by remember { mutableStateOf<OnlineWorkRecord?>(null) }
         var activeOnlineReader by remember { mutableStateOf<Triple<OnlineWorkRecord, OnlineChapterRecord, Int>?>(null) }
         var topTab by remember { mutableStateOf(DesktopTopTab.SHELF) }
+        var studySubPage by remember { mutableStateOf<StudySubPage>(StudySubPage.Home) }
+        var studyLaunchNonce by remember { mutableIntStateOf(0) }
+        var studyLaunchRequest by remember { mutableStateOf<StudyLaunchRequest?>(null) }
         var shelfSource by remember { mutableStateOf(ShelfSource.ALL) }
         var syncConfig by remember { mutableStateOf(repository.loadCloudSyncConfig()) }
         val storageNotices by StorageHealth.notices.collectAsState()
@@ -356,10 +360,19 @@ fun main(args: Array<String>) {
                 )
             ) {
                 DesktopBackAction.CLOSE_CLOUD_SYNC -> {
-                    showCloudSync = false
-                    reloadShelfState()
-                    settings = repository.loadSettings()
-                    refreshOpenReadersFromDisk()
+                    val backSub = resolveStudyBackTarget(studySubPage)
+                    if (backSub != null) {
+                        if (studySubPage is StudySubPage.Provider) {
+                            OAuthPkceHelper.cancelActiveSession()
+                        }
+                        studySubPage = backSub
+                    } else {
+                        OAuthPkceHelper.cancelActiveSession()
+                        showCloudSync = false
+                        reloadShelfState()
+                        settings = repository.loadSettings()
+                        refreshOpenReadersFromDisk()
+                    }
                     true
                 }
                 DesktopBackAction.CLOSE_ONLINE_READER -> {
@@ -389,6 +402,17 @@ fun main(args: Array<String>) {
                     true
                 }
                 DesktopBackAction.RETURN_TO_SHELF_TAB -> {
+                    if (topTab == DesktopTopTab.STUDY) {
+                        val backSub = resolveStudyBackTarget(studySubPage)
+                        if (backSub != null) {
+                            if (studySubPage is StudySubPage.Provider) {
+                                OAuthPkceHelper.cancelActiveSession()
+                            }
+                            studySubPage = backSub
+                            return true
+                        }
+                        OAuthPkceHelper.cancelActiveSession()
+                    }
                     resolveDesktopBackTargetOnRoot(topTab)?.let { target ->
                         topTab = target
                         reloadShelfState()
@@ -534,8 +558,27 @@ fun main(args: Array<String>) {
                         val animationsEnabled = LocalAnimationsEnabled.current
                         val openSyncSettingsFromStrip: () -> Unit = {
                             syncConfig = repository.loadCloudSyncConfig()
-                            // DP1 暫時指向：先連現行 DesktopTopRoute.CloudSync 路由；DP3 StudyScreen 完成後改指向書房頁。
-                            showCloudSync = true
+                            studySubPage = StudySubPage.Home
+                            studyLaunchNonce += 1
+                            studyLaunchRequest = StudyLaunchRequest(
+                                destination = StudyDestination.SYNC_SETTINGS,
+                                nonce = studyLaunchNonce,
+                            )
+                            val inOverlay = hasActiveDesktopOverlay(
+                                showCloudSync = false,
+                                hasActiveOnlineReader = curOnlineReader != null,
+                                hasActiveOnlineWork = curOnlineWork != null,
+                                hasActiveBrowseSource = curBrowseSource != null,
+                                showExtensionsHub = showExtensionsHub,
+                                hasActiveBook = curBook != null,
+                            )
+                            if (inOverlay) {
+                                // Overlay mode preserves the underlying reader / hub route so Back returns cleanly.
+                                showCloudSync = true
+                            } else {
+                                showCloudSync = false
+                                topTab = DesktopTopTab.STUDY
+                            }
                         }
                         val handleToggleAutoSyncFromStrip: (Boolean) -> Unit = { enabled ->
                             val latest = repository.loadCloudSyncConfig()
@@ -583,17 +626,32 @@ fun main(args: Array<String>) {
                                 }
                                 DesktopTopTab.STUDY -> {
                                     syncConfig = repository.loadCloudSyncConfig()
+                                    if (topTab != DesktopTopTab.STUDY) {
+                                        studySubPage = StudySubPage.Home
+                                    }
                                     topTab = DesktopTopTab.STUDY
                                 }
                             }
                         }
-                        val renderCloudSyncPlaceholder: @Composable (Boolean) -> Unit = { isOverlay ->
-                            CloudSyncScreen(
+                        val renderStudyScreen: @Composable (Boolean) -> Unit = { isOverlay ->
+                            StudyScreen(
                                 repository = repository,
                                 syncManager = syncManager,
+                                syncCoordinator = syncCoordinator,
+                                syncConfig = syncConfig,
+                                onConfigChanged = { syncConfig = it },
+                                cloudLibrary = shelfCloudLibrary,
+                                extensionManager = extensionManager,
+                                settings = settings,
+                                onUpdateSettings = ::updateAndSaveSettings,
+                                onOpenExtensionsHub = {
+                                    if (isOverlay) showCloudSync = false
+                                    showExtensionsHub = true
+                                },
                                 onBack = {
                                     reloadShelfState()
                                     settings = repository.loadSettings()
+                                    studySubPage = StudySubPage.Home
                                     if (isOverlay) {
                                         showCloudSync = false
                                         refreshOpenReadersFromDisk()
@@ -604,7 +662,11 @@ fun main(args: Array<String>) {
                                 onDataRestoredOrSynced = {
                                     reloadShelfState()
                                     settings = repository.loadSettings()
-                                }
+                                },
+                                subPage = studySubPage,
+                                onSubPageChange = { studySubPage = it },
+                                launchRequest = studyLaunchRequest,
+                                isSyncSettingsOverlay = isOverlay,
                             )
                         }
                         val renderDesktopRoute: @Composable (DesktopTopRoute) -> Unit = { route ->
@@ -712,9 +774,9 @@ fun main(args: Array<String>) {
                                     )
                                 }
 
-                                DesktopTopRoute.CloudSync -> renderCloudSyncPlaceholder(true)
+                                DesktopTopRoute.CloudSync -> renderStudyScreen(true)
 
-                                DesktopTopRoute.Study -> renderCloudSyncPlaceholder(false)
+                                DesktopTopRoute.Study -> renderStudyScreen(false)
 
                                 DesktopTopRoute.ReadingEmpty -> {
                                     DesktopReadingEmptyTabScreen(
@@ -751,8 +813,6 @@ fun main(args: Array<String>) {
                                             }
                                         },
                                         onOpenBook = ::openShelfBook,
-                                        onOpenExtensionsHub = { showExtensionsHub = true },
-                                        onOpenCloudSync = { showCloudSync = true },
                                         onUpdateSettings = ::updateAndSaveSettings,
                                         onCreateFolder = { path ->
                                             repository.createFolder(path)

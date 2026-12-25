@@ -439,7 +439,7 @@ fun SyncStatusStrip(
                     }
 
                     if (onOpenSyncSettings != null) {
-                        // DP1 暫時指向：先連現行 DesktopTopRoute.CloudSync 路由；DP3 StudyScreen 完成後改指向書房頁。
+                        // 前往書房頁的同步設定區塊（DP3 StudyScreen）
                         OutlinedButton(
                             onClick = {
                                 expanded = false
