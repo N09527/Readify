@@ -30,6 +30,7 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.inkflow.reader.data.AppRepository
 import com.inkflow.reader.data.ReadingProgressSaver
+import com.inkflow.reader.data.StorageHealth
 import com.inkflow.reader.desktop.ui.*
 import com.inkflow.reader.desktop.ui.extensions.ExtensionsHubScreen
 import com.inkflow.reader.desktop.ui.extensions.OnlineWorkScreen
@@ -54,22 +55,6 @@ import java.awt.dnd.DropTargetEvent
 import java.io.File
 import javax.swing.SwingUtilities
 import javax.swing.UIManager
-
-private sealed interface DesktopTopRoute {
-    data class OnlineReader(
-        val work: OnlineWorkRecord,
-        val chapter: OnlineChapterRecord,
-        val initialPage: Int
-    ) : DesktopTopRoute
-
-    data class LocalVisualReader(val book: BookItem) : DesktopTopRoute
-    data class LocalTextReader(val book: BookItem) : DesktopTopRoute
-    data class OnlineWorkDetail(val work: OnlineWorkRecord) : DesktopTopRoute
-    data class BrowseSource(val source: DesktopCatalogueSource) : DesktopTopRoute
-    data object ExtensionsHub : DesktopTopRoute
-    data object CloudSync : DesktopTopRoute
-    data object Bookshelf : DesktopTopRoute
-}
 
 fun main(args: Array<String>) {
     runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
@@ -141,6 +126,9 @@ fun main(args: Array<String>) {
         var activeBrowseSource by remember { mutableStateOf<DesktopCatalogueSource?>(null) }
         var activeOnlineWork by remember { mutableStateOf<OnlineWorkRecord?>(null) }
         var activeOnlineReader by remember { mutableStateOf<Triple<OnlineWorkRecord, OnlineChapterRecord, Int>?>(null) }
+        var topTab by remember { mutableStateOf(DesktopTopTab.SHELF) }
+        var syncConfig by remember { mutableStateOf(repository.loadCloudSyncConfig()) }
+        val storageNotices by StorageHealth.notices.collectAsState()
 
         var isImporting by remember { mutableStateOf(false) }
         var statusBanner by remember { mutableStateOf<String?>(null) }
@@ -151,9 +139,28 @@ fun main(args: Array<String>) {
             ReadingProgressSaver.flush()
             books = repository.loadBooks()
             savedFolders = repository.loadSavedFolders()
+            syncConfig = repository.loadCloudSyncConfig()
+        }
+
+        fun refreshOpenReadersFromDisk() {
+            activeBook?.let { cur ->
+                repository.loadBooks().find { it.id == cur.id }?.let { fresh ->
+                    activeBook = fresh
+                }
+            }
+            activeOnlineReader?.let { cur ->
+                val freshWork = onlineRepository.getWork(cur.first.workKey)
+                if (freshWork != null) {
+                    val freshPg = freshWork.chapterProgress[cur.second.url]?.lastPageRead ?: cur.third
+                    activeOnlineReader = Triple(freshWork, cur.second, freshPg)
+                }
+            }
         }
 
         val bgSyncState by syncCoordinator.state.collectAsState()
+        LaunchedEffect(bgSyncState.isSyncing) {
+            syncConfig = repository.loadCloudSyncConfig()
+        }
         var observedSyncCompletion by remember { mutableIntStateOf(bgSyncState.lastCompletedVersion) }
         LaunchedEffect(bgSyncState.lastCompletedVersion) {
             if (bgSyncState.lastCompletedVersion != observedSyncCompletion) {
@@ -168,7 +175,8 @@ fun main(args: Array<String>) {
                     }
                 }
                 if (!bgSyncState.lastTriggerWasSilentSettings &&
-                    !isImporting && !showCloudSync && activeBook == null && activeOnlineReader == null
+                    !isImporting && !showCloudSync && topTab != DesktopTopTab.STUDY &&
+                    activeBook == null && activeOnlineReader == null
                 ) {
                     val summary = bgSyncState.lastCompletedSummary
                     if (!summary.isNullOrBlank()) {
@@ -295,43 +303,64 @@ fun main(args: Array<String>) {
         }
 
         fun navigateBackGlobal(): Boolean {
-            return when {
-                activeOnlineReader != null -> {
+            return when (
+                resolveDesktopBackAction(
+                    showCloudSync = showCloudSync,
+                    hasActiveOnlineReader = activeOnlineReader != null,
+                    hasActiveBook = activeBook != null,
+                    hasActiveOnlineWork = activeOnlineWork != null,
+                    hasActiveBrowseSource = activeBrowseSource != null,
+                    showExtensionsHub = showExtensionsHub,
+                    topTab = topTab,
+                    currentBookshelfFolder = currentBookshelfFolder,
+                )
+            ) {
+                DesktopBackAction.CLOSE_CLOUD_SYNC -> {
+                    showCloudSync = false
+                    reloadShelfState()
+                    settings = repository.loadSettings()
+                    refreshOpenReadersFromDisk()
+                    true
+                }
+                DesktopBackAction.CLOSE_ONLINE_READER -> {
                     activeOnlineReader = null
                     reloadShelfState()
                     triggerPostExitAutoSync()
                     true
                 }
-                activeBook != null -> {
+                DesktopBackAction.CLOSE_LOCAL_READER -> {
                     activeBook = null
                     reloadShelfState()
                     triggerPostExitAutoSync()
                     true
                 }
-                activeOnlineWork != null -> {
+                DesktopBackAction.CLOSE_ONLINE_WORK -> {
                     activeOnlineWork = null
                     reloadShelfState()
                     true
                 }
-                activeBrowseSource != null -> {
+                DesktopBackAction.CLOSE_BROWSE_SOURCE -> {
                     activeBrowseSource = null
                     true
                 }
-                showExtensionsHub -> {
+                DesktopBackAction.CLOSE_EXTENSIONS_HUB -> {
                     showExtensionsHub = false
                     reloadShelfState()
                     true
                 }
-                showCloudSync -> {
-                    showCloudSync = false
-                    reloadShelfState()
+                DesktopBackAction.RETURN_TO_SHELF_TAB -> {
+                    resolveDesktopBackTargetOnRoot(topTab)?.let { target ->
+                        topTab = target
+                        reloadShelfState()
+                        settings = repository.loadSettings()
+                    }
                     true
                 }
-                currentBookshelfFolder.isNotEmpty() -> {
+                DesktopBackAction.NAVIGATE_FOLDER_UP -> {
                     currentBookshelfFolder = FolderPaths.parentOf(currentBookshelfFolder)
                     true
                 }
-                else -> false
+                DesktopBackAction.NONE -> false
             }
         }
 
@@ -360,7 +389,7 @@ fun main(args: Array<String>) {
                 if (evt.type == KeyEventType.KeyDown && evt.key == Key.DirectionLeft && evt.isAltPressed) {
                     navigateBackGlobal()
                 } else if (evt.type == KeyEventType.KeyDown && evt.key == Key.Escape &&
-                    activeBook == null && activeOnlineReader == null
+                    (showCloudSync || (activeBook == null && activeOnlineReader == null))
                 ) {
                     navigateBackGlobal()
                 } else false
@@ -431,30 +460,29 @@ fun main(args: Array<String>) {
             val curOnlineWork = activeOnlineWork
             val curBrowseSource = activeBrowseSource
 
-            val currentRoute: DesktopTopRoute = when {
-                curOnlineReader != null -> DesktopTopRoute.OnlineReader(
-                    curOnlineReader.first,
-                    curOnlineReader.second,
-                    curOnlineReader.third
-                )
-                curBook != null -> {
-                    val isVisualComicOrPdf = when (curBook.format) {
-                        BookFormat.CBZ, BookFormat.CBR, BookFormat.ZIP -> true
-                        BookFormat.PDF -> !settings.pdfReflowMode
-                        BookFormat.EPUB, BookFormat.MOBI, BookFormat.AZW3 -> curBook.contentType == BookContentType.COMIC
-                        else -> false
-                    }
-                    if (isVisualComicOrPdf) {
-                        DesktopTopRoute.LocalVisualReader(curBook)
-                    } else {
-                        DesktopTopRoute.LocalTextReader(curBook)
-                    }
-                }
-                curOnlineWork != null -> DesktopTopRoute.OnlineWorkDetail(curOnlineWork)
-                curBrowseSource != null -> DesktopTopRoute.BrowseSource(curBrowseSource)
-                showExtensionsHub -> DesktopTopRoute.ExtensionsHub
-                showCloudSync -> DesktopTopRoute.CloudSync
-                else -> DesktopTopRoute.Bookshelf
+            val currentRoute: DesktopTopRoute = resolveDesktopRoute(
+                showCloudSync = showCloudSync,
+                activeOnlineReader = curOnlineReader,
+                activeBook = curBook,
+                settings = settings,
+                activeOnlineWork = curOnlineWork,
+                activeBrowseSource = curBrowseSource,
+                showExtensionsHub = showExtensionsHub,
+                topTab = topTab,
+            )
+            val showTopNavBar = isDesktopTopNavVisible(
+                showCloudSync = showCloudSync,
+                hasActiveOnlineReader = curOnlineReader != null,
+                hasActiveOnlineWork = curOnlineWork != null,
+                hasActiveBrowseSource = curBrowseSource != null,
+                showExtensionsHub = showExtensionsHub,
+                hasActiveBook = curBook != null,
+            )
+            val isReaderRoute = isDesktopReaderRoute(currentRoute)
+            val latestUnfinishedBook = remember(books) { findLatestUnfinishedBook(books) }
+
+            LaunchedEffect(currentRoute) {
+                syncConfig = repository.loadCloudSyncConfig()
             }
 
             ReadifyAppTheme(settings = settings, systemDark = systemDark) {
@@ -464,6 +492,81 @@ fun main(args: Array<String>) {
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         val animationsEnabled = LocalAnimationsEnabled.current
+                        val openSyncSettingsFromStrip: () -> Unit = {
+                            syncConfig = repository.loadCloudSyncConfig()
+                            // DP1 暫時指向：先連現行 DesktopTopRoute.CloudSync 路由；DP3 StudyScreen 完成後改指向書房頁。
+                            showCloudSync = true
+                        }
+                        val handleToggleAutoSyncFromStrip: (Boolean) -> Unit = { enabled ->
+                            val latest = repository.loadCloudSyncConfig()
+                            val updated = latest.copy(autoSyncOnBookOpenClose = enabled)
+                            repository.saveCloudSyncConfig(updated)
+                            syncConfig = updated
+                        }
+                        val handleManualSyncFromStrip: () -> Unit = {
+                            val latest = repository.loadCloudSyncConfig()
+                            syncConfig = latest
+                            syncCoordinator.startManualSync(latest)
+                        }
+                        val globalSyncStripWithSettings: @Composable () -> Unit = {
+                            SyncStatusStrip(
+                                syncState = bgSyncState,
+                                config = syncConfig,
+                                storageNotices = storageNotices,
+                                onTriggerManualSync = handleManualSyncFromStrip,
+                                onToggleAutoSync = handleToggleAutoSyncFromStrip,
+                                onOpenSyncSettings = openSyncSettingsFromStrip,
+                            )
+                        }
+                        val globalSyncStripNoSettings: @Composable () -> Unit = {
+                            SyncStatusStrip(
+                                syncState = bgSyncState,
+                                config = syncConfig,
+                                storageNotices = storageNotices,
+                                onTriggerManualSync = handleManualSyncFromStrip,
+                                onToggleAutoSync = handleToggleAutoSyncFromStrip,
+                                onOpenSyncSettings = null,
+                            )
+                        }
+                        val handleSelectTopTab: (DesktopTopTab) -> Unit = { selected ->
+                            when (selected) {
+                                DesktopTopTab.SHELF -> {
+                                    topTab = DesktopTopTab.SHELF
+                                }
+                                DesktopTopTab.READING -> {
+                                    val target = findLatestUnfinishedBook(books)
+                                    if (target != null) {
+                                        openShelfBook(target)
+                                    } else {
+                                        topTab = DesktopTopTab.READING
+                                    }
+                                }
+                                DesktopTopTab.STUDY -> {
+                                    syncConfig = repository.loadCloudSyncConfig()
+                                    topTab = DesktopTopTab.STUDY
+                                }
+                            }
+                        }
+                        val renderCloudSyncPlaceholder: @Composable (Boolean) -> Unit = { isOverlay ->
+                            CloudSyncScreen(
+                                repository = repository,
+                                syncManager = syncManager,
+                                onBack = {
+                                    reloadShelfState()
+                                    settings = repository.loadSettings()
+                                    if (isOverlay) {
+                                        showCloudSync = false
+                                        refreshOpenReadersFromDisk()
+                                    } else {
+                                        topTab = DesktopTopTab.SHELF
+                                    }
+                                },
+                                onDataRestoredOrSynced = {
+                                    reloadShelfState()
+                                    settings = repository.loadSettings()
+                                }
+                            )
+                        }
                         val renderDesktopRoute: @Composable (DesktopTopRoute) -> Unit = { route ->
                             when (route) {
                                 is DesktopTopRoute.OnlineReader -> {
@@ -485,7 +588,8 @@ fun main(args: Array<String>) {
                                             activeOnlineReader = null
                                             reloadShelfState()
                                             triggerPostExitAutoSync()
-                                        }
+                                        },
+                                        syncStatusStrip = globalSyncStripWithSettings,
                                     )
                                 }
 
@@ -507,7 +611,8 @@ fun main(args: Array<String>) {
                                             activeBook = null
                                             reloadShelfState()
                                             triggerPostExitAutoSync()
-                                        }
+                                        },
+                                        syncStatusStrip = globalSyncStripWithSettings,
                                     )
                                 }
 
@@ -525,7 +630,8 @@ fun main(args: Array<String>) {
                                             activeBook = null
                                             reloadShelfState()
                                             triggerPostExitAutoSync()
-                                        }
+                                        },
+                                        syncStatusStrip = globalSyncStripWithSettings,
                                     )
                                 }
 
@@ -566,19 +672,13 @@ fun main(args: Array<String>) {
                                     )
                                 }
 
-                                DesktopTopRoute.CloudSync -> {
-                                    CloudSyncScreen(
-                                        repository = repository,
-                                        syncManager = syncManager,
-                                        onBack = {
-                                            showCloudSync = false
-                                            reloadShelfState()
-                                            settings = repository.loadSettings()
-                                        },
-                                        onDataRestoredOrSynced = {
-                                            reloadShelfState()
-                                            settings = repository.loadSettings()
-                                        }
+                                DesktopTopRoute.CloudSync -> renderCloudSyncPlaceholder(true)
+
+                                DesktopTopRoute.Study -> renderCloudSyncPlaceholder(false)
+
+                                DesktopTopRoute.ReadingEmpty -> {
+                                    DesktopReadingEmptyTabScreen(
+                                        onGoToShelf = { topTab = DesktopTopTab.SHELF },
                                     )
                                 }
 
@@ -671,19 +771,38 @@ fun main(args: Array<String>) {
                                 }
                             }
                         }
-                        if (animationsEnabled) {
-                            Crossfade(
-                                targetState = currentRoute,
-                                animationSpec = tween(durationMillis = ReadifyMotionTokens.ScreenCrossfadeMs),
-                                label = "DesktopScreenCrossfade"
-                            ) { route ->
-                                renderDesktopRoute(route)
-                            }
-                        } else {
-                            renderDesktopRoute(currentRoute)
-                        }
 
-                        StorageNoticeBar(modifier = Modifier.align(Alignment.BottomCenter))
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            if (showTopNavBar) {
+                                DesktopTopNavBar(
+                                    selectedTab = topTab,
+                                    latestUnfinishedTitle = latestUnfinishedBook?.title,
+                                    onSelectTab = handleSelectTopTab,
+                                )
+                            }
+                            if (!isReaderRoute) {
+                                if (currentRoute == DesktopTopRoute.CloudSync || currentRoute == DesktopTopRoute.Study) {
+                                    globalSyncStripNoSettings()
+                                } else {
+                                    globalSyncStripWithSettings()
+                                }
+                            }
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                if (animationsEnabled) {
+                                    Crossfade(
+                                        targetState = currentRoute,
+                                        animationSpec = tween(durationMillis = ReadifyMotionTokens.ScreenCrossfadeMs),
+                                        label = "DesktopScreenCrossfade"
+                                    ) { route ->
+                                        renderDesktopRoute(route)
+                                    }
+                                } else {
+                                    renderDesktopRoute(currentRoute)
+                                }
+
+                                StorageNoticeBar(modifier = Modifier.align(Alignment.BottomCenter))
+                            }
+                        }
 
                         // Interactive Drag-and-Drop Overlay
                         if (isDragHovering) {
