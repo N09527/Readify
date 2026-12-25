@@ -75,19 +75,7 @@ struct CloudLibraryCard: View {
         .onChange(of: syncVersion) { _ in
             if model.state.books != nil { Task { await model.refresh(quiet: true) } }
         }
-        .alert(
-            "從雲端書庫刪除「\(state.pendingDelete?.title ?? "")」？",
-            isPresented: Binding(
-                get: { model.state.pendingDelete != nil },
-                set: { if !$0 { model.cancelDelete() } }
-            ),
-            presenting: state.pendingDelete
-        ) { book in
-            Button("確認刪除", role: .destructive) { Task { await model.confirmDelete(book) } }
-            Button("取消", role: .cancel) {}
-        } message: { _ in
-            Text("這本書會從所有裝置的雲端書庫消失，無法復原。本機已下載的副本不受影響。\n\n如果其他裝置的書架上還有這本書，那台裝置之後同步時會再次上傳。")
-        }
+        .cloudDeleteConfirmation(model) { book in Task { await model.confirmDelete(book) } }
     }
 
     private func row(_ book: CloudOnlyBook) -> some View {
@@ -97,7 +85,7 @@ struct CloudLibraryCard: View {
                 Text(book.title)
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(p.textPrimary)
-                Text(details(book))
+                Text(cloudBookDetails(book))
                     .font(.caption2)
                     .foregroundStyle(p.textSecondary)
             }
@@ -114,13 +102,43 @@ struct CloudLibraryCard: View {
         .font(.footnote.weight(.semibold))
         .tint(p.controlTint)
     }
+}
 
-    private func details(_ book: CloudOnlyBook) -> String {
-        var parts: [String] = []
-        if !book.author.isEmpty { parts.append(book.author) }
-        parts.append(book.format.label)
-        if book.sizeBytes > 0 { parts.append(ByteCountFormatter.string(fromByteCount: book.sizeBytes, countStyle: .file)) }
-        if !book.fileInCloud { parts.append("雲端沒有書檔，無法取回") }
-        return parts.joined(separator: " · ")
+let cloudFileMissingText = "雲端沒有書檔，無法取回"
+
+func cloudBookDetails(_ book: CloudOnlyBook) -> String {
+    var parts: [String] = []
+    if !book.author.isEmpty { parts.append(book.author) }
+    parts.append(book.format.label)
+    if book.sizeBytes > 0 { parts.append(ByteCountFormatter.string(fromByteCount: book.sizeBytes, countStyle: .file)) }
+    if !book.fileInCloud { parts.append(cloudFileMissingText) }
+    return parts.joined(separator: " · ")
+}
+
+/// Second step of deleting a cloud book, shown while `pendingDelete` is set.
+private struct CloudDeleteConfirmation: ViewModifier {
+    @ObservedObject var model: CloudLibraryModel
+    let onConfirm: (CloudOnlyBook) -> Void
+
+    func body(content: Content) -> some View {
+        content.alert(
+            "從雲端書庫刪除「\(model.state.pendingDelete?.title ?? "")」？",
+            isPresented: Binding(
+                get: { model.state.pendingDelete != nil },
+                set: { if !$0 { model.cancelDelete() } }
+            ),
+            presenting: model.state.pendingDelete
+        ) { book in
+            Button("確認刪除", role: .destructive) { onConfirm(book) }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text("這本書會從所有裝置的雲端書庫消失，無法復原。本機已下載的副本不受影響。\n\n如果其他裝置的書架上還有這本書，那台裝置之後同步時會再次上傳。")
+        }
+    }
+}
+
+extension View {
+    func cloudDeleteConfirmation(_ model: CloudLibraryModel, onConfirm: @escaping (CloudOnlyBook) -> Void) -> some View {
+        modifier(CloudDeleteConfirmation(model: model, onConfirm: onConfirm))
     }
 }
