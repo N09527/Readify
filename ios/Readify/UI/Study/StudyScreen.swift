@@ -228,7 +228,8 @@ struct StudyScreen: View {
                 .font(.caption)
                 .foregroundStyle(p.textSecondary)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: 700, alignment: .leading)
+        .frame(maxWidth: .infinity)
         .padding(.horizontal, 16)
         .padding(.top, 8)
         .padding(.bottom, 6)
@@ -329,7 +330,7 @@ struct StudyScreen: View {
                     Circle()
                         .fill(connected ? (p.isEInk ? Color.black : p.success) : p.textSecondary.opacity(0.45))
                         .frame(width: 8, height: 8)
-                    Text(connected ? "● 已就緒" : "○ 待設定")
+                    Text(connected ? "已就緒" : "待設定")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(connected ? p.onPrimaryContainer : p.textSecondary)
                 }

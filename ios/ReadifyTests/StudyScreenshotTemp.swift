@@ -65,8 +65,6 @@ final class StudyScreenshotTemp: XCTestCase {
     func testShots() async throws {
         let repo = AppRepository.shared
         repo.saveCloudSyncConfig(CloudSyncConfig())
-        try await shot("home-unset")
-        try await shot("library-unset", [.cloudLibrary], size: CGSize(width: 393, height: 852))
         var c = CloudSyncConfig()
         c.webDav.serverUrl = "https://nas.example.com:5006/dav"
         c.webDav.username = "reader"
@@ -74,17 +72,12 @@ final class StudyScreenshotTemp: XCTestCase {
         c.lastSyncTimeMs = 1_798_000_000_000
         c.lastSyncSummary = "[WebDAV] 上傳書檔 2 本 · 已同步 12 本進度 · 8 筆書籤 · 已同步閱讀設定"
         repo.saveCloudSyncConfig(c)
-        try await shot("home-dark", dark: true)
-        try await shot("home-eink", eInk: true)
-        try await shot("home-phone-sync", sync: true, size: CGSize(width: 393, height: 852))
-        try await shot("webdav", [.provider(.WEBDAV)], size: CGSize(width: 393, height: 852))
-        try await shot("google", [.provider(.GOOGLE_DRIVE)], size: CGSize(width: 393, height: 1000))
-        try await shot("library", [.cloudLibrary], size: CGSize(width: 393, height: 852))
-        try await shot("reading-changed", [.readingPreferences], size: CGSize(width: 393, height: 1200), change: true)
-        try await shot("appearance-eink", [.appearanceAndFont], eInk: true, size: CGSize(width: 393, height: 852))
-        try await shot("appearance", [.appearanceAndFont], dark: true, size: CGSize(width: 393, height: 852))
-        try await shot("pad", size: CGSize(width: 820, height: 1100))
-        try await shot("low", size: CGSize(width: 852, height: 393))
+        try await shot("home-full", size: CGSize(width: 393, height: 2100))
+        try await shot("home-full-eink", eInk: true, size: CGSize(width: 393, height: 2100))
+        try await shot("reading", [.readingPreferences], size: CGSize(width: 393, height: 1300))
+        try await shot("reading-narrow", [.readingPreferences], size: CGSize(width: 320, height: 1300))
+        try await shot("onedrive", [.provider(.ONEDRIVE)], size: CGSize(width: 393, height: 1000))
+        try await shot("pad", size: CGSize(width: 820, height: 700))
         repo.saveCloudSyncConfig(CloudSyncConfig())
     }
 }
