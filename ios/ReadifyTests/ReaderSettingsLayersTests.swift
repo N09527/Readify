@@ -120,26 +120,6 @@ final class ReaderPositionTests: XCTestCase {
         }
     }
 
-    func testTempLegacyNumbers() async throws {
-        for legacy in [true, false] {
-            ReadingAnchor.legacy = legacy
-            defer { ReadingAnchor.legacy = false }
-            for mode in WritingMode.allCases {
-                let model = Model()
-                model.settings.writingMode = mode
-                model.settings.dualPageMode = .SINGLE
-                try await withReader(model, openedAt: 5000) {
-                    var seen = [try await self.settledOffset()]
-                    for i in 0..<6 {
-                        model.settings.fontBold = i % 2 == 0
-                        seen.append(try await self.settledOffset())
-                    }
-                    print("LEGACY|\(legacy)|\(mode)|\(seen)|")
-                }
-            }
-        }
-    }
-
     private func withReader<Result>(
         _ model: Model, openedAt offset: Int, _ body: () async throws -> Result
     ) async throws -> Result {
