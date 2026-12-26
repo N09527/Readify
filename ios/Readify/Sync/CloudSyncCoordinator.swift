@@ -171,15 +171,8 @@ final class CloudSyncCoordinator: ObservableObject {
 
             switch syncResult {
             case .success(let report):
-                let hasWarnings = !report.errors.isEmpty
+                let (msg, hasWarnings) = Self.outcome(of: report)
                 let transferredFiles = report.uploadedBooks > 0 || report.downloadedBooks > 0 || report.deletedBooks > 0
-                let msg: String
-                if !hasWarnings {
-                    msg = "同步完成！\(report.toDisplaySummary())"
-                } else {
-                    let topErrs = report.errors.prefix(3).joined(separator: "\n")
-                    msg = "同步已完成（部分異常）：\(report.toDisplaySummary())\n\(topErrs)"
-                }
                 isSyncing = hasMore
                 isError = hasMore ? false : hasWarnings
                 statusMessage = hasMore ? "正在接續同步最新變更…" : msg
@@ -205,6 +198,15 @@ final class CloudSyncCoordinator: ObservableObject {
         workerRunning = false
         isSyncing = false
         endOSBackgroundTaskIfNeeded()
+    }
+
+    /// How a finished sync is reported to the user.
+    nonisolated static func outcome(of report: SyncReport) -> (message: String, hasWarnings: Bool) {
+        if report.errors.isEmpty {
+            return ("同步完成！\(report.toDisplaySummary())", false)
+        }
+        let topErrs = report.errors.prefix(3).joined(separator: "\n")
+        return ("同步已完成（部分異常）：\(report.toDisplaySummary())\n\(topErrs)", true)
     }
 
     fileprivate func updateProgress(_ message: String) {
