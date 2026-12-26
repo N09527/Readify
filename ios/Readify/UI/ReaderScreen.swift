@@ -32,6 +32,8 @@ struct ReaderScreen: View {
     @State private var lastViewportLandscape: Bool? = nil
 
     @State private var chapterCache: [Int: PaginatedChapterData] = [:]
+    /// The `paginationConfigKey` that `chapterCache` was paginated for.
+    @State private var chapterCacheKey = ""
     @State private var currentPageIndex: Int = 0
 
     @State private var showMenu = false
@@ -105,14 +107,9 @@ struct ReaderScreen: View {
 
     private var currentSpreadBookmarks: [BookmarkItem] {
         guard currentPageIndex >= 0 && currentPageIndex < pages.count else { return [] }
-        let first = pages[currentPageIndex]
-        let second = (isDualPage && currentPageIndex + 1 < pages.count) ? pages[currentPageIndex + 1] : nil
-        let startOff = first.startOffset
-        let endOff = max(first.endOffset, second?.endOffset ?? first.endOffset)
         return bookmarks.filter { bm in
             bm.chapterIndex == currentChapterIndex &&
-                bm.charOffset >= startOff &&
-                bm.charOffset <= endOff
+                ReadingAnchor.pageIndex(in: pages, for: bm.charOffset, dual: isDualPage) == currentPageIndex
         }
     }
 
@@ -136,26 +133,6 @@ struct ReaderScreen: View {
                 showMenu = visible
             }
         }
-    }
-
-    private func resolveMatchedPageIndex(
-        chapterPages: [PageContent],
-        desiredOffset: Int,
-        dual: Bool
-    ) -> Int {
-        guard !chapterPages.isEmpty else { return 0 }
-        let step = dual ? 2 : 1
-        let rawMatched: Int
-        if desiredOffset == Int.max {
-            rawMatched = chapterPages.count - 1
-        } else if desiredOffset <= 0 {
-            rawMatched = 0
-        } else if let exact = chapterPages.firstIndex(where: { desiredOffset >= $0.startOffset && desiredOffset <= $0.endOffset }) {
-            rawMatched = exact
-        } else {
-            rawMatched = max(0, chapterPages.lastIndex(where: { $0.startOffset <= desiredOffset }) ?? 0)
-        }
-        return step == 2 ? ((rawMatched / 2) * 2) : rawMatched
     }
 
     private var currentSpread: SpreadSnapshot? {
@@ -386,6 +363,7 @@ struct ReaderScreen: View {
                                     onPickFontsFolder()
                                 }
                             },
+                            onEditTapZones: { showTapZoneSheet = true },
                             onClose: {
                                 showSettingsSheet = false
                                 setMenuVisible(false)
@@ -420,11 +398,8 @@ struct ReaderScreen: View {
         .onChange(of: fontScanVersion) { _ in
             rescanFonts()
         }
-        .task(id: paginationConfigKey) {
-            await rebuildPaginationCache()
-        }
-        .task(id: currentChapterIndex) {
-            await ensureAdjacentChaptersPaginated()
+        .task(id: "\(currentChapterIndex)|\(paginationConfigKey)") {
+            await paginateAroundCurrentChapter()
         }
         .onChange(of: currentPageIndex) { _ in
             persistReadingProgress()
@@ -454,7 +429,7 @@ struct ReaderScreen: View {
                     currentChapterIndex = safeCh
                     targetCharOffset = safeOff
                     if let cur = chapterCache[safeCh] {
-                        currentPageIndex = resolveMatchedPageIndex(chapterPages: cur.pages, desiredOffset: safeOff, dual: isDualPage)
+                        currentPageIndex = ReadingAnchor.pageIndex(in: cur.pages, for: safeOff, dual: isDualPage)
                     }
                     showTocAndBookmarks = false
                     setMenuVisible(false)
@@ -476,7 +451,7 @@ struct ReaderScreen: View {
                     currentChapterIndex = safeCh
                     targetCharOffset = safeOff
                     if let cur = chapterCache[safeCh] {
-                        currentPageIndex = resolveMatchedPageIndex(chapterPages: cur.pages, desiredOffset: safeOff, dual: isDualPage)
+                        currentPageIndex = ReadingAnchor.pageIndex(in: cur.pages, for: safeOff, dual: isDualPage)
                     }
                     showSearchSheet = false
                     setMenuVisible(false)
@@ -902,62 +877,29 @@ struct ReaderScreen: View {
         }.value
     }
 
-    private func rebuildPaginationCache() async {
+    /// Paginates the current chapter and its neighbours for the current layout, then reopens the page that holds
+    /// `targetCharOffset`. A newer layout or chapter cancels this run, which then publishes nothing.
+    private func paginateAroundCurrentChapter() async {
         guard !rawChapters.isEmpty && contentWidthPt > 10 && contentHeightPt > 10 else { return }
+        let key = paginationConfigKey
         let chIdx = currentChapterIndex
-        let desiredOffset = targetCharOffset
-        let dual = isDualPage
+        var working = chapterCacheKey == key ? chapterCache : [:]
 
-        guard let curData = await paginateSingleChapter(chIdx) else { return }
-        if Task.isCancelled { return }
-
-        let alignedPage = resolveMatchedPageIndex(
-            chapterPages: curData.pages,
-            desiredOffset: desiredOffset,
-            dual: dual
-        )
-
-        var newCache: [Int: PaginatedChapterData] = [chIdx: curData]
-        chapterCache = newCache
-        currentPageIndex = alignedPage
-
-        if chIdx + 1 >= 0 && chIdx + 1 < rawChapters.count, let nxt = await paginateSingleChapter(chIdx + 1) {
-            if !Task.isCancelled { newCache[chIdx + 1] = nxt }
+        if working[chIdx] == nil {
+            guard let current = await paginateSingleChapter(chIdx), !Task.isCancelled else { return }
+            working[chIdx] = current
         }
-        if chIdx - 1 >= 0 && chIdx - 1 < rawChapters.count, let prv = await paginateSingleChapter(chIdx - 1) {
-            if !Task.isCancelled { newCache[chIdx - 1] = prv }
-        }
-        if !Task.isCancelled {
-            chapterCache = newCache
-            persistReadingProgress()
-        }
-    }
+        // The page index has to change together with the pages it refers to: paired with the pages of the previous
+        // layout it would move targetCharOffset to an unrelated position.
+        chapterCache = working
+        chapterCacheKey = key
+        currentPageIndex = ReadingAnchor.pageIndex(in: working[chIdx]?.pages ?? [], for: targetCharOffset, dual: isDualPage)
 
-    private func ensureAdjacentChaptersPaginated() async {
-        guard !rawChapters.isEmpty && contentWidthPt > 10 && contentHeightPt > 10 else { return }
-        let chIdx = currentChapterIndex
-        var working = chapterCache
-
-        if working[chIdx] == nil, let d = await paginateSingleChapter(chIdx) {
-            working[chIdx] = d
+        for neighbour in [chIdx + 1, chIdx - 1] where rawChapters.indices.contains(neighbour) && working[neighbour] == nil {
+            let data = await paginateSingleChapter(neighbour)
+            if Task.isCancelled { return }
+            working[neighbour] = data
         }
-        if let curPages = working[chIdx]?.pages, !curPages.isEmpty {
-            currentPageIndex = resolveMatchedPageIndex(
-                chapterPages: curPages,
-                desiredOffset: targetCharOffset,
-                dual: isDualPage
-            )
-        }
-
-        if chIdx + 1 >= 0 && chIdx + 1 < rawChapters.count && working[chIdx + 1] == nil,
-           let nxt = await paginateSingleChapter(chIdx + 1) {
-            working[chIdx + 1] = nxt
-        }
-        if chIdx - 1 >= 0 && chIdx - 1 < rawChapters.count && working[chIdx - 1] == nil,
-           let prv = await paginateSingleChapter(chIdx - 1) {
-            working[chIdx - 1] = prv
-        }
-
         chapterCache = working.filter { abs($0.key - chIdx) <= 2 }
         persistReadingProgress()
     }
@@ -1017,7 +959,7 @@ struct ReaderScreen: View {
               currentChapterIndex >= 0 && currentChapterIndex < rawChapters.count,
               currentPageIndex >= 0 && currentPageIndex < pages.count else { return }
         let page = pages[currentPageIndex]
-        targetCharOffset = page.startOffset
+        targetCharOffset = ReadingAnchor.retain(targetCharOffset, in: pages, at: currentPageIndex, dual: isDualPage)
 
         let prefix = chapterPrefixChars
         let totalBookChars = max(1, prefix.last ?? 1)
@@ -1088,9 +1030,9 @@ struct ReaderScreen: View {
     }
 }
 
-// MARK: - Live-Preview Tabbed Typography Sheet
+// MARK: - Live-Preview Layered Typography Sheet
 
-private struct ReaderTypographySheet: View {
+struct ReaderTypographySheet: View {
     let settings: ReaderSettings
     let resolvedTheme: ReaderTheme
     let availableFonts: [LocalFontItem]
@@ -1099,9 +1041,11 @@ private struct ReaderTypographySheet: View {
     let onRescanFonts: () -> Void
     let onImportFontFiles: () -> Void
     let onPickFontsFolder: () -> Void
+    let onEditTapZones: () -> Void
     var onClose: (() -> Void)? = nil
 
-    @State private var selectedSection = 0
+    @State var layers = ReaderSettingsLayersState()
+    @State var selectedTab = ReaderSettingsTab.themeAndTurn
     @Environment(\.dismiss) private var dismiss
 
     private var palette: ReadifyPalette {
@@ -1111,33 +1055,34 @@ private struct ReaderTypographySheet: View {
     var body: some View {
         let p = palette
         NavigationStack {
-            VStack(spacing: 0) {
-                Picker("排版分類", selection: $selectedSection) {
-                    Text("主題與翻頁").tag(0)
-                    Text("字體與字級").tag(1)
-                    Text("間距與邊界").tag(2)
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(p.surface)
-
-                Rectangle()
-                    .fill(p.border)
-                    .frame(height: p.borderWidth)
-
+            ReaderSettingsLayers(state: $layers, palette: p) {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        switch selectedSection {
-                        case 0:
-                            themeAndPageTurnSection(palette: p)
-                        case 1:
-                            fontAndSizeSection(palette: p)
-                        default:
-                            spacingAndMarginsSection(palette: p)
+                    VStack(alignment: .leading, spacing: 16) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            panelItems(in: nil, palette: p)
+                        }
+                        .id(ReaderSettingsAnchor.quickLayer)
+
+                        if layers.isExpanded {
+                            VStack(alignment: .leading, spacing: 14) {
+                                Picker("更多設定分類", selection: $selectedTab) {
+                                    ForEach(ReaderSettingsTab.allCases, id: \.self) { tab in
+                                        Text(tab.label).tag(tab)
+                                    }
+                                }
+                                .pickerStyle(.segmented)
+
+                                settingsGroupCard(palette: p) {
+                                    VStack(alignment: .leading, spacing: 14) {
+                                        panelItems(in: selectedTab, palette: p)
+                                    }
+                                }
+                            }
+                            .id(ReaderSettingsAnchor.fullLayer)
                         }
                     }
-                    .padding(18)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 12)
                 }
                 .scrollDismissesKeyboard(.interactively)
             }
@@ -1165,176 +1110,228 @@ private struct ReaderTypographySheet: View {
         .presentationDragIndicator(.visible)
     }
 
-    @ViewBuilder
-    private func themeAndPageTurnSection(palette p: ReadifyPalette) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("閱讀紙張與主題色卡")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(p.textPrimary)
+    private func update(_ change: (inout ReaderSettings) -> Void) {
+        var copy = settings
+        change(&copy)
+        onSettingsChange(copy)
+    }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(ReaderTheme.allCases) { theme in
-                        let isSelected = (settings.eInkMode && theme == .EINK) || (!settings.eInkMode && settings.theme == theme)
-                        themeSwatchButton(theme: theme, isSelected: isSelected, palette: p)
-                    }
-                }
-                .padding(.vertical, 2)
-            }
-        }
-
-        settingsGroupCard(palette: p) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("文字方向與語系轉換")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(p.textPrimary)
-
-                HStack(spacing: 8) {
-                    ForEach(WritingMode.allCases, id: \.rawValue) { mode in
-                        SelectableChip(
-                            label: mode.label,
-                            systemImage: mode == .VERTICAL ? "text.alignright" : "text.alignleft",
-                            selected: settings.writingMode == mode,
-                            eInkMode: settings.eInkMode,
-                            palette: p
-                        ) {
-                            var copy = settings
-                            copy.writingMode = mode
-                            onSettingsChange(copy)
-                        }
-                    }
-                }
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(ChineseConvertMode.allCases, id: \.rawValue) { conv in
-                            SelectableChip(
-                                label: conv.label,
-                                selected: settings.chineseConvertMode == conv,
-                                eInkMode: settings.eInkMode,
-                                palette: p
-                            ) {
-                                var copy = settings
-                                copy.chineseConvertMode = conv
-                                onSettingsChange(copy)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        settingsGroupCard(palette: p) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(settings.eInkMode ? "翻頁與雙頁（電子紙模式已自動關閉動畫）" : "翻頁動畫與雙頁呈現")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(p.textPrimary)
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(PageTurnAnimation.allCases, id: \.rawValue) { anim in
-                            SelectableChip(
-                                label: anim.label,
-                                selected: settings.pageTurnAnimation == anim,
-                                eInkMode: settings.eInkMode,
-                                palette: p
-                            ) {
-                                var copy = settings
-                                copy.pageTurnAnimation = anim
-                                onSettingsChange(copy)
-                            }
-                        }
-                    }
-                }
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(DualPageMode.allCases, id: \.rawValue) { mode in
-                            SelectableChip(
-                                label: mode.label,
-                                selected: settings.dualPageMode == mode,
-                                eInkMode: settings.eInkMode,
-                                palette: p
-                            ) {
-                                var copy = settings
-                                copy.dualPageMode = mode
-                                onSettingsChange(copy)
-                            }
-                        }
-                    }
-                }
-
-                if settings.writingMode == .VERTICAL {
-                    Toggle("直排依實體書方向滑動（向右滑＝下一頁）", isOn: Binding(
-                        get: { settings.verticalNaturalSwipe },
-                        set: { v in var copy = settings; copy.verticalNaturalSwipe = v; onSettingsChange(copy) }
-                    ))
-                    .font(.subheadline)
-                    .foregroundStyle(p.textPrimary)
-                    .tint(p.controlTint)
-                }
-
-                Toggle("雙頁中間仿真書脊陰影", isOn: Binding(
-                    get: { settings.showSpineShadow },
-                    set: { v in var copy = settings; copy.showSpineShadow = v; onSettingsChange(copy) }
-                ))
-                .font(.subheadline)
-                .foregroundStyle(p.textPrimary)
-                .tint(p.controlTint)
-
-                Toggle("電子紙（E-Ink）高對比無殘影模式", isOn: Binding(
-                    get: { settings.eInkMode },
-                    set: { v in onSettingsChange(settings.togglingEInk(v)) }
-                ))
-                .font(.subheadline)
-                .foregroundStyle(p.textPrimary)
-                .tint(p.controlTint)
-
-                Toggle("音量鍵翻頁（支援藍牙翻頁器）", isOn: Binding(
-                    get: { settings.volumeKeyPageTurn },
-                    set: { v in var copy = settings; copy.volumeKeyPageTurn = v; onSettingsChange(copy) }
-                ))
-                .font(.subheadline)
-                .foregroundStyle(p.textPrimary)
-                .tint(p.controlTint)
-            }
+    /// The settings of `tab`, or of the quick layer when it is nil.
+    private func panelItems(in tab: ReaderSettingsTab?, palette p: ReadifyPalette) -> some View {
+        ForEach(TextPanelItem.visible(in: tab, vertical: settings.writingMode == .VERTICAL), id: \.self) { item in
+            panelItem(item, palette: p)
         }
     }
 
     @ViewBuilder
-    private func fontAndSizeSection(palette p: ReadifyPalette) -> some View {
-        settingsGroupCard(palette: p) {
-            VStack(alignment: .leading, spacing: 12) {
-                NumericSliderControl(
-                    label: "字體大小",
-                    unit: "pt",
-                    value: settings.fontSizeSp,
-                    range: 12...48,
-                    decimals: 0,
-                    step: 1,
-                    eInkMode: settings.eInkMode,
-                    palette: p
-                ) { v in
-                    var copy = settings
-                    copy.fontSizeSp = v
-                    onSettingsChange(copy)
-                }
-
-                Toggle("字體加粗（粗體渲染，適用所有字體）", isOn: Binding(
-                    get: { settings.fontBold },
-                    set: { v in
-                        var copy = settings
-                        copy.fontBold = v
-                        onSettingsChange(copy)
-                    }
-                ))
-                .font(.subheadline)
-                .foregroundStyle(p.textPrimary)
-                .tint(p.controlTint)
+    private func panelItem(_ item: TextPanelItem, palette p: ReadifyPalette) -> some View {
+        switch item {
+        case .fontSize:
+            NumericSliderControl(
+                label: "字體大小",
+                unit: "pt",
+                value: settings.fontSizeSp,
+                range: 12...48,
+                decimals: 0,
+                step: 1,
+                eInkMode: settings.eInkMode,
+                palette: p
+            ) { v in
+                update { $0.fontSizeSp = v }
             }
-        }
+        case .quickFonts:
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("字型：\(settings.customFontName ?? "系統預設明體（Serif）")")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(p.textPrimary)
+                        .lineLimit(1)
+                    Spacer()
+                    Button("全部字體") {
+                        selectedTab = .typography
+                        layers.expand(to: .fontList)
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(p.isEInk ? p.textPrimary : p.primary)
+                }
+                fontChips(quickFontChoices(availableFonts, selectedPath: settings.customFontPath), palette: p)
+            }
+        case .themeSwatches:
+            VStack(alignment: .leading, spacing: 8) {
+                Text("閱讀紙張與主題色卡")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(p.textPrimary)
 
-        settingsGroupCard(palette: p) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(ReaderTheme.allCases) { theme in
+                            let isSelected = (settings.eInkMode && theme == .EINK) || (!settings.eInkMode && settings.theme == theme)
+                            themeSwatchButton(theme: theme, isSelected: isSelected, palette: p)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        case .pageTurnAnimation:
+            panelChipRow(settings.eInkMode ? "翻頁動畫（電子紙模式已自動關閉動畫）" : "翻頁動畫", palette: p) {
+                ForEach(PageTurnAnimation.allCases, id: \.rawValue) { anim in
+                    SelectableChip(
+                        label: anim.label,
+                        selected: settings.pageTurnAnimation == anim,
+                        eInkMode: settings.eInkMode,
+                        palette: p
+                    ) {
+                        update { $0.pageTurnAnimation = anim }
+                    }
+                }
+            }
+        case .spineShadow:
+            panelToggle("雙頁中間仿真書脊陰影", isOn: settings.showSpineShadow, palette: p) { v in
+                update { $0.showSpineShadow = v }
+            }
+        case .eInkMode:
+            panelToggle("電子紙（E-Ink）高對比無殘影模式", isOn: settings.eInkMode, palette: p) { v in
+                onSettingsChange(settings.togglingEInk(v))
+            }
+        case .volumeKeys:
+            panelToggle("音量鍵翻頁（支援藍牙翻頁器）", isOn: settings.volumeKeyPageTurn, palette: p) { v in
+                update { $0.volumeKeyPageTurn = v }
+            }
+        case .tapZones:
+            HStack {
+                Text("點擊區域自訂（九宮格）")
+                    .font(.subheadline)
+                    .foregroundStyle(p.textPrimary)
+                Spacer()
+                SelectableChip(label: "自訂", selected: false, eInkMode: settings.eInkMode, palette: p, action: onEditTapZones)
+            }
+        case .writingMode:
+            panelChipRow("文字方向", palette: p) {
+                ForEach(WritingMode.allCases, id: \.rawValue) { mode in
+                    SelectableChip(
+                        label: mode.label,
+                        systemImage: mode == .VERTICAL ? "text.alignright" : "text.alignleft",
+                        selected: settings.writingMode == mode,
+                        eInkMode: settings.eInkMode,
+                        palette: p
+                    ) {
+                        update { $0.writingMode = mode }
+                    }
+                }
+            }
+        case .verticalNaturalSwipe:
+            panelToggle("直排依實體書方向滑動（向右滑＝下一頁）", isOn: settings.verticalNaturalSwipe, palette: p) { v in
+                update { $0.verticalNaturalSwipe = v }
+            }
+        case .dualPage:
+            panelChipRow("雙頁呈現", palette: p) {
+                ForEach(DualPageMode.allCases, id: \.rawValue) { mode in
+                    SelectableChip(
+                        label: mode.label,
+                        selected: settings.dualPageMode == mode,
+                        eInkMode: settings.eInkMode,
+                        palette: p
+                    ) {
+                        update { $0.dualPageMode = mode }
+                    }
+                }
+            }
+        case .chineseConversion:
+            panelChipRow("繁簡轉換", palette: p) {
+                ForEach(ChineseConvertMode.allCases, id: \.rawValue) { conv in
+                    SelectableChip(
+                        label: conv.label,
+                        selected: settings.chineseConvertMode == conv,
+                        eInkMode: settings.eInkMode,
+                        palette: p
+                    ) {
+                        update { $0.chineseConvertMode = conv }
+                    }
+                }
+            }
+        case .marginHorizontal:
+            NumericSliderControl(
+                label: "每頁左右邊界",
+                unit: "pt",
+                value: settings.marginHorizontalDp,
+                range: 0...80,
+                decimals: 0,
+                step: 2,
+                eInkMode: settings.eInkMode,
+                palette: p
+            ) { v in
+                update { $0.marginHorizontalDp = v }
+            }
+        case .marginVertical:
+            NumericSliderControl(
+                label: "每頁上下邊界",
+                unit: "pt",
+                value: settings.marginVerticalDp,
+                range: 0...96,
+                decimals: 0,
+                step: 2,
+                eInkMode: settings.eInkMode,
+                palette: p
+            ) { v in
+                update { $0.marginVerticalDp = v }
+            }
+        case .fontBold:
+            panelToggle("字體加粗（粗體渲染，適用所有字體）", isOn: settings.fontBold, palette: p) { v in
+                update { $0.fontBold = v }
+            }
+        case .letterSpacing:
+            NumericSliderControl(
+                label: "字距",
+                unit: "em",
+                value: settings.letterSpacingEm,
+                range: 0...0.50,
+                decimals: 2,
+                step: 0.02,
+                eInkMode: settings.eInkMode,
+                palette: p
+            ) { v in
+                update { $0.letterSpacingEm = v }
+            }
+        case .lineSpacing:
+            NumericSliderControl(
+                label: "行距倍率",
+                unit: "x",
+                value: settings.lineSpacingMultiplier,
+                range: 1.10...3.00,
+                decimals: 2,
+                step: 0.05,
+                eInkMode: settings.eInkMode,
+                palette: p
+            ) { v in
+                update { $0.lineSpacingMultiplier = v }
+            }
+        case .paragraphSpacing:
+            NumericSliderControl(
+                label: "段落間距",
+                unit: "倍行高",
+                value: settings.paragraphSpacingEm,
+                range: 0...3.00,
+                decimals: 2,
+                step: 0.10,
+                eInkMode: settings.eInkMode,
+                palette: p
+            ) { v in
+                update { $0.paragraphSpacingEm = v }
+            }
+        case .paragraphIndent:
+            panelChipRow("段首縮排（每段開頭空幾字）", palette: p) {
+                ForEach([0, 1, 2, 3, 4], id: \.self) { chars in
+                    SelectableChip(
+                        label: chars == 0 ? "不縮排" : "\(chars) 字",
+                        selected: settings.paragraphIndentChars == chars,
+                        eInkMode: settings.eInkMode,
+                        palette: p
+                    ) {
+                        update { $0.paragraphIndentChars = chars }
+                    }
+                }
+            }
+        case .fontList:
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
@@ -1375,135 +1372,64 @@ private struct ReaderTypographySheet: View {
                         .foregroundStyle(p.textSecondary)
                 }
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        SelectableChip(
-                            label: "系統預設明體",
-                            selected: settings.customFontPath == nil,
-                            eInkMode: settings.eInkMode,
-                            palette: p
-                        ) {
-                            var copy = settings
-                            copy.customFontPath = nil
-                            copy.customFontName = nil
-                            onSettingsChange(copy)
-                        }
+                fontChips(availableFonts, palette: p)
+            }
+            .id(ReaderSettingsAnchor.fontList)
+        }
+    }
 
-                        ForEach(availableFonts) { font in
-                            SelectableChip(
-                                label: font.displayName,
-                                selected: settings.customFontPath == font.pathOrUri,
-                                eInkMode: settings.eInkMode,
-                                palette: p
-                            ) {
-                                var copy = settings
-                                copy.customFontPath = font.pathOrUri
-                                copy.customFontName = font.displayName
-                                onSettingsChange(copy)
-                            }
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
+    private func panelToggle(
+        _ title: String, isOn: Bool, palette p: ReadifyPalette, onChange: @escaping (Bool) -> Void
+    ) -> some View {
+        Toggle(title, isOn: Binding(get: { isOn }, set: onChange))
+            .font(.subheadline)
+            .foregroundStyle(p.textPrimary)
+            .tint(p.controlTint)
+    }
+
+    private func panelChipRow<Chips: View>(
+        _ title: String, palette p: ReadifyPalette, @ViewBuilder chips: () -> Chips
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(p.textPrimary)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8, content: chips)
             }
         }
     }
 
-    @ViewBuilder
-    private func spacingAndMarginsSection(palette p: ReadifyPalette) -> some View {
-        settingsGroupCard(palette: p) {
-            VStack(alignment: .leading, spacing: 14) {
-                NumericSliderControl(
-                    label: "字距",
-                    unit: "em",
-                    value: settings.letterSpacingEm,
-                    range: 0...0.50,
-                    decimals: 2,
-                    step: 0.02,
+    private func fontChips(_ fonts: [LocalFontItem], palette p: ReadifyPalette) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                SelectableChip(
+                    label: "系統預設明體",
+                    selected: settings.customFontPath == nil,
                     eInkMode: settings.eInkMode,
                     palette: p
-                ) { v in
-                    var copy = settings; copy.letterSpacingEm = v; onSettingsChange(copy)
+                ) {
+                    update {
+                        $0.customFontPath = nil
+                        $0.customFontName = nil
+                    }
                 }
 
-                NumericSliderControl(
-                    label: "行距倍率",
-                    unit: "x",
-                    value: settings.lineSpacingMultiplier,
-                    range: 1.10...3.00,
-                    decimals: 2,
-                    step: 0.05,
-                    eInkMode: settings.eInkMode,
-                    palette: p
-                ) { v in
-                    var copy = settings; copy.lineSpacingMultiplier = v; onSettingsChange(copy)
-                }
-
-                NumericSliderControl(
-                    label: "段落間距",
-                    unit: "倍行高",
-                    value: settings.paragraphSpacingEm,
-                    range: 0...3.00,
-                    decimals: 2,
-                    step: 0.10,
-                    eInkMode: settings.eInkMode,
-                    palette: p
-                ) { v in
-                    var copy = settings; copy.paragraphSpacingEm = v; onSettingsChange(copy)
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("段首縮排（每段開頭空幾字）")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(p.textPrimary)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach([0, 1, 2, 3, 4], id: \.self) { chars in
-                                SelectableChip(
-                                    label: chars == 0 ? "不縮排" : "\(chars) 字",
-                                    selected: settings.paragraphIndentChars == chars,
-                                    eInkMode: settings.eInkMode,
-                                    palette: p
-                                ) {
-                                    var copy = settings
-                                    copy.paragraphIndentChars = chars
-                                    onSettingsChange(copy)
-                                }
-                            }
+                ForEach(fonts) { font in
+                    SelectableChip(
+                        label: font.displayName,
+                        selected: settings.customFontPath == font.pathOrUri,
+                        eInkMode: settings.eInkMode,
+                        palette: p
+                    ) {
+                        update {
+                            $0.customFontPath = font.pathOrUri
+                            $0.customFontName = font.displayName
                         }
                     }
                 }
             }
-        }
-
-        settingsGroupCard(palette: p) {
-            VStack(alignment: .leading, spacing: 14) {
-                NumericSliderControl(
-                    label: "每頁左右邊界",
-                    unit: "pt",
-                    value: settings.marginHorizontalDp,
-                    range: 0...80,
-                    decimals: 0,
-                    step: 2,
-                    eInkMode: settings.eInkMode,
-                    palette: p
-                ) { v in
-                    var copy = settings; copy.marginHorizontalDp = v; onSettingsChange(copy)
-                }
-
-                NumericSliderControl(
-                    label: "每頁上下邊界",
-                    unit: "pt",
-                    value: settings.marginVerticalDp,
-                    range: 0...96,
-                    decimals: 0,
-                    step: 2,
-                    eInkMode: settings.eInkMode,
-                    palette: p
-                ) { v in
-                    var copy = settings; copy.marginVerticalDp = v; onSettingsChange(copy)
-                }
-            }
+            .padding(.vertical, 2)
         }
     }
 

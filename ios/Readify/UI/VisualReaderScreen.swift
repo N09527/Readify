@@ -728,6 +728,7 @@ struct VisualSettingsSheet: View {
     let onToggleVerticalScrollMode: ((Bool) -> Void)?
     var onClose: (() -> Void)? = nil
 
+    @State var layers = ReaderSettingsLayersState()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
 
@@ -738,103 +739,27 @@ struct VisualSettingsSheet: View {
     var body: some View {
         let p = palette
         NavigationStack {
-            Form {
-                if let isVerticalScrollMode, let onToggleVerticalScrollMode {
-                    Section("閱讀呈現模式") {
-                        Picker("模式", selection: Binding(
-                            get: { isVerticalScrollMode },
-                            set: { onToggleVerticalScrollMode($0) }
-                        )) {
-                            Text("分頁翻頁（雙頁／動畫）").tag(false)
-                            Text("條漫上下捲動").tag(true)
+            ReaderSettingsLayers(state: $layers, palette: p) {
+                Form {
+                    Section {
+                        panelItems(in: .quick, palette: p)
+                    }
+                    .id(ReaderSettingsAnchor.quickLayer)
+
+                    if layers.isExpanded {
+                        Section(isPdf ? "PDF 專屬設定" : "漫畫專屬設定") {
+                            panelItems(in: .bookType, palette: p)
                         }
-                        .pickerStyle(.segmented)
+                        .id(ReaderSettingsAnchor.fullLayer)
+
+                        Section("更多設定") {
+                            panelItems(in: .general, palette: p)
+                        }
                     }
                 }
-
-                if isPdf {
-                    Section("PDF 版面與增強") {
-                        Toggle("PDF 自動裁切白邊", isOn: Binding(
-                            get: { settings.pdfAutoCrop },
-                            set: { v in var c = settings; c.pdfAutoCrop = v; onSettingsChange(c) }
-                        ))
-                        .tint(p.controlTint)
-
-                        Toggle("PDF 夜間深色反白", isOn: Binding(
-                            get: { settings.pdfNightInvert },
-                            set: { v in var c = settings; c.pdfNightInvert = v; onSettingsChange(c) }
-                        ))
-                        .tint(p.controlTint)
-
-                        if let onSwitchToPdfReflow {
-                            Button(action: onSwitchToPdfReflow) {
-                                Label("切換至 PDF 文字重排模式（可調字體／直橫排）", systemImage: "doc.plaintext")
-                            }
-                        }
-                    }
-                } else {
-                    Section("漫畫翻頁方向") {
-                        Toggle("日漫右翻左順序（右頁→左頁，向右滑下一頁）", isOn: Binding(
-                            get: { settings.comicRtl },
-                            set: { v in var c = settings; c.comicRtl = v; onSettingsChange(c) }
-                        ))
-                        .tint(p.controlTint)
-                    }
-                }
-
-                Section("翻頁與旋轉自動分頁") {
-                    Picker("翻頁動畫", selection: Binding(
-                        get: { settings.pageTurnAnimation },
-                        set: { v in var c = settings; c.pageTurnAnimation = v; onSettingsChange(c) }
-                    )) {
-                        ForEach(PageTurnAnimation.allCases, id: \.rawValue) { anim in
-                            Text(anim.label).tag(anim)
-                        }
-                    }
-
-                    Picker("雙頁模式（旋轉橫向自動接續下一頁）", selection: Binding(
-                        get: { settings.dualPageMode },
-                        set: { v in var c = settings; c.dualPageMode = v; onSettingsChange(c) }
-                    )) {
-                        ForEach(DualPageMode.allCases, id: \.rawValue) { mode in
-                            Text(mode.label).tag(mode)
-                        }
-                    }
-
-                    Toggle("雙頁中間仿真接縫陰影（書脊陰影）", isOn: Binding(
-                        get: { settings.showSpineShadow },
-                        set: { v in var c = settings; c.showSpineShadow = v; onSettingsChange(c) }
-                    ))
-                    .tint(p.controlTint)
-
-                    Toggle("音量鍵翻頁", isOn: Binding(
-                        get: { settings.volumeKeyPageTurn },
-                        set: { v in var c = settings; c.volumeKeyPageTurn = v; onSettingsChange(c) }
-                    ))
-                    .tint(p.controlTint)
-                }
-
-                Section("預設主題與電子紙") {
-                    Picker("預設主題", selection: Binding(
-                        get: { settings.appThemeMode },
-                        set: { v in
-                            onSettingsChange(settings.applyingAppTheme(v, eInk: false))
-                        }
-                    )) {
-                        ForEach(AppThemeMode.allCases) { mode in
-                            Text(mode.label).tag(mode)
-                        }
-                    }
-
-                    Toggle("電子紙（E-Ink）模式（純黑白、關閉動畫）", isOn: Binding(
-                        get: { settings.eInkMode },
-                        set: { v in onSettingsChange(settings.togglingEInk(v)) }
-                    ))
-                    .tint(p.controlTint)
-                }
+                .scrollContentBackground(.hidden)
+                .scrollDismissesKeyboard(.interactively)
             }
-            .scrollContentBackground(.hidden)
-            .scrollDismissesKeyboard(.interactively)
             .background(p.background.ignoresSafeArea())
             .navigationTitle(isPdf ? "PDF 閱讀設定" : "漫畫閱讀設定")
             .navigationBarTitleDisplayMode(.inline)
@@ -849,5 +774,93 @@ struct VisualSettingsSheet: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+    }
+
+    private func binding<Value>(_ field: WritableKeyPath<ReaderSettings, Value>) -> Binding<Value> {
+        Binding(
+            get: { settings[keyPath: field] },
+            set: { value in
+                var copy = settings
+                copy[keyPath: field] = value
+                onSettingsChange(copy)
+            }
+        )
+    }
+
+    private func panelItems(in section: VisualPanelSection, palette p: ReadifyPalette) -> some View {
+        let items = VisualPanelItem.visible(
+            in: section,
+            isPdf: isPdf,
+            canReflow: onSwitchToPdfReflow != nil,
+            canScroll: isVerticalScrollMode != nil && onToggleVerticalScrollMode != nil
+        )
+        return ForEach(items, id: \.self) { item in
+            panelItem(item, palette: p)
+        }
+    }
+
+    @ViewBuilder
+    private func panelItem(_ item: VisualPanelItem, palette p: ReadifyPalette) -> some View {
+        switch item {
+        case .comicDirection:
+            Toggle("日漫右翻左順序（右頁→左頁，向右滑下一頁）", isOn: binding(\.comicRtl))
+                .tint(p.controlTint)
+        case .pdfAutoCrop:
+            Toggle("PDF 自動裁切白邊", isOn: binding(\.pdfAutoCrop))
+                .tint(p.controlTint)
+        case .pdfNightInvert:
+            Toggle("PDF 夜間深色反白", isOn: binding(\.pdfNightInvert))
+                .tint(p.controlTint)
+        case .pdfReflow:
+            if let onSwitchToPdfReflow {
+                Button(action: onSwitchToPdfReflow) {
+                    Label("切換至 PDF 文字重排模式（可調字體／直橫排）", systemImage: "doc.plaintext")
+                }
+            }
+        case .dualPage:
+            Picker("雙頁模式（旋轉橫向自動接續下一頁）", selection: binding(\.dualPageMode)) {
+                ForEach(DualPageMode.allCases, id: \.rawValue) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+        case .appTheme:
+            Picker("預設主題", selection: Binding(
+                get: { settings.appThemeMode },
+                set: { onSettingsChange(settings.applyingAppTheme($0, eInk: false)) }
+            )) {
+                ForEach(AppThemeMode.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+        case .presentationMode:
+            if let isVerticalScrollMode, let onToggleVerticalScrollMode {
+                Picker("閱讀呈現模式", selection: Binding(
+                    get: { isVerticalScrollMode },
+                    set: { onToggleVerticalScrollMode($0) }
+                )) {
+                    Text("分頁翻頁（雙頁／動畫）").tag(false)
+                    Text("條漫上下捲動").tag(true)
+                }
+                .pickerStyle(.segmented)
+            }
+        case .pageTurnAnimation:
+            Picker("翻頁動畫", selection: binding(\.pageTurnAnimation)) {
+                ForEach(PageTurnAnimation.allCases, id: \.rawValue) { anim in
+                    Text(anim.label).tag(anim)
+                }
+            }
+        case .spineShadow:
+            Toggle("雙頁中間仿真接縫陰影（書脊陰影）", isOn: binding(\.showSpineShadow))
+                .tint(p.controlTint)
+        case .volumeKeys:
+            Toggle("音量鍵翻頁", isOn: binding(\.volumeKeyPageTurn))
+                .tint(p.controlTint)
+        case .eInkMode:
+            Toggle("電子紙（E-Ink）模式（純黑白、關閉動畫）", isOn: Binding(
+                get: { settings.eInkMode },
+                set: { onSettingsChange(settings.togglingEInk($0)) }
+            ))
+            .tint(p.controlTint)
+        }
     }
 }
