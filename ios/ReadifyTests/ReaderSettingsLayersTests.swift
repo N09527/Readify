@@ -17,19 +17,25 @@ final class ReaderSettingsLayersTests: XCTestCase {
     }
 
     func testVisualSettingsFollowTheBookType() {
-        func items(quick: Bool, isPdf: Bool = false, canReflow: Bool = false, canScroll: Bool = false) -> [VisualPanelItem] {
-            VisualPanelItem.visible(quick: quick, isPdf: isPdf, canReflow: canReflow, canScroll: canScroll)
+        func items(
+            _ section: VisualPanelSection, isPdf: Bool = false, canReflow: Bool = false, canScroll: Bool = false
+        ) -> [VisualPanelItem] {
+            VisualPanelItem.visible(in: section, isPdf: isPdf, canReflow: canReflow, canScroll: canScroll)
         }
-        let shared: [VisualPanelItem] = [.pageTurnAnimation, .spineShadow, .volumeKeys, .eInkMode]
-        XCTAssertEqual(items(quick: true), [.comicDirection, .dualPage, .appTheme])
-        XCTAssertEqual(items(quick: false), shared)
-        XCTAssertEqual(items(quick: false, canScroll: true), [.presentationMode] + shared)
+        XCTAssertEqual(items(.quick), [.appTheme])
+        XCTAssertEqual(items(.quick, isPdf: true, canReflow: true), [.appTheme])
+
+        XCTAssertEqual(items(.bookType), [.comicDirection, .dualPage])
         XCTAssertEqual(
-            items(quick: true, isPdf: true, canReflow: true),
-            [.pdfAutoCrop, .pdfNightInvert, .pdfReflow, .dualPage, .appTheme]
+            items(.bookType, isPdf: true, canReflow: true),
+            [.pdfAutoCrop, .pdfNightInvert, .pdfReflow, .dualPage]
         )
-        XCTAssertEqual(items(quick: true, isPdf: true), [.pdfAutoCrop, .pdfNightInvert, .dualPage, .appTheme])
-        XCTAssertEqual(items(quick: false, isPdf: true), shared)
+        XCTAssertEqual(items(.bookType, isPdf: true), [.pdfAutoCrop, .pdfNightInvert, .dualPage])
+
+        let shared: [VisualPanelItem] = [.pageTurnAnimation, .spineShadow, .volumeKeys, .eInkMode]
+        XCTAssertEqual(items(.general), shared)
+        XCTAssertEqual(items(.general, canScroll: true), [.presentationMode] + shared)
+        XCTAssertEqual(items(.general, isPdf: true), shared)
     }
 
     func testQuickFontsAlwaysShowTheSelectedFont() {

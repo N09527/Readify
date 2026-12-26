@@ -41,21 +41,28 @@ enum TextPanelItem: CaseIterable {
     }
 }
 
+/// Sections of the comic and PDF panel. `bookType` and `general` make up the full layer.
+enum VisualPanelSection {
+    case quick, bookType, general
+}
+
 /// Every setting of the comic and PDF panel, which the online reader also uses, in display order.
 enum VisualPanelItem: CaseIterable {
-    case comicDirection, pdfAutoCrop, pdfNightInvert, pdfReflow, dualPage, appTheme
+    case appTheme
+    case comicDirection, pdfAutoCrop, pdfNightInvert, pdfReflow, dualPage
     case presentationMode, pageTurnAnimation, spineShadow, volumeKeys, eInkMode
 
-    var isQuick: Bool {
+    var section: VisualPanelSection {
         switch self {
-        case .comicDirection, .pdfAutoCrop, .pdfNightInvert, .pdfReflow, .dualPage, .appTheme: return true
-        case .presentationMode, .pageTurnAnimation, .spineShadow, .volumeKeys, .eInkMode: return false
+        case .appTheme: return .quick
+        case .comicDirection, .pdfAutoCrop, .pdfNightInvert, .pdfReflow, .dualPage: return .bookType
+        case .presentationMode, .pageTurnAnimation, .spineShadow, .volumeKeys, .eInkMode: return .general
         }
     }
 
-    static func visible(quick: Bool, isPdf: Bool, canReflow: Bool, canScroll: Bool) -> [VisualPanelItem] {
+    static func visible(in section: VisualPanelSection, isPdf: Bool, canReflow: Bool, canScroll: Bool) -> [VisualPanelItem] {
         allCases.filter { item in
-            guard item.isQuick == quick else { return false }
+            guard item.section == section else { return false }
             switch item {
             case .comicDirection: return !isPdf
             case .pdfAutoCrop, .pdfNightInvert: return isPdf

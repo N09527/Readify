@@ -742,15 +742,19 @@ struct VisualSettingsSheet: View {
             ReaderSettingsLayers(state: $layers, palette: p) {
                 Form {
                     Section {
-                        panelItems(quick: true, palette: p)
+                        panelItems(in: .quick, palette: p)
                     }
                     .id(ReaderSettingsAnchor.quickLayer)
 
                     if layers.isExpanded {
-                        Section("更多設定") {
-                            panelItems(quick: false, palette: p)
+                        Section(isPdf ? "PDF 專屬設定" : "漫畫專屬設定") {
+                            panelItems(in: .bookType, palette: p)
                         }
                         .id(ReaderSettingsAnchor.fullLayer)
+
+                        Section("更多設定") {
+                            panelItems(in: .general, palette: p)
+                        }
                     }
                 }
                 .scrollContentBackground(.hidden)
@@ -783,9 +787,9 @@ struct VisualSettingsSheet: View {
         )
     }
 
-    private func panelItems(quick: Bool, palette p: ReadifyPalette) -> some View {
+    private func panelItems(in section: VisualPanelSection, palette p: ReadifyPalette) -> some View {
         let items = VisualPanelItem.visible(
-            quick: quick,
+            in: section,
             isPdf: isPdf,
             canReflow: onSwitchToPdfReflow != nil,
             canScroll: isVerticalScrollMode != nil && onToggleVerticalScrollMode != nil
