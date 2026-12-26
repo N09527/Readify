@@ -19,6 +19,7 @@ struct ReaderScreen: View {
     let onExitReader: () -> Void
 
     @Environment(\.colorScheme) private var systemColorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @StateObject private var turnController = ReaderTurnController()
 
@@ -121,17 +122,13 @@ struct ReaderScreen: View {
         "\(rawChapters.count)|\(Int(contentWidthPt))x\(Int(contentHeightPt))|\(isDualPage)|\(settings.writingMode.rawValue)|\(settings.fontSizeSp)|\(settings.fontBold)|\(settings.letterSpacingEm)|\(settings.lineSpacingMultiplier)|\(settings.paragraphSpacingEm)|\(settings.paragraphIndentChars)|\(settings.customFontPath ?? "")|\(settings.chineseConvertMode.rawValue)"
     }
 
+    private var motion: ReadifyMotion {
+        ReadifyMotion(eInkMode: settings.eInkMode, reduceMotion: reduceMotion)
+    }
+
     private func setMenuVisible(_ visible: Bool) {
-        if settings.eInkMode {
-            var tx = Transaction()
-            tx.disablesAnimations = true
-            withTransaction(tx) {
-                showMenu = visible
-            }
-        } else {
-            withAnimation(.easeOut(duration: 0.16)) {
-                showMenu = visible
-            }
+        motion.perform(.easeOut(duration: 0.16)) {
+            showMenu = visible
         }
     }
 

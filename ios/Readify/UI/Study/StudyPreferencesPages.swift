@@ -176,6 +176,7 @@ struct StudyAppearancePage: View {
                     Label("匯入字體檔", systemImage: "plus.circle")
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(p.controlTint)
                 Button(action: onPickFontsFolder) {
                     Label("指定資料夾", systemImage: "folder")
                 }

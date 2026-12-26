@@ -19,6 +19,7 @@ struct StudyScreen: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     @ObservedObject private var syncCoordinator = CloudSyncCoordinator.shared
 
     @State private var config: CloudSyncConfig = CloudSyncConfig()
@@ -38,6 +39,10 @@ struct StudyScreen: View {
 
     private var palette: ReadifyPalette {
         ReadifyTheme.palette(eInkMode: settings.eInkMode, colorScheme: colorScheme)
+    }
+
+    private var motion: ReadifyMotion {
+        ReadifyMotion(eInkMode: settings.eInkMode, reduceMotion: reduceMotion)
     }
 
     private var banner: StudyStatusBanner? {
@@ -136,6 +141,7 @@ struct StudyScreen: View {
                 isBusy: isBusy,
                 palette: palette,
                 banner: banner,
+                onOpenProvider: { open(.provider(config.activeProvider)) },
                 onListFiles: runListCloudFiles,
                 onCloseFiles: { remoteFiles = nil }
             )
@@ -205,12 +211,17 @@ struct StudyScreen: View {
         }
     }
 
+    /// Rows call this instead of being a `NavigationLink`, whose push cannot be told to skip the animation.
+    private func open(_ page: StudyPage) {
+        motion.perform { path.append(page) }
+    }
+
     private func showSyncSettingsIfAsked(_ proxy: ScrollViewProxy) {
         guard showsSyncSettings else { return }
-        path = []
+        motion.perform { path = [] }
         // The sections have no position yet when the tab has just been created.
         DispatchQueue.main.async {
-            withAnimation(settings.eInkMode || reduceMotion ? nil : .easeOut(duration: 0.2)) {
+            motion.perform(.easeOut(duration: 0.2)) {
                 proxy.scrollTo(StudySection.syncSettings, anchor: .top)
             }
             showsSyncSettings = false
@@ -304,7 +315,7 @@ struct StudyScreen: View {
     private func row(
         _ page: StudyPage, title: String, subtitle: String, systemImage: String, badge: String? = nil
     ) -> some View {
-        NavigationLink(value: page) {
+        Button { open(page) } label: {
             StudyRowLabel(title: title, subtitle: subtitle, systemImage: systemImage, badge: badge, palette: palette)
         }
         .buttonStyle(.plain)
@@ -328,7 +339,7 @@ struct StudyScreen: View {
             HStack(spacing: 8) {
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(connected ? (p.isEInk ? Color.black : p.success) : p.textSecondary.opacity(0.45))
+                        .fill(connected ? (p.isEInk ? Color.black : p.success) : p.textSecondary.opacity(contrast == .increased ? 1 : 0.45))
                         .frame(width: 8, height: 8)
                     Text(connected ? "已就緒" : "待設定")
                         .font(.caption.weight(.bold))

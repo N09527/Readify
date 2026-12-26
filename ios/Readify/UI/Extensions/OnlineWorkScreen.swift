@@ -10,6 +10,7 @@ struct OnlineWorkScreen: View {
     let onBack: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var work: OnlineWorkRecord
@@ -358,12 +359,8 @@ struct OnlineWorkScreen: View {
 
                     if desc.count > 85 || desc.contains("\n") {
                         Button {
-                            if eInkMode {
+                            ReadifyMotion(eInkMode: eInkMode, reduceMotion: reduceMotion).perform(.easeOut(duration: 0.16)) {
                                 isSynopsisExpanded.toggle()
-                            } else {
-                                withAnimation(.easeOut(duration: 0.16)) {
-                                    isSynopsisExpanded.toggle()
-                                }
                             }
                         } label: {
                             HStack(spacing: 4) {
@@ -614,6 +611,7 @@ struct OnlineReaderScreen: View {
     let onExitReader: () -> Void
 
     @Environment(\.colorScheme) private var systemColorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @StateObject private var turnController = ReaderTurnController()
 
@@ -726,17 +724,13 @@ struct OnlineReaderScreen: View {
         "\(currentChapter.url)|\(pages.count)|\(currentPageIndex)|\(isDualPage)|\(isSpreadOffsetPlusOne)|\(isVerticalScrollMode)"
     }
 
+    private var motion: ReadifyMotion {
+        ReadifyMotion(eInkMode: settings.eInkMode, reduceMotion: reduceMotion)
+    }
+
     private func setMenuVisible(_ visible: Bool) {
-        if settings.eInkMode {
-            var tx = Transaction()
-            tx.disablesAnimations = true
-            withTransaction(tx) {
-                showMenu = visible
-            }
-        } else {
-            withAnimation(.easeOut(duration: 0.16)) {
-                showMenu = visible
-            }
+        motion.perform(.easeOut(duration: 0.16)) {
+            showMenu = visible
         }
         onMenuVisibilityChange(visible)
     }
@@ -819,6 +813,7 @@ struct OnlineReaderScreen: View {
                             Task { await loadChapterPages() }
                         }
                         .buttonStyle(.borderedProminent)
+                        .tint(hudPalette.controlTint)
                     }
                 }
             } else if !pages.isEmpty {
@@ -839,14 +834,9 @@ struct OnlineReaderScreen: View {
                                             },
                                             onDoubleTapStrip: {
                                                 let next: CGFloat = stripScale > 1.05 ? 1.0 : 2.0
-                                                if settings.eInkMode {
+                                                motion.perform(.easeInOut(duration: 0.2)) {
                                                     stripScale = next
                                                     stripBaseScale = next
-                                                } else {
-                                                    withAnimation(.easeInOut(duration: 0.2)) {
-                                                        stripScale = next
-                                                        stripBaseScale = next
-                                                    }
                                                 }
                                             },
                                             onToggleMenu: toggleMenu
@@ -871,12 +861,8 @@ struct OnlineReaderScreen: View {
                                     }
                                     .onEnded { _ in
                                         if stripScale < 1.04 {
-                                            if settings.eInkMode {
+                                            motion.perform(.easeOut(duration: 0.15)) {
                                                 stripScale = 1.0
-                                            } else {
-                                                withAnimation(.easeOut(duration: 0.15)) {
-                                                    stripScale = 1.0
-                                                }
                                             }
                                             stripBaseScale = 1.0
                                         } else {

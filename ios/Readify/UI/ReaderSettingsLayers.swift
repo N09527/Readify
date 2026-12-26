@@ -125,8 +125,8 @@ struct ReaderSettingsLayers<Content: View>: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var animation: Animation? {
-        palette.isEInk || reduceMotion ? nil : .easeOut(duration: 0.18)
+    private var motion: ReadifyMotion {
+        ReadifyMotion(eInkMode: palette.isEInk, reduceMotion: reduceMotion)
     }
 
     var body: some View {
@@ -139,7 +139,7 @@ struct ReaderSettingsLayers<Content: View>: View {
                         guard let request else { return }
                         // The newly shown layer has to be laid out first.
                         DispatchQueue.main.async {
-                            withAnimation(animation) {
+                            motion.perform(.easeOut(duration: 0.18)) {
                                 proxy.scrollTo(request.anchor, anchor: .top)
                             }
                         }
@@ -151,7 +151,7 @@ struct ReaderSettingsLayers<Content: View>: View {
                 .frame(height: p.borderWidth)
 
             Button {
-                withAnimation(animation) {
+                motion.perform(.easeOut(duration: 0.18)) {
                     if state.isExpanded { state.collapse() } else { state.expand() }
                 }
             } label: {

@@ -131,7 +131,7 @@ struct SyncStatusStrip: View {
     }
 
     private func setExpanded(_ value: Bool) {
-        withAnimation(eInkMode || reduceMotion ? nil : .easeOut(duration: 0.18)) {
+        ReadifyMotion(eInkMode: eInkMode, reduceMotion: reduceMotion).perform(.easeOut(duration: 0.18)) {
             expanded = value
         }
     }
@@ -232,6 +232,10 @@ struct SyncStatusStrip: View {
         case .syncing:
             if p.isEInk {
                 badge("同步中")
+            } else if reduceMotion {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(p.primary)
             } else {
                 ProgressView()
                     .controlSize(.mini)

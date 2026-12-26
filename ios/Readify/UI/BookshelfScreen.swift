@@ -81,6 +81,7 @@ struct BookshelfScreen: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var isGridView = true
     @State private var selectedStatus: ReadStatusFilter = .ALL
@@ -1452,30 +1453,25 @@ struct BookshelfScreen: View {
         }
     }
 
+    private var motion: ReadifyMotion {
+        ReadifyMotion(eInkMode: eInkMode, reduceMotion: reduceMotion)
+    }
+
     private func applyCoverSize(_ newSize: ShelfCoverSize, withHaptic: Bool) {
         if withHaptic && !eInkMode {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
-        if eInkMode {
+        motion.perform(.spring(response: 0.25, dampingFraction: 0.88)) {
             onCoverSizeChange(newSize)
             zoomToastText = "書封尺寸：\(newSize.label)"
-        } else {
-            withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
-                onCoverSizeChange(newSize)
-                zoomToastText = "書封尺寸：\(newSize.label)"
-            }
         }
         zoomToastTask?.cancel()
         zoomToastTask = Task {
             try? await Task.sleep(nanoseconds: 1_250_000_000)
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                if eInkMode {
+                motion.perform(.easeOut(duration: 0.18)) {
                     zoomToastText = nil
-                } else {
-                    withAnimation(.easeOut(duration: 0.18)) {
-                        zoomToastText = nil
-                    }
                 }
             }
         }

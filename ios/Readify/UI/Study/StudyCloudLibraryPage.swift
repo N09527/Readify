@@ -37,6 +37,7 @@ struct StudyCloudLibraryPage: View {
     let isBusy: Bool
     let palette: ReadifyPalette
     let banner: StudyStatusBanner?
+    let onOpenProvider: () -> Void
     let onListFiles: () -> Void
     let onCloseFiles: () -> Void
 
@@ -49,7 +50,7 @@ struct StudyCloudLibraryPage: View {
                 Text("尚未完成 \(config.activeProvider.label) 連線設定")
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(p.textPrimary)
-                NavigationLink(value: StudyPage.provider(config.activeProvider)) {
+                Button(action: onOpenProvider) {
                     StudyRowLabel(
                         title: "前往 \(config.activeProvider.label) 設定",
                         subtitle: "完成後就能查看、取回或刪除只存在雲端的書",

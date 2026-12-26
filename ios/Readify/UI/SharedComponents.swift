@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 
 // MARK: - Pine Ink & Archival Paper Semantic Theme Tokens
 
+/// The colors with an `increasedContrast` value follow the system's "Increase Contrast" by themselves, wherever they are
+/// drawn. That setting changes nothing but colors; `isEInk`, which also stops animations, stays as the user set it.
 struct ReadifyPalette: Equatable {
     let isEInk: Bool
     let isDark: Bool
@@ -25,10 +27,16 @@ struct ReadifyPalette: Equatable {
     let success: Color
     let danger: Color
 
+    private static func token(_ normal: UInt32, increasedContrast: UInt32) -> Color {
+        let normal = UIColor(hex: normal)
+        let increased = UIColor(hex: increasedContrast)
+        return Color(uiColor: UIColor { $0.accessibilityContrast == .high ? increased : normal })
+    }
+
     static let light = ReadifyPalette(
         isEInk: false,
         isDark: false,
-        primary: Color(uiColor: UIColor(hex: 0x0D5C54)),
+        primary: token(0x0D5C54, increasedContrast: 0x07403A),
         onPrimary: Color(uiColor: UIColor(hex: 0xFFFFFF)),
         controlTint: Color(uiColor: UIColor(hex: 0x0D5C54)),
         onControlTint: Color(uiColor: UIColor(hex: 0xFFFFFF)),
@@ -37,19 +45,19 @@ struct ReadifyPalette: Equatable {
         background: Color(uiColor: UIColor(hex: 0xFAF8F5)),
         surface: Color(uiColor: UIColor(hex: 0xFFFFFF)),
         surfaceContainer: Color(uiColor: UIColor(hex: 0xF1EEE8)),
-        textPrimary: Color(uiColor: UIColor(hex: 0x1B1F1E)),
-        textSecondary: Color(uiColor: UIColor(hex: 0x575E5C)),
-        border: Color(uiColor: UIColor(hex: 0xD6D2C9)),
+        textPrimary: token(0x1B1F1E, increasedContrast: 0x000000),
+        textSecondary: token(0x575E5C, increasedContrast: 0x2B302F),
+        border: token(0xD6D2C9, increasedContrast: 0x575E5C),
         borderWidth: 0.85,
-        accentAmber: Color(uiColor: UIColor(hex: 0x9A5B25)),
-        success: Color(uiColor: UIColor(hex: 0x146C43)),
-        danger: Color(uiColor: UIColor(hex: 0xB42318))
+        accentAmber: token(0x9A5B25, increasedContrast: 0x6B3A12),
+        success: token(0x146C43, increasedContrast: 0x0A4A2C),
+        danger: token(0xB42318, increasedContrast: 0x8A1810)
     )
 
     static let dark = ReadifyPalette(
         isEInk: false,
         isDark: true,
-        primary: Color(uiColor: UIColor(hex: 0x5EC4B8)),
+        primary: token(0x5EC4B8, increasedContrast: 0x8FE3D8),
         onPrimary: Color(uiColor: UIColor(hex: 0x042E29)),
         controlTint: Color(uiColor: UIColor(hex: 0x14847A)),
         onControlTint: Color(uiColor: UIColor(hex: 0xFFFFFF)),
@@ -58,19 +66,19 @@ struct ReadifyPalette: Equatable {
         background: Color(uiColor: UIColor(hex: 0x111415)),
         surface: Color(uiColor: UIColor(hex: 0x181C1E)),
         surfaceContainer: Color(uiColor: UIColor(hex: 0x212729)),
-        textPrimary: Color(uiColor: UIColor(hex: 0xE3E6E5)),
-        textSecondary: Color(uiColor: UIColor(hex: 0x9AA3A1)),
-        border: Color(uiColor: UIColor(hex: 0x2E3638)),
+        textPrimary: token(0xE3E6E5, increasedContrast: 0xFFFFFF),
+        textSecondary: token(0x9AA3A1, increasedContrast: 0xD5DCDA),
+        border: token(0x2E3638, increasedContrast: 0x9AA3A1),
         borderWidth: 0.85,
-        accentAmber: Color(uiColor: UIColor(hex: 0xE5B583)),
-        success: Color(uiColor: UIColor(hex: 0x5DD39E)),
-        danger: Color(uiColor: UIColor(hex: 0xF97066))
+        accentAmber: token(0xE5B583, increasedContrast: 0xF3CFA8),
+        success: token(0x5DD39E, increasedContrast: 0x8CE8BF),
+        danger: token(0xF97066, increasedContrast: 0xFFA59E)
     )
 
     static let sepia = ReadifyPalette(
         isEInk: false,
         isDark: false,
-        primary: Color(uiColor: UIColor(hex: 0x7D4E24)),
+        primary: token(0x7D4E24, increasedContrast: 0x5A3413),
         onPrimary: Color(uiColor: UIColor(hex: 0xFFFFFF)),
         controlTint: Color(uiColor: UIColor(hex: 0x7D4E24)),
         onControlTint: Color(uiColor: UIColor(hex: 0xFFFFFF)),
@@ -79,13 +87,13 @@ struct ReadifyPalette: Equatable {
         background: Color(uiColor: UIColor(hex: 0xF5EFE0)),
         surface: Color(uiColor: UIColor(hex: 0xEFE6D2)),
         surfaceContainer: Color(uiColor: UIColor(hex: 0xE6DAC2)),
-        textPrimary: Color(uiColor: UIColor(hex: 0x3B2F23)),
-        textSecondary: Color(uiColor: UIColor(hex: 0x756452)),
-        border: Color(uiColor: UIColor(hex: 0xD3C3A8)),
+        textPrimary: token(0x3B2F23, increasedContrast: 0x1E160D),
+        textSecondary: token(0x756452, increasedContrast: 0x453728),
+        border: token(0xD3C3A8, increasedContrast: 0x6B5A45),
         borderWidth: 0.85,
-        accentAmber: Color(uiColor: UIColor(hex: 0x8C4F19)),
-        success: Color(uiColor: UIColor(hex: 0x2D6A4F)),
-        danger: Color(uiColor: UIColor(hex: 0xA61B1B))
+        accentAmber: token(0x8C4F19, increasedContrast: 0x5E320B),
+        success: token(0x2D6A4F, increasedContrast: 0x17442F),
+        danger: token(0xA61B1B, increasedContrast: 0x7A0F0F)
     )
 
     static let eInk = ReadifyPalette(
@@ -112,7 +120,7 @@ struct ReadifyPalette: Equatable {
     static let visualStudio = ReadifyPalette(
         isEInk: false,
         isDark: true,
-        primary: Color(uiColor: UIColor(hex: 0x5EC4B8)),
+        primary: token(0x5EC4B8, increasedContrast: 0x8FE3D8),
         onPrimary: Color(uiColor: UIColor(hex: 0x042E29)),
         controlTint: Color(uiColor: UIColor(hex: 0x14847A)),
         onControlTint: Color.white,
@@ -121,13 +129,13 @@ struct ReadifyPalette: Equatable {
         background: Color(uiColor: UIColor(hex: 0x0E1112)),
         surface: Color(uiColor: UIColor(hex: 0x161A1C)),
         surfaceContainer: Color(uiColor: UIColor(hex: 0x22282B)),
-        textPrimary: Color(uiColor: UIColor(hex: 0xF1F5F4)),
-        textSecondary: Color(uiColor: UIColor(hex: 0x9BA6A4)),
-        border: Color(uiColor: UIColor(hex: 0x2E3638)),
+        textPrimary: token(0xF1F5F4, increasedContrast: 0xFFFFFF),
+        textSecondary: token(0x9BA6A4, increasedContrast: 0xD5DCDA),
+        border: token(0x2E3638, increasedContrast: 0x9AA3A1),
         borderWidth: 0.85,
-        accentAmber: Color(uiColor: UIColor(hex: 0xE5B583)),
-        success: Color(uiColor: UIColor(hex: 0x5DD39E)),
-        danger: Color(uiColor: UIColor(hex: 0xF97066))
+        accentAmber: token(0xE5B583, increasedContrast: 0xF3CFA8),
+        success: token(0x5DD39E, increasedContrast: 0x8CE8BF),
+        danger: token(0xF97066, increasedContrast: 0xFFA59E)
     )
 }
 

@@ -11,6 +11,7 @@ struct VisualReaderScreen: View {
     let onExitReader: () -> Void
 
     @Environment(\.colorScheme) private var systemColorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @StateObject private var turnController = ReaderTurnController()
 
@@ -61,17 +62,13 @@ struct VisualReaderScreen: View {
         "\(source != nil)|\(currentPageIndex)|\(isDualPage)|\(isSpreadOffsetPlusOne)|\(Int(viewportW))x\(Int(viewportH))|\(cacheEpoch)"
     }
 
+    private var motion: ReadifyMotion {
+        ReadifyMotion(eInkMode: settings.eInkMode, reduceMotion: reduceMotion)
+    }
+
     private func setMenuVisible(_ visible: Bool) {
-        if settings.eInkMode {
-            var tx = Transaction()
-            tx.disablesAnimations = true
-            withTransaction(tx) {
-                showMenu = visible
-            }
-        } else {
-            withAnimation(.easeOut(duration: 0.16)) {
-                showMenu = visible
-            }
+        motion.perform(.easeOut(duration: 0.16)) {
+            showMenu = visible
         }
     }
 
@@ -227,6 +224,7 @@ struct VisualReaderScreen: View {
                     ) {
                         Button("返回書架", action: exitReaderSafely)
                             .buttonStyle(.borderedProminent)
+                            .tint(hudPalette.controlTint)
                     }
                 }
             }
