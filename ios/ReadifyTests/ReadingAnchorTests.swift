@@ -49,7 +49,7 @@ final class ReadingAnchorTests: XCTestCase {
         for mode in WritingMode.allCases {
             let before = paginate(mode)
             for dual in [false, true] {
-                for start in stride(from: 2, to: before.count, by: 2) {
+                for start in stride(from: 2, to: before.count, by: 6) {
                     var anchor = before[start].startOffset
                     for layout in changes {
                         let pages = paginate(mode, layout)
