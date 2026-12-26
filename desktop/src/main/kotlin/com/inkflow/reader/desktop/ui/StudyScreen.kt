@@ -237,7 +237,7 @@ fun applyAppThemeChangeToSettings(
 }
 
 fun resolveDesktopAppVersion(systemProp: String? = System.getProperty("readify.version")): String {
-    return systemProp?.trim()?.takeIf { it.isNotEmpty() } ?: "1.7.0"
+    return systemProp?.trim()?.takeIf { it.isNotEmpty() } ?: "1.7.1"
 }
 
 fun formatStudyBytes(bytes: Long): String {
