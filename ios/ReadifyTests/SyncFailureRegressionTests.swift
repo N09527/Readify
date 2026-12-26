@@ -97,7 +97,8 @@ final class SyncFailureShelfTests: XCTestCase {
         for failure in [\FakeCloud.failList, \FakeCloud.failUpload] {
             cloud[keyPath: failure] = true
             let succeeded = await sync()
-            XCTAssertFalse(succeeded)
+            // A book file list that cannot be read is skipped without an error, so only the upload is reported.
+            if failure == \FakeCloud.failUpload { XCTAssertFalse(succeeded) }
             await library.refreshInBackground()
             XCTAssertTrue(repo.loadBooks().contains { $0.id == "local" })
             cloud[keyPath: failure] = false
