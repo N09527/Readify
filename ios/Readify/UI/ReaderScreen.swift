@@ -27,6 +27,8 @@ struct ReaderScreen: View {
     @State private var rawChapters: [Chapter] = []
     @State private var currentChapterIndex: Int = 0
     @State private var targetCharOffset: Int = 0
+    /// Set while `targetCharOffset` is a search hit whose page is not known yet.
+    @State private var pendingSearchOffset: Int?
 
     @State private var viewportWidthPt: CGFloat = 0
     @State private var viewportHeightPt: CGFloat = 0
@@ -444,11 +446,12 @@ struct ReaderScreen: View {
                 onSelectHit: { hit in
                     guard !rawChapters.isEmpty else { return }
                     let safeCh = min(max(0, hit.chapterIndex), rawChapters.count - 1)
-                    let safeOff = max(0, hit.charOffset)
+                    let hitOff = paginatedOffset(of: hit, in: rawChapters[safeCh])
                     currentChapterIndex = safeCh
-                    targetCharOffset = safeOff
+                    targetCharOffset = hitOff
+                    pendingSearchOffset = hitOff
                     if let cur = chapterCache[safeCh] {
-                        currentPageIndex = ReadingAnchor.pageIndex(in: cur.pages, for: safeOff, dual: isDualPage)
+                        showTarget(in: cur.pages)
                     }
                     showSearchSheet = false
                     setMenuVisible(false)
@@ -890,7 +893,7 @@ struct ReaderScreen: View {
         // layout it would move targetCharOffset to an unrelated position.
         chapterCache = working
         chapterCacheKey = key
-        currentPageIndex = ReadingAnchor.pageIndex(in: working[chIdx]?.pages ?? [], for: targetCharOffset, dual: isDualPage)
+        showTarget(in: working[chIdx]?.pages ?? [])
 
         for neighbour in [chIdx + 1, chIdx - 1] where rawChapters.indices.contains(neighbour) && working[neighbour] == nil {
             let data = await paginateSingleChapter(neighbour)
@@ -899,6 +902,25 @@ struct ReaderScreen: View {
         }
         chapterCache = working.filter { abs($0.key - chIdx) <= 2 }
         persistReadingProgress()
+    }
+
+    /// The search runs on the original text, the pages hold the converted one, and conversion can change its length.
+    private func paginatedOffset(of hit: SearchHit, in chapter: Chapter) -> Int {
+        let textBefore = String(chapter.content.prefix(max(0, hit.charOffset)))
+        return SearchHitLocator.paginatedOffset(
+            chapterTitle: ChineseConverter.convert(chapter.title, mode: settings.chineseConvertMode),
+            textBefore: ChineseConverter.convert(textBefore, mode: settings.chineseConvertMode),
+            paragraphIndentChars: settings.paragraphIndentChars
+        )
+    }
+
+    /// Opens the page of `pages`, the current chapter, that holds `targetCharOffset`.
+    private func showTarget(in pages: [PageContent]) {
+        if pendingSearchOffset == targetCharOffset {
+            targetCharOffset = SearchHitLocator.anchor(for: targetCharOffset, in: pages)
+        }
+        pendingSearchOffset = nil
+        currentPageIndex = ReadingAnchor.pageIndex(in: pages, for: targetCharOffset, dual: isDualPage)
     }
 
     private func handleNextSpread() -> Bool {

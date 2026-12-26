@@ -457,9 +457,12 @@ final class CloudSyncManager {
         var remoteBookFileSet: Set<String> = []
         if effectiveSyncBookFiles {
             await onProgress("正在比對雲端書檔清單…")
-            if let listed = try? await client.listFiles(subFolder: Self.booksSubfolder) {
+            do {
+                let listed = try await client.listFiles(subFolder: Self.booksSubfolder)
                 remoteListSucceeded = true
                 remoteBookFileSet = Set(listed.filter { !$0.isDirectory }.map { $0.name })
+            } catch {
+                errors.append("讀取雲端書檔清單失敗，這次沒有比對雲端書檔：\(error.localizedDescription)")
             }
         }
 
