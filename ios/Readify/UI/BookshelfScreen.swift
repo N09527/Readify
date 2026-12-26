@@ -68,7 +68,6 @@ struct BookshelfScreen: View {
     let onSortChange: (ShelfSortField, Bool) -> Void
     let onCoverSizeChange: (ShelfCoverSize) -> Void
     let onAppThemeChange: (AppThemeMode, Bool) -> Void
-    let onOpenCloudSync: () -> Void
     let onOpenExtensions: () -> Void
     let shelfSource: ShelfSource
     let onShelfSourceChange: (ShelfSource) -> Void
@@ -753,24 +752,6 @@ struct BookshelfScreen: View {
                             isSearchActive = true
                         }
                     }
-
-                    HeaderIconButton(
-                        systemImage: "puzzlepiece.extension",
-                        accessibilityTitle: "擴充來源",
-                        eInkMode: eInkMode,
-                        palette: p,
-                        size: btnSize,
-                        action: onOpenExtensions
-                    )
-
-                    HeaderIconButton(
-                        systemImage: "icloud.and.arrow.up",
-                        accessibilityTitle: "雲端同步與備份",
-                        eInkMode: eInkMode,
-                        palette: p,
-                        size: btnSize,
-                        action: onOpenCloudSync
-                    )
 
                     if horizontalSizeClass == .regular {
                         HeaderIconButton(

@@ -596,6 +596,7 @@ struct NumericSliderControl: View {
                     Text(unit)
                         .font(.caption)
                         .foregroundStyle(p.textSecondary)
+                        .fixedSize()
 
                     if isFocused {
                         Button {
