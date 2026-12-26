@@ -198,7 +198,7 @@ final class ReaderCanvasUIView: UIView {
             onBoundaryReached?(true)
             return
         }
-        if settings.effectiveAnimation == .NONE {
+        if ReadifyMotion.pageTurn(settings) == .NONE {
             _ = onRequestNextSpread?()
             return
         }
@@ -211,7 +211,7 @@ final class ReaderCanvasUIView: UIView {
             onBoundaryReached?(false)
             return
         }
-        if settings.effectiveAnimation == .NONE {
+        if ReadifyMotion.pageTurn(settings) == .NONE {
             _ = onRequestPrevSpread?()
             return
         }
@@ -230,7 +230,7 @@ final class ReaderCanvasUIView: UIView {
         let fromLeft = isCurlFromLeftEdge(dir)
         cornerY = h
 
-        if settings.effectiveAnimation == .SLIDE {
+        if ReadifyMotion.pageTurn(settings) == .SLIDE {
             let startX = fromLeft ? (w * 0.04) : (w * 0.96)
             let endX = fromLeft ? w : 0
             touchX = startX
@@ -349,7 +349,7 @@ final class ReaderCanvasUIView: UIView {
         if isDragging && turnDirection != .none {
             touchX = min(bounds.width, max(0, pt.x))
             touchY = min(bounds.height - 1, max(1, pt.y))
-            if settings.effectiveAnimation != .NONE {
+            if ReadifyMotion.pageTurn(settings) != .NONE {
                 setNeedsDisplay()
             }
         }
@@ -386,7 +386,7 @@ final class ReaderCanvasUIView: UIView {
         let flickedEnough = curlFromLeft ? (velocityX > 380) : (velocityX < -380)
         let shouldCommit = !cancelled && (movedEnough || flickedEnough)
 
-        switch settings.effectiveAnimation {
+        switch ReadifyMotion.pageTurn(settings) {
         case .NONE:
             let dir = turnDirection
             resetTurnState()
@@ -545,7 +545,7 @@ final class ReaderCanvasUIView: UIView {
             return
         }
 
-        if turnDirection == .none || settings.effectiveAnimation == .NONE {
+        if turnDirection == .none || ReadifyMotion.pageTurn(settings) == .NONE {
             curImg.draw(in: bounds)
             return
         }
@@ -556,7 +556,7 @@ final class ReaderCanvasUIView: UIView {
         }
 
         let fromLeft = isCurlFromLeftEdge(turnDirection)
-        switch settings.effectiveAnimation {
+        switch ReadifyMotion.pageTurn(settings) {
         case .SLIDE:
             PageCurlRenderer.drawSlideTransition(
                 ctx: ctx,

@@ -38,7 +38,7 @@ struct StudySubpage<Content: View>: View {
     }
 }
 
-/// A row that leads somewhere else. Put it in a `NavigationLink` or a `Button`.
+/// A row that leads somewhere else. Put it in a `Button`.
 struct StudyRowLabel: View {
     let title: String
     let subtitle: String
@@ -115,11 +115,24 @@ struct StudyStatusBanner: View {
     let isBusy: Bool
     let palette: ReadifyPalette
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    /// Stands in for the moving progress bar when animations are off.
+    private var showsStaticProgress: Bool {
+        isBusy && !ReadifyMotion(eInkMode: palette.isEInk, reduceMotion: reduceMotion).isOn
+    }
+
+    private var systemImage: String {
+        if showsStaticProgress { return "arrow.triangle.2.circlepath" }
+        return isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
+    }
+
     var body: some View {
         let p = palette
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 8) {
-                Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                Image(systemName: systemImage)
                     .font(.footnote)
                     .foregroundStyle(p.isEInk ? Color.black : (isError ? p.danger : p.primary))
                 Text(message)
@@ -127,7 +140,7 @@ struct StudyStatusBanner: View {
                     .foregroundStyle(p.isEInk ? Color.black : (isError ? p.danger : p.textPrimary))
                 Spacer(minLength: 0)
             }
-            if isBusy {
+            if isBusy && !showsStaticProgress {
                 ProgressView()
                     .progressViewStyle(.linear)
                     .tint(p.controlTint)
@@ -143,7 +156,7 @@ struct StudyStatusBanner: View {
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(
             RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(p.isEInk ? Color.black : (isError ? p.danger.opacity(0.45) : p.border), lineWidth: p.borderWidth)
+                .strokeBorder(p.isEInk ? Color.black : (isError ? p.danger.opacity(contrast == .increased ? 1 : 0.45) : p.border), lineWidth: p.borderWidth)
         )
     }
 }
