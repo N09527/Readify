@@ -260,8 +260,8 @@ class DesktopDp3StudyScreenTest {
         assertEquals("1.5 KB", formatStudyBytes(1536L))
         assertEquals("2.00 MB", formatStudyBytes(2L * 1024L * 1024L))
 
-        assertEquals("1.7.0", resolveDesktopAppVersion(null))
-        assertEquals("1.7.0", resolveDesktopAppVersion("   "))
+        assertEquals("1.7.1", resolveDesktopAppVersion(null))
+        assertEquals("1.7.1", resolveDesktopAppVersion("   "))
         assertEquals("1.8.0", resolveDesktopAppVersion("1.8.0"))
     }
 }
