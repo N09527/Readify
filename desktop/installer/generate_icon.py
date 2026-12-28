@@ -1,67 +1,113 @@
 #!/usr/bin/env python3
-"""Generates crisp multi-size Readify icon.ico and icon.png using pure Python stdlib (zlib + struct)."""
-import math
+"""Derives the desktop icon.png and multi-size icon.ico from the iOS AppIcon master.
+
+The 1024x1024 iOS AppIcon is the single source of artwork for every platform; this script only
+downscales it (full-bleed square, no recolouring, no rounded plate) and never draws artwork itself.
+CI re-runs it before packaging, so it uses the Python stdlib only.
+"""
 import os
 import struct
 import sys
 import zlib
 
+SOURCE = os.path.normpath(
+    os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "../../ios/Readify/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+    )
+)
+ICO_SIZES = [16, 24, 32, 48, 64, 128, 256]
+PNG_SIZE = 256
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
-def render_rgba(size: int) -> bytes:
-    buf = bytearray(size * size * 4)
-    s = float(size)
-    radius = s * 0.22
 
-    for y in range(size):
-        fy = y + 0.5
-        for x in range(size):
-            fx = x + 0.5
-            # Rounded-square SDF
-            dx = max(abs(fx - s * 0.5) - (s * 0.46 - radius), 0.0)
-            dy = max(abs(fy - s * 0.5) - (s * 0.46 - radius), 0.0)
-            dist = math.hypot(dx, dy) - radius
-            if dist > 0.8:
-                continue
-            alpha = 1.0 if dist < -0.6 else max(0.0, min(1.0, (0.8 - dist) / 1.4))
+def decode_png(data: bytes) -> tuple[int, list[bytes]]:
+    """Decodes a square, opaque, 8-bit RGB, non-interlaced PNG into (size, RGB rows)."""
+    if not data.startswith(PNG_SIGNATURE):
+        raise ValueError("not a PNG file")
+    ihdr = b""
+    idat = bytearray()
+    pos = len(PNG_SIGNATURE)
+    while pos < len(data):
+        (length,) = struct.unpack_from(">I", data, pos)
+        tag = data[pos + 4 : pos + 8]
+        body = data[pos + 8 : pos + 8 + length]
+        if tag == b"IHDR":
+            ihdr = body
+        elif tag == b"IDAT":
+            idat.extend(body)
+        pos += 12 + length
 
-            # Deep indigo-teal gradient background
-            t = (fx * 0.45 + fy * 0.55) / s
-            r = int(26 * (1 - t) + 18 * t)
-            g = int(78 * (1 - t) + 118 * t)
-            b = int(148 * (1 - t) + 150 * t)
+    width, height, depth, color, _, _, interlace = struct.unpack(">IIBBBBB", ihdr)
+    if width != height or (depth, color, interlace) != (8, 2, 0):
+        raise ValueError(
+            "expected a square 8-bit RGB non-interlaced PNG, got "
+            f"{width}x{height} depth={depth} color={color} interlace={interlace}"
+        )
 
-            # Open book pages in warm ivory
-            nx = (fx - s * 0.5) / (s * 0.5)
-            ny = (fy - s * 0.5) / (s * 0.5)
-            arch = 0.06 * (1.0 - min(1.0, (abs(nx) / 0.58) ** 1.6))
-            in_book = abs(nx) <= 0.58 and (-0.42 + arch) <= ny <= (0.44 + arch)
-            if in_book:
-                spine_dist = abs(nx)
-                if spine_dist < 0.032:
-                    r, g, b = 212, 204, 188
+    bpp = 3
+    stride = width * bpp
+    raw = zlib.decompress(bytes(idat))
+    if len(raw) != height * (stride + 1):
+        raise ValueError("unexpected PNG data length")
+    rows = []
+    prev = bytes(stride)
+    for y in range(height):
+        start = y * (stride + 1)
+        kind = raw[start]
+        row = bytearray(raw[start + 1 : start + 1 + stride])
+        if kind > 4:
+            raise ValueError(f"unknown PNG filter {kind}")
+        if kind:
+            for i in range(stride):
+                left = row[i - bpp] if i >= bpp else 0
+                up = prev[i]
+                if kind == 1:
+                    pred = left
+                elif kind == 2:
+                    pred = up
+                elif kind == 3:
+                    pred = (left + up) >> 1
                 else:
-                    shade = max(0.0, 0.12 - spine_dist * 0.5)
-                    r = int(252 * (1 - shade) + 215 * shade)
-                    g = int(249 * (1 - shade) + 212 * shade)
-                    b = int(241 * (1 - shade) + 202 * shade)
+                    corner = prev[i - bpp] if i >= bpp else 0
+                    pa = abs(up - corner)
+                    pb = abs(left - corner)
+                    pc = abs(left + up - 2 * corner)
+                    pred = left if pa <= pb and pa <= pc else up if pb <= pc else corner
+                row[i] = (row[i] + pred) & 0xFF
+        prev = bytes(row)
+        rows.append(prev)
+    return width, rows
 
-                    # Subtle vertical/horizontal text lines on pages
-                    if 0.10 <= spine_dist <= 0.48 and -0.26 <= ny <= 0.28:
-                        col_phase = (spine_dist - 0.10) / 0.095
-                        frac = abs(col_phase - round(col_phase))
-                        if frac < 0.18:
-                            r, g, b = 78, 114, 152
 
-                    # Bookmark ribbon on right page
-                    if 0.24 <= nx <= 0.34 and -0.42 <= ny <= 0.05:
-                        r, g, b = 232, 93, 74
+def box_weights(src: int, dst: int) -> list[list[tuple[int, int]]]:
+    """For each output pixel, the (source index, coverage) pairs it averages; coverage sums to src."""
+    return [
+        [
+            (i, min((i + 1) * dst, (d + 1) * src) - max(i * dst, d * src))
+            for i in range(d * src // dst, ((d + 1) * src + dst - 1) // dst)
+        ]
+        for d in range(dst)
+    ]
 
-            idx = (y * size + x) * 4
-            buf[idx] = max(0, min(255, r))
-            buf[idx + 1] = max(0, min(255, g))
-            buf[idx + 2] = max(0, min(255, b))
-            buf[idx + 3] = int(alpha * 255)
-    return bytes(buf)
+
+def downscale_rgba(src: int, rows: list[bytes], size: int) -> bytes:
+    """Area-averages the RGB rows down to size x size opaque RGBA."""
+    if size > src:
+        raise ValueError(f"source {src}px is smaller than the requested {size}px icon")
+    weights = box_weights(src, size)
+    total = src * src
+    out = bytearray()
+    for row_weights in weights:
+        columns = [0] * (src * 3)
+        for y, wy in row_weights:
+            columns = [acc + wy * value for acc, value in zip(columns, rows[y])]
+        for col_weights in weights:
+            for channel in range(3):
+                acc = sum(wx * columns[x * 3 + channel] for x, wx in col_weights)
+                out.append((acc + total // 2) // total)
+            out.append(255)
+    return bytes(out)
 
 
 def encode_png(size: int, rgba: bytes) -> bytes:
@@ -77,18 +123,10 @@ def encode_png(size: int, rgba: bytes) -> bytes:
 
     ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
     idat = zlib.compress(bytes(raw_rows), 9)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
+    return PNG_SIGNATURE + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
 
 
-def encode_ico(sizes: list[int]) -> tuple[bytes, bytes]:
-    pngs = []
-    largest_png = b""
-    for sz in sizes:
-        p = encode_png(sz, render_rgba(sz))
-        pngs.append((sz, p))
-        if sz == max(sizes):
-            largest_png = p
-
+def encode_ico(pngs: list[tuple[int, bytes]]) -> bytes:
     header = struct.pack("<HHH", 0, 1, len(pngs))
     offset = 6 + 16 * len(pngs)
     entries = bytearray()
@@ -98,13 +136,18 @@ def encode_ico(sizes: list[int]) -> tuple[bytes, bytes]:
         entries.extend(struct.pack("<BBBBHHII", dim_byte, dim_byte, 0, 0, 1, 32, len(p), offset))
         payload.extend(p)
         offset += len(p)
-    return bytes(header + entries + payload), largest_png
+    return bytes(header + entries + payload)
 
 
 def main() -> None:
     out_dir = sys.argv[1] if len(sys.argv) > 1 else "src/main/resources"
+    with open(SOURCE, "rb") as f:
+        src, rows = decode_png(f.read())
+    pngs = {sz: encode_png(sz, downscale_rgba(src, rows, sz)) for sz in {*ICO_SIZES, PNG_SIZE}}
+    ico_bytes = encode_ico([(sz, pngs[sz]) for sz in ICO_SIZES])
+    png_bytes = pngs[PNG_SIZE]
+
     os.makedirs(out_dir, exist_ok=True)
-    ico_bytes, png_bytes = encode_ico([16, 32, 48, 64, 128, 256])
     with open(os.path.join(out_dir, "icon.ico"), "wb") as f:
         f.write(ico_bytes)
     with open(os.path.join(out_dir, "icon.png"), "wb") as f:
