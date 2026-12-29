@@ -1,11 +1,13 @@
 package com.inkflow.reader.sync
 
 import android.app.Application
+import android.net.Uri
 import com.inkflow.reader.ReadifyApplication
 import com.inkflow.reader.data.AppRepository
 import com.inkflow.reader.data.SafeJsonFile
 import com.inkflow.reader.extensions.ExtensionManager
 import com.inkflow.reader.extensions.OnlineLibraryRepository
+import com.inkflow.reader.extensions.OnlineWorkRecord
 import com.inkflow.reader.model.BookFormat
 import com.inkflow.reader.model.BookItem
 import com.inkflow.reader.ui.SyncStripKind
@@ -242,13 +244,15 @@ class SyncFailureRecoveryTest {
         assertEquals(setOf("A", "L"), shelf())
     }
 
+    /** The strip as it is after the app is reopened. */
+    private fun reopened() = resolveSyncStripModel(
+        syncState = CloudSyncCoordinator.UiState(),
+        config = AppRepository(app).loadCloudSyncConfig(),
+        storageNotices = emptyMap(),
+    )
+
     @Test
     fun `errors of the last sync are visible on the strip after the app is reopened`() {
-        fun reopened() = resolveSyncStripModel(
-            syncState = CloudSyncCoordinator.UiState(),
-            config = AppRepository(app).loadCloudSyncConfig(),
-            storageNotices = emptyMap(),
-        )
         cloud.failure = FailurePoint.ONE_BOOK_DOWNLOAD
         sync()
         assertEquals(SyncStripKind.ERROR, reopened().kind)
@@ -413,6 +417,68 @@ class SyncFailureRecoveryTest {
         assertRecovers()
     }
 
+    private fun assertStoppedByOnlineLibrary(label: String, errorCount: Int) {
+        val record = stateBytes()
+        val result = sync()
+        assertTrue("$label：寫入失敗沒有回報", result.isFailure)
+        val message = result.exceptionOrNull()?.message.orEmpty()
+        assertTrue("$label：$message", "無法寫入" in message)
+        assertNothingLost(label)
+        assertEquals(label, emptyList<String>(), cloud.deletions)
+        assertArrayEquals("$label：雲端紀錄", record, stateBytes())
+        assertEquals("$label：異常數", errorCount, repo.loadCloudSyncConfig().lastSyncErrorCount)
+        assertEquals(label, SyncStripKind.ERROR, reopened().kind)
+        assertTrue(reopened().primaryText, reopened().primaryText.startsWith("上次同步有 $errorCount 項異常 · "))
+    }
+
+    @Test
+    fun `online works that cannot be written stop the sync and count as an error`() {
+        block("online_library.json")
+        repeat(2) { assertStoppedByOnlineLibrary("第 ${it + 1} 輪", errorCount = 1) }
+        unblock("online_library.json")
+        assertRecovers()
+        assertEquals(0, repo.loadCloudSyncConfig().lastSyncErrorCount)
+        assertEquals(SyncStripKind.SYNCED, reopened().kind)
+    }
+
+    @Test
+    fun `online works that cannot be written are counted on top of the other errors of that sync`() {
+        cloud.failure = FailurePoint.ONE_BOOK_DOWNLOAD
+        block("online_library.json")
+        assertStoppedByOnlineLibrary("另有一本下載失敗", errorCount = 2)
+        unblock("online_library.json")
+        cloud.failure = null
+        assertRecovers()
+    }
+
+    @Test
+    fun `an online work stays on the shelf when the works cannot be written and reaches the cloud later`() {
+        OnlineLibraryRepository.getInstance(app).upsertWork(WORK, repo)
+        block("online_library.json")
+        repeat(2) {
+            assertStoppedByOnlineLibrary("第 ${it + 1} 輪", errorCount = 1)
+            assertTrue("線上作品不在書架上", WORK.bookId in shelf())
+        }
+        unblock("online_library.json")
+        reopenApp()
+        assertEquals(emptyList<String>(), sync().getOrThrow().errors)
+        assertTrue(WORK.bookId in shelf())
+        val works = JSONObject(String(stateBytes())).getJSONArray("onlineWorks")
+        assertEquals(1, works.length())
+        assertNothingLost("恢復後")
+    }
+
+    @Test
+    fun `restoring a backup reports online works that cannot be written`() {
+        val backup = temp.newFile("backup.json").apply { writeText("""{"books":[],"bookmarks":[]}""") }
+        fun restore() = runBlocking { CloudSyncManager(repo).importLocalBackupUri(Uri.fromFile(backup)) {} }
+        block("online_library.json")
+        assertTrue("寫入失敗沒有回報", restore().isFailure)
+        assertTrue("L" in shelf())
+        unblock("online_library.json")
+        restore().getOrThrow()
+    }
+
     // ---------------- Half a sync ----------------
 
     /** What Google Drive clients report when the question for the record gets an unreadable answer. */
@@ -460,6 +526,7 @@ class SyncFailureRecoveryTest {
     private companion object {
         const val STATE = "sync_state.json"
         const val DELETE_D = "delete books/D.txt"
+        val WORK = OnlineWorkRecord(sourceId = "1", sourceName = "來源", workUrl = "/w", title = "線上作品", inShelf = true)
         val CONFIG = CloudSyncConfig(
             syncExtensions = false,
             webDav = WebDavConfig(serverUrl = "https://mock.local/dav", remoteFolder = "Readify"),
