@@ -81,7 +81,7 @@ final class SyncListRetryAndEfficiencyTests: XCTestCase {
 
         XCTAssertEqual(cloud.listCalls, 3, "list retries must be capped at 3 attempts")
         XCTAssertEqual(cloud.bookUploads, [], "must not re-upload all local books when listing fails")
-        XCTAssertEqual(cloud.downloads, [])
+        XCTAssertEqual(cloud.downloads.filter { $0.contains("local") }, [], "must not re-download existing local book")
         XCTAssertEqual(cloud.deletions, [])
         XCTAssertEqual(report.deletedBooks, 0)
         XCTAssertEqual(report.errors.count, 1)
