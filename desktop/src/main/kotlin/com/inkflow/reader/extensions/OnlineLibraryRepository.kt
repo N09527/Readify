@@ -18,17 +18,12 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import java.io.File
-import java.io.IOException
 
 @Serializable
 private data class OnlineLibraryDiskState(
     val works: List<OnlineWorkRecord> = emptyList(),
     val deletedWorkKeys: Set<String> = emptySet(),
 )
-
-/** The online works could not be saved on this device. The file still holds what it held before. */
-class OnlineLibrarySaveException(cause: Throwable) :
-    IOException("無法寫入這台裝置的線上作品資料：${cause.message ?: cause.javaClass.simpleName}", cause)
 
 class OnlineLibraryRepository private constructor(private val stateFile: File) {
 
@@ -326,8 +321,8 @@ class OnlineLibraryRepository private constructor(private val stateFile: File) {
     }
 
     /**
-     * Throws [OnlineLibrarySaveException] if the works cannot be saved. The shelf gets its online books back even then,
-     * because the caller has just saved it without them.
+     * Throws [com.inkflow.reader.data.StateSaveException] if the works cannot be saved. The shelf gets its online books
+     * back even then, because the caller has just saved it without them.
      */
     fun replaceSyncedState(
         mergedWorks: List<OnlineWorkRecord>,
@@ -338,7 +333,7 @@ class OnlineLibraryRepository private constructor(private val stateFile: File) {
         deletedWorkKeys = mergedDeletedSyncKeys
         val saved = saveToDiskLocked()
         reconcileAllWithBookshelf(appRepository)
-        saved.onFailure { throw OnlineLibrarySaveException(it) }
+        saved.getOrThrow()
     }
 
     fun reconcileAllWithBookshelf(appRepository: AppRepository) = synchronized(lock) {

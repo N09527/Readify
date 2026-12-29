@@ -156,11 +156,14 @@ class ExtensionManager private constructor(private val appContext: Context) {
         }.getOrDefault(ExtensionBackupMeta())
     }
 
-    private fun saveBackupMeta(meta: ExtensionBackupMeta) {
-        runCatching {
+    // Only mergeAndApplySyncedExtensionsJson checks the results of these saves.
+
+    private fun saveBackupMeta(meta: ExtensionBackupMeta): Result<Unit> {
+        val saved = runCatching {
             SafeJsonFile.write(backupMetaFile, json.encodeToString(meta))
         }
         _pinnedSourceIdsFlow.value = meta.pinnedSources.keys
+        return saved
     }
 
     private fun updateBackupMeta(transform: (ExtensionBackupMeta) -> ExtensionBackupMeta) {
@@ -203,11 +206,12 @@ class ExtensionManager private constructor(private val appContext: Context) {
         }.getOrDefault(emptyList())
     }
 
-    private fun saveReposToDisk(repos: List<ExtensionRepoItem>) {
-        runCatching {
+    private fun saveReposToDisk(repos: List<ExtensionRepoItem>): Result<Unit> {
+        val saved = runCatching {
             SafeJsonFile.write(reposFile, json.encodeToString(repos))
         }
         _reposFlow.value = repos
+        return saved
     }
 
     private fun loadTrustedSignatures(): Set<String> {
@@ -217,10 +221,8 @@ class ExtensionManager private constructor(private val appContext: Context) {
         }.getOrDefault(emptySet())
     }
 
-    private fun saveTrustedSignatures(sigs: Set<String>) {
-        runCatching {
-            SafeJsonFile.write(trustedFile, json.encodeToString(sigs))
-        }
+    private fun saveTrustedSignatures(sigs: Set<String>): Result<Unit> = runCatching {
+        SafeJsonFile.write(trustedFile, json.encodeToString(sigs))
     }
 
     fun normalizeRepoBaseUrl(rawUrl: String): String? {
@@ -1264,6 +1266,10 @@ class ExtensionManager private constructor(private val appContext: Context) {
             .put("sourceBrowse", sourceBrowseObj)
     }
 
+    /**
+     * Returns what must go to the cloud, and warnings. That is built from the files of this device, so this throws
+     * [com.inkflow.reader.data.StateSaveException] if one cannot be saved.
+     */
     suspend fun mergeAndApplySyncedExtensionsJson(
         remoteObj: JSONObject?,
         allowAutoInstallPackages: Boolean,
@@ -1288,7 +1294,7 @@ class ExtensionManager private constructor(private val appContext: Context) {
         }
         val mergedTrusted = loadTrustedSignatures().map { it.lowercase() }.toSet() + remoteTrusted
         if (mergedTrusted.isNotEmpty()) {
-            saveTrustedSignatures(mergedTrusted)
+            saveTrustedSignatures(mergedTrusted).getOrThrow()
         }
 
         // 2. Merge Repositories (Last-Write-Wins by canonical normalized baseUrl)
@@ -1327,7 +1333,7 @@ class ExtensionManager private constructor(private val appContext: Context) {
                     addedTimeMs = remoteTs,
                 )
                 if (remoteItem.signingKeyFingerprint.isNotBlank()) {
-                    saveTrustedSignatures(loadTrustedSignatures() + remoteItem.signingKeyFingerprint)
+                    saveTrustedSignatures(loadTrustedSignatures() + remoteItem.signingKeyFingerprint).getOrThrow()
                 }
                 val localItem = repoMap[key]
                 if (localItem == null || remoteTs > localItem.addedTimeMs) {
@@ -1350,7 +1356,12 @@ class ExtensionManager private constructor(private val appContext: Context) {
             }
 
         if (reposChanged || finalRepos.size != _reposFlow.value.size) {
-            saveReposToDisk(finalRepos)
+            val reposBefore = _reposFlow.value
+            saveReposToDisk(finalRepos).onFailure {
+                // Otherwise the next sync finds nothing changed and never saves them.
+                _reposFlow.value = reposBefore
+                throw it
+            }
         }
 
         // 3. Merge Installed vs Uninstalled Extensions
@@ -1401,7 +1412,7 @@ class ExtensionManager private constructor(private val appContext: Context) {
                 val sig = item.optString("signatureHash").trim().lowercase()
                 val trusted = item.optBoolean("isTrusted", true)
                 if (trusted && sig.isNotEmpty()) {
-                    saveTrustedSignatures(loadTrustedSignatures() + sig)
+                    saveTrustedSignatures(loadTrustedSignatures() + sig).getOrThrow()
                 }
                 val prev = desiredMap[pkg]
                 if (prev == null || remoteTs >= prev.updatedAtMs) {
@@ -1556,7 +1567,7 @@ class ExtensionManager private constructor(private val appContext: Context) {
                 sourcePrefTimestamps = mergedPrefTimestamps,
                 showNsfwUpdatedAtMs = mergedShowNsfwTs,
             )
-        )
+        ).getOrThrow()
 
         if (prefsApplied || mergedTrusted != remoteTrusted) {
             reloadInstalledExtensions()

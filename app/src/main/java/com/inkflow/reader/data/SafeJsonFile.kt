@@ -10,6 +10,10 @@ import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
+/** [file] could not be saved on this device. It still holds what it held before. */
+class StateSaveException(file: File, cause: Throwable) :
+    IOException("無法寫入這台裝置的資料檔 ${file.name}：${cause.message ?: cause.javaClass.simpleName}", cause)
+
 /**
  * Writes the app's JSON state files so that a crash, a full disk or a killed process leaves either
  * the complete old version or the complete new one, and reads the important ones so that a damaged
@@ -56,11 +60,18 @@ object SafeJsonFile {
     private val replacements = HashMap<String, Int>()
 
     /**
-     * Throws if anything fails; [target] is then unchanged. Never falls back to overwriting in place.
+     * Throws [StateSaveException] if anything fails; [target] is then unchanged. Never falls back to overwriting in place.
+     * During a sync it must reach [com.inkflow.reader.sync.CloudSyncManager], which counts it as an error.
      * Does nothing while [isPaused], because the caller's data then does not include what is on disk.
      */
     fun write(target: File, text: String) = synchronized(writeLock) {
-        if (!isPaused(target)) write(target, text) {}
+        if (!isPaused(target)) {
+            try {
+                write(target, text) {}
+            } catch (e: Exception) {
+                throw StateSaveException(target, e)
+            }
+        }
     }
 
     fun isPaused(target: File): Boolean = synchronized(writeLock) { target.absolutePath in paused }

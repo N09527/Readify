@@ -94,12 +94,14 @@ class ExtensionManager private constructor(
         }.getOrDefault(ExtensionBackupMeta())
     }
 
-    private fun saveBackupMeta(meta: ExtensionBackupMeta) {
-        runCatching {
+    /** Only [mergeAndApplySyncedExtensionsJson] checks the result. */
+    private fun saveBackupMeta(meta: ExtensionBackupMeta): Result<Unit> {
+        val saved = runCatching {
             SafeJsonFile.write(metaFile, json.encodeToString(ExtensionBackupMeta.serializer(), meta))
         }
         _pinnedSourcesFlow.value = meta.pinnedSources.keys
         _customUserAgentFlow.value = meta.customUserAgent
+        return saved
     }
 
     private inline fun updateBackupMeta(transform: (ExtensionBackupMeta) -> ExtensionBackupMeta) {
@@ -941,6 +943,10 @@ class ExtensionManager private constructor(
             .put("sourceBrowse", sourceBrowseObj)
     }
 
+    /**
+     * Returns what must go to the cloud, and warnings. That is built from the files of this device, so this throws
+     * [com.inkflow.reader.data.StateSaveException] if one cannot be saved.
+     */
     suspend fun mergeAndApplySyncedExtensionsJson(
         remoteObj: JSONObject?,
         allowAutoInstallPackages: Boolean,
@@ -1238,7 +1244,7 @@ class ExtensionManager private constructor(
                 customUserAgentUpdatedAtMs = mergedCustomUaTs,
                 cachedSourcePrefs = mergedCachedPrefs,
             )
-        )
+        ).getOrThrow()
 
         if (hostReady) {
             reloadInstalledExtensions()
