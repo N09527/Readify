@@ -2,6 +2,7 @@ package com.inkflow.reader.sync
 
 import android.net.Uri
 import com.inkflow.reader.data.AppRepository
+import com.inkflow.reader.extensions.OnlineLibrarySaveException
 import com.inkflow.reader.model.*
 import com.inkflow.reader.parser.BookParser
 import kotlinx.coroutines.Dispatchers
@@ -696,7 +697,12 @@ class CloudSyncManager(
             repository.saveDeletedFolderTimestamps(mergedDeletedFolders)
             repository.saveDeletedBookTombstones(finalMergedDeletedBooks)
             repository.saveBooks(mergedBooks)
-            onlineRepo.replaceSyncedState(mergedOnlineWorks, mergedDeletedOnlineKeys, repository)
+            try {
+                onlineRepo.replaceSyncedState(mergedOnlineWorks, mergedDeletedOnlineKeys, repository)
+            } catch (e: OnlineLibrarySaveException) {
+                saveStoppedSyncResult(config, errors)
+                throw e
+            }
             repository.saveAllBookmarksPublic(mergedBookmarks)
             repository.saveDeletedBookmarkIds(mergedDeletedBookmarks)
 
@@ -786,6 +792,24 @@ class CloudSyncManager(
 
             report
             }
+        }
+    }
+
+    /**
+     * Counts a sync that stopped because its result could not be saved together with the [errors] it already had, so that
+     * it is still visible after the app is reopened, unless that cannot be saved either.
+     */
+    private fun saveStoppedSyncResult(config: CloudSyncConfig, errors: List<String>) {
+        runCatching {
+            val stored = repository.loadCloudSyncConfig()
+            // An unreadable configuration loads as an empty one. Saving that would erase the sign-in.
+            if (!stored.isActiveProviderConfigured) return
+            repository.saveCloudSyncConfig(
+                stored.copy(
+                    lastSyncTimeMs = System.currentTimeMillis(),
+                    lastSyncSummary = "[${config.activeProvider.label}] 無法寫入這台裝置的線上作品資料，同步已中止 · ${errors.size + 1} 項異常",
+                )
+            )
         }
     }
 

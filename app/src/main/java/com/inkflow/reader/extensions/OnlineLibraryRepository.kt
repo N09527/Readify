@@ -9,6 +9,7 @@ import com.inkflow.reader.model.BookFormat
 import com.inkflow.reader.model.BookItem
 import com.inkflow.reader.model.FolderPaths
 import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,6 +27,10 @@ private data class OnlineLibraryDiskState(
     val works: List<OnlineWorkRecord> = emptyList(),
     val deletedWorkKeys: Set<String> = emptySet(),
 )
+
+/** The online works could not be saved on this device. The file still holds what it held before. */
+class OnlineLibrarySaveException(cause: Throwable) :
+    IOException("無法寫入這台裝置的線上作品資料：${cause.message ?: cause.javaClass.simpleName}", cause)
 
 class OnlineLibraryRepository private constructor(private val appContext: Context) {
 
@@ -91,19 +96,18 @@ class OnlineLibraryRepository private constructor(private val appContext: Contex
         if (!isWritePaused) writeToDiskLocked()
     }
 
-    private fun saveToDiskLocked() {
+    /** Only [replaceSyncedState] checks the result; a change made in the app stays in memory until the next save. */
+    private fun saveToDiskLocked(): Result<Unit> {
         retryIfPausedLocked()
-        writeToDiskLocked()
+        return writeToDiskLocked()
     }
 
-    private fun writeToDiskLocked() {
-        runCatching {
-            val payload = OnlineLibraryDiskState(
-                works = _worksFlow.value.values.sortedBy { it.workKey },
-                deletedWorkKeys = deletedWorkKeys,
-            )
-            SafeJsonFile.write(stateFile, json.encodeToString(payload))
-        }
+    private fun writeToDiskLocked(): Result<Unit> = runCatching {
+        val payload = OnlineLibraryDiskState(
+            works = _worksFlow.value.values.sortedBy { it.workKey },
+            deletedWorkKeys = deletedWorkKeys,
+        )
+        SafeJsonFile.write(stateFile, json.encodeToString(payload))
     }
 
     fun getAllWorks(): List<OnlineWorkRecord> = synchronized(lock) {
@@ -334,15 +338,20 @@ class OnlineLibraryRepository private constructor(private val appContext: Contex
         }
     }
 
+    /**
+     * Throws [OnlineLibrarySaveException] if the works cannot be saved. The shelf gets its online books back even then,
+     * because the caller has just saved it without them.
+     */
     fun replaceSyncedState(
         mergedWorks: List<OnlineWorkRecord>,
         mergedDeletedSyncKeys: Set<String>,
         appRepository: AppRepository,
-    ) = synchronized(lock) {
+    ): Unit = synchronized(lock) {
         _worksFlow.value = mergedWorks.associateBy { it.workKey }
         deletedWorkKeys = mergedDeletedSyncKeys
-        saveToDiskLocked()
+        val saved = saveToDiskLocked()
         reconcileAllWithBookshelf(appRepository)
+        saved.onFailure { throw OnlineLibrarySaveException(it) }
     }
 
     fun reconcileAllWithBookshelf(appRepository: AppRepository) = synchronized(lock) {
