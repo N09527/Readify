@@ -255,14 +255,13 @@ final class OnlineLibraryStore: @unchecked Sendable {
         }
     }
 
-    private func saveLocked() {
+    @discardableResult
+    private func saveLocked() -> Result<Void, Error> {
         let payload = OnlineLibraryDiskPayload(
             works: worksByKey.values.sorted { $0.workKey < $1.workKey },
             deletedWorkKeys: deletedKeys
         )
-        if let data = try? JSONEncoder().encode(payload) {
-            try? data.write(to: fileURL, options: .atomic)
-        }
+        return Result { try JSONEncoder().encode(payload).write(to: fileURL, options: .atomic) }
     }
 
     func getAllWorks() -> [OnlineWorkRecord] {
@@ -499,20 +498,24 @@ final class OnlineLibraryStore: @unchecked Sendable {
         }
     }
 
+    /// Also when the works cannot be saved, the shelf gets its online books back, which the sync left out of it.
+    @discardableResult
     func replaceSyncedState(
         mergedWorks: [OnlineWorkRecord],
         mergedDeletedSyncKeys: Set<String>,
         repository: AppRepository
-    ) {
-        lock.withLock {
+    ) -> Result<Void, Error> {
+        let worksSaved = lock.withLock { () -> Result<Void, Error> in
             worksByKey = Dictionary(mergedWorks.map { ($0.workKey, $0) }, uniquingKeysWith: { _, last in last })
             deletedKeys = mergedDeletedSyncKeys
-            saveLocked()
+            return saveLocked()
         }
-        reconcileAllWithBookshelf(repository: repository)
+        let shelfSaved = reconcileAllWithBookshelf(repository: repository)
+        return worksSaved.flatMap { shelfSaved }
     }
 
-    func reconcileAllWithBookshelf(repository: AppRepository) {
+    @discardableResult
+    func reconcileAllWithBookshelf(repository: AppRepository) -> Result<Void, Error> {
         let currentBooks = repository.loadBooks()
         let nonOnlineBooks = currentBooks.filter { $0.format != .ONLINE }
         let existingOnlineById = Dictionary(
@@ -522,7 +525,7 @@ final class OnlineLibraryStore: @unchecked Sendable {
         let onlineShelfBooks = shelfWorks.map { work in
             buildBookItem(for: work, existing: existingOnlineById[work.bookId], repository: repository)
         }
-        repository.saveBooks(onlineShelfBooks + nonOnlineBooks)
+        return repository.saveBooks(onlineShelfBooks + nonOnlineBooks)
     }
 
     private func syncToBookshelf(
