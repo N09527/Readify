@@ -280,6 +280,27 @@ final class UserActionWriteFailureTests: XCTestCase {
         try assertBookAIsBack("after")
     }
 
+    /// The same with everything else a sync saves.
+    func testKnownDefectChangesMadeDuringASyncAreLost() async throws {
+        try await syncedShelf()
+        let repo = self.repo
+        let new = bookmark("new")
+        var isChanged = false
+        cloud.onCall = { call, isDone in
+            guard isDone, !isChanged, call == "downloadBytes sync_state.json" else { return }
+            isChanged = true
+            repo.addBookmark(new)
+            repo.updateBookProgress(bookId: "A", chapterIndex: 0, charOffset: 50, progressFraction: 0.5)
+            repo.createFolder("新")
+        }
+        try await assertSyncs("during")
+        cloud.onCall = { _, _ in }
+        XCTAssertTrue(isChanged)
+        XCTAssertEqual(bookmarkIds(), ["mark"])
+        XCTAssertEqual(book("A")?.readingProgress, 0)
+        XCTAssertEqual(repo.loadSavedFolders(), [])
+    }
+
     // MARK: - Bookmarks
 
     func testKnownDefectADeletedBookmarkComesBackIfItsDeletionCannotBeRecorded() async throws {
