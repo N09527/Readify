@@ -23,6 +23,8 @@ import java.util.zip.ZipOutputStream
 
 class CloudSyncManager(
     private val repository: AppRepository,
+    /** Only tests replace it. */
+    private val onlineCoverFetcher: (suspend (sourceId: String, url: String) -> ByteArray?)? = null,
     private val clientFactory: ((CloudSyncConfig, (CloudSyncConfig) -> Unit) -> CloudStorageClient)? = null,
 ) {
 
@@ -404,6 +406,7 @@ class CloudSyncManager(
 
                 val onlineRepo = com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(repository.getContext())
                 val extManager = com.inkflow.reader.extensions.ExtensionManager.getInstance(repository.getContext())
+                val fetchOnlineCover = onlineCoverFetcher ?: extManager::fetchImageBytesForUrl
                 val localOnlineWorks = onlineRepo.getAllWorks()
                 val localDeletedOnlineKeys = onlineRepo.getDeletedWorkKeys()
 
@@ -672,7 +675,7 @@ class CloudSyncManager(
                 if (ow.inShelf && !ow.thumbnailUrl.isNullOrBlank()) {
                     val coverFile = File(repository.getCoversDir(), "${ow.bookId}.img")
                     if (!coverFile.exists() || coverFile.length() == 0L) {
-                        val bytes = extManager.fetchImageBytesForUrl(ow.sourceId, ow.thumbnailUrl)
+                        val bytes = fetchOnlineCover(ow.sourceId, ow.thumbnailUrl)
                         if (bytes != null && bytes.isNotEmpty()) {
                             runCatching { coverFile.writeBytes(bytes) }
                         }
@@ -740,7 +743,7 @@ class CloudSyncManager(
                     if (ow.inShelf && !ow.thumbnailUrl.isNullOrBlank()) {
                         val coverFile = File(repository.getCoversDir(), "${ow.bookId}.img")
                         if (!coverFile.exists() || coverFile.length() == 0L) {
-                            val bytes = extManager.fetchImageBytesForUrl(ow.sourceId, ow.thumbnailUrl)
+                            val bytes = fetchOnlineCover(ow.sourceId, ow.thumbnailUrl)
                             if (bytes != null && bytes.isNotEmpty()) {
                                 runCatching { coverFile.writeBytes(bytes) }
                             }
