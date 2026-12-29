@@ -7,11 +7,11 @@ permissions:
 jobs:
   probe:
     runs-on: macos-26-intel
-    timeout-minutes: 60
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2, 3]
+        machine: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - name: Build
@@ -20,7 +20,7 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |
           set -o pipefail
-          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+          for i in 1 2 3; do command -v xcodegen >/dev/null 2>&1 && break; brew install xcodegen || sleep 20; done
           xcodegen generate
           udid=$(xcrun simctl list devices available -j | python3 -I -c 'import json, sys
           for runtime, devices in sorted(json.load(sys.stdin)["devices"].items(), reverse=True):
@@ -35,22 +35,23 @@ jobs:
       - name: Repeat
         working-directory: ios
         run: |
-          run() { # label, test, iterations
+          run() { # label, test
+            start=$SECONDS
             xcodebuild test-without-building -project Readify.xcodeproj -scheme Readify \
               -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$PWD/build/T" \
-              -parallel-testing-enabled NO -only-testing:"$2" -test-iterations "$3" > log.txt 2>&1 || true
-            grep -E "PROBE|: error:|MotionIsOff.* (passed|failed) \(" log.txt | sed "s/^/[$1] /"
-            echo "SUMMARY [$1] passed=$(grep -cE "Test Case .* passed \(" log.txt) failed=$(grep -cE "Test Case .* failed \(" log.txt)"
+              -parallel-testing-enabled NO -only-testing:"$2" > log.txt 2>&1 || true
+            grep -E "PROBE|: error:|Test Case.* (passed|failed) \(" log.txt | sed "s/^/[$1] /"
+            echo "SUMMARY [$1] passed=$(grep -cE "Test Case .* passed \(" log.txt) failed=$(grep -cE "Test Case .* failed \(" log.txt) took=$((SECONDS - start))"
           }
-          T=ReadifyTests/SystemAccessibilityTests/testPagesOpenWithoutSlidingWhenMotionIsOff
+          cold() { xcrun simctl shutdown "$UDID" || true; xcrun simctl erase "$UDID"; }
+          O=ReadifyTests/SystemAccessibilityTests/testPagesOpenWithoutSlidingWhenMotionIsOff
           P=ReadifyTests/MotionProbeTests
-          run quiet $T 30
-          run probe-quiet $P 3
-          n=$(sysctl -n hw.ncpu)
-          for i in $(seq $((n * 4))); do (while :; do :; done) & done
-          run load4x $T 30
-          run probe-load4x $P 3
-          for i in $(seq $((n * 8))); do (while :; do :; done) & done
-          run load12x $T 20
-          run probe-load12x $P 2
-          kill $(jobs -p) || true
+          begin=$SECONDS
+          while [ $((SECONDS - begin)) -lt 3000 ]; do
+            cold; run cold-original $O
+            run warmsim-original $O
+            cold; run cold-wait500 $P/testFixedWait500
+            cold; run cold-home $P/testWaitForHome
+            run warm-wait0 $P/testFixedWait0
+            run warm-wait50 $P/testFixedWait50
+          done
