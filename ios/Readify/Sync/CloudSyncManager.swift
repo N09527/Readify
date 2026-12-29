@@ -741,6 +741,7 @@ final class CloudSyncManager {
             syncEnabled: config.syncReaderSettings,
             allowLegacyFallback: false
         )
+        try requireSaved(deviceSettingsMerge.saved, config: config, errors: errors)
         let effectiveSettingsUpdatedAt = deviceSettingsMerge.effectiveUpdatedAtMs
         let settingsSynced = deviceSettingsMerge.appliedFromRemote
 
@@ -843,18 +844,22 @@ final class CloudSyncManager {
             }
         }
 
-        // Step F: Persist merged state locally
-        repository.saveSavedFolderTimestamps(mergedSavedFolders)
-        repository.saveDeletedFolderTimestamps(mergedDeletedFolders)
-        repository.saveDeletedBookTombstones(finalMergedDeletedBooks)
-        repository.saveBooks(mergedBooks)
-        OnlineLibraryStore.shared.replaceSyncedState(
-            mergedWorks: mergedOnlineWorks,
-            mergedDeletedSyncKeys: mergedDeletedOnlineKeys,
-            repository: repository
+        // Step F: Persist merged state locally. If that fails, the cloud record must not be replaced.
+        try requireSaved(repository.saveSavedFolderTimestamps(mergedSavedFolders), config: config, errors: errors)
+        try requireSaved(repository.saveDeletedFolderTimestamps(mergedDeletedFolders), config: config, errors: errors)
+        try requireSaved(repository.saveDeletedBookTombstones(finalMergedDeletedBooks), config: config, errors: errors)
+        try requireSaved(repository.saveBooks(mergedBooks), config: config, errors: errors)
+        try requireSaved(
+            OnlineLibraryStore.shared.replaceSyncedState(
+                mergedWorks: mergedOnlineWorks,
+                mergedDeletedSyncKeys: mergedDeletedOnlineKeys,
+                repository: repository
+            ),
+            config: config,
+            errors: errors
         )
-        repository.saveAllBookmarks(mergedBookmarks)
-        repository.saveDeletedBookmarkIds(mergedDeletedBookmarks)
+        try requireSaved(repository.saveAllBookmarks(mergedBookmarks), config: config, errors: errors)
+        try requireSaved(repository.saveDeletedBookmarkIds(mergedDeletedBookmarks), config: config, errors: errors)
 
         // Step G: Upload merged sync_state.json to cloud
         await onProgress("正在上傳合併後的雲端同步紀錄…")
@@ -940,10 +945,25 @@ final class CloudSyncManager {
         var refreshedCfg = repository.loadCloudSyncConfig()
         refreshedCfg.lastSyncTimeMs = BookItem.nowMs()
         refreshedCfg.lastSyncSummary = report.toDisplaySummary()
-        repository.saveCloudSyncConfig(refreshedCfg)
+        try requireSaved(repository.saveCloudSyncConfig(refreshedCfg), config: config, errors: errors)
         onConfigUpdated(refreshedCfg)
 
         return report
+    }
+
+    /// Stops the sync if its result could not be saved on this device. The error is counted with the `errors` that sync
+    /// already had, so that it is still visible after the app is reopened, unless that cannot be saved either.
+    private func requireSaved(_ result: Result<Void, Error>, config: CloudSyncConfig, errors: [String]) throws {
+        guard case .failure(let error) = result else { return }
+        var stored = repository.loadCloudSyncConfig()
+        // An unreadable configuration loads as an empty one. Saving that would erase the sign-in.
+        if stored.isActiveProviderConfigured {
+            stored.lastSyncTimeMs = BookItem.nowMs()
+            stored.lastSyncSummary =
+                "[\(config.activeProvider.label)] 無法寫入這台裝置的同步資料，同步已中止 · \(errors.count + 1) 項異常"
+            repository.saveCloudSyncConfig(stored)
+        }
+        throw CloudSyncError("無法寫入這台裝置的同步資料，這次同步已中止：\(error.localizedDescription)")
     }
 
     private func fetchOnlineWorkCover(sourceId: String, url: String) async -> Data? {

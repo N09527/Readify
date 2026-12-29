@@ -57,6 +57,7 @@ final class SyncFailureRecoveryTests: XCTestCase {
 
     private func clear() {
         setDiskFull(false)
+        for file in Self.stateFiles + ["cloud_sync_config.json", "reader_settings.json"] { setBlocked(file, false) }
         repo.saveBooks([])
         repo.saveAllBookmarks([])
         repo.saveDeletedBookmarkIds([])
@@ -79,8 +80,10 @@ final class SyncFailureRecoveryTests: XCTestCase {
         return cfg
     }
 
-    private func sync() async throws -> SyncReport {
+    private func sync(readerSettings: Bool = false) async throws -> SyncReport {
         let cloud = self.cloud
+        var config = self.config
+        config.syncReaderSettings = readerSettings
         return try await CloudSyncManager(repository: repo, clientFactory: { _ in cloud })
             .syncNow(config: config, onConfigUpdated: { _ in }, onProgress: { _ in })
     }
@@ -165,11 +168,12 @@ final class SyncFailureRecoveryTests: XCTestCase {
         XCTAssertEqual(shelf(), ["A", "local"])
     }
 
+    private func reopened() -> SyncStripModel {
+        SyncStripModel.resolve(isSyncing: false, isError: false, statusMessage: nil, config: repo.loadCloudSyncConfig())
+    }
+
     /// After the app is reopened, only the stored configuration is left to tell how the last sync went.
     func testErrorsOfTheLastSyncAreVisibleOnTheStripAfterReopeningTheApp() async throws {
-        func reopened() -> SyncStripModel {
-            SyncStripModel.resolve(isSyncing: false, isError: false, statusMessage: nil, config: repo.loadCloudSyncConfig())
-        }
         cloud.fails = FailurePoint.oneBookDownload.matches
         _ = try await sync()
         XCTAssertEqual(reopened().kind, .error)
@@ -359,17 +363,120 @@ final class SyncFailureRecoveryTests: XCTestCase {
             setDiskFull(true, books: books)
             for _ in 1...2 {
                 let errors = (try? await sync())?.errors
-                // Android and desktop stop with an error here. iOS ignores that its state files could not be written.
-                XCTExpectFailure("a state file that could not be written is not reported", enabled: !books) {
-                    XCTAssertNotEqual(errors, [], label)
-                }
+                XCTAssertNotEqual(errors, [], "\(label): not reported")
                 assertNothingLost(label)
                 XCTAssertEqual(shelf(), ["local"], label)
                 XCTAssertEqual(Self.content(of: repo.appSupportDir), before.support, label)
+                XCTAssertEqual(cloud.files["sync_state.json"], before.cloud["sync_state.json"], label)
+                XCTAssertEqual(cloud.deletions, [], label)
             }
             setDiskFull(false)
             try await assertRecovers(label)
         }
+    }
+
+    /// What a sync saves on this device, in the order it is saved.
+    private nonisolated static let stateFiles = ["sync_meta.json", "bookshelf.json", "online_library.json", "bookmarks.json"]
+
+    /// Makes `file` readable but impossible to replace, while everything else can still be written.
+    private func setBlocked(_ file: String, _ isBlocked: Bool) {
+        let path = repo.appSupportDir.appendingPathComponent(file).path
+        try? FileManager.default.setAttributes([.immutable: isBlocked], ofItemAtPath: path)
+    }
+
+    private func block(_ file: String) throws {
+        let url = repo.appSupportDir.appendingPathComponent(file)
+        let content = try Data(contentsOf: url)
+        setBlocked(file, true)
+        XCTAssertThrowsError(try content.write(to: url, options: .atomic), "\(file) is not blocked")
+    }
+
+    private func assertSyncIsStopped(_ label: String, readerSettings: Bool = false) async {
+        do {
+            _ = try await sync(readerSettings: readerSettings)
+            XCTFail("\(label): not reported")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("無法寫入"), "\(label): \(error.localizedDescription)")
+        }
+    }
+
+    func testAnyStateFileThatCannotBeWrittenStopsTheSyncAndCountsAsAnError() async throws {
+        for file in Self.stateFiles {
+            try await reset()
+            let record = cloud.files["sync_state.json"]
+            try block(file)
+            for _ in 1...2 {
+                await assertSyncIsStopped(file)
+                assertNothingLost(file)
+                XCTAssertEqual(cloud.deletions, [], file)
+                XCTAssertEqual(cloud.files["sync_state.json"], record, "\(file): the cloud record must stay as it was")
+                XCTAssertEqual(repo.loadCloudSyncConfig().lastSyncErrorCount, 1, file)
+                XCTAssertEqual(reopened().kind, .error, file)
+                XCTAssertTrue(reopened().primaryText.hasPrefix("上次同步有 1 項異常 · "), "\(file): \(reopened().primaryText)")
+            }
+            setBlocked(file, false)
+            try await assertRecovers(file)
+            XCTAssertEqual(repo.loadCloudSyncConfig().lastSyncErrorCount, 0, file)
+            XCTAssertEqual(reopened().kind, .synced, file)
+        }
+    }
+
+    func testAStateFileThatCannotBeWrittenIsCountedOnTopOfTheOtherErrorsOfThatSync() async throws {
+        cloud.fails = FailurePoint.oneBookDownload.matches
+        try block("bookshelf.json")
+        await assertSyncIsStopped("bookshelf.json")
+        XCTAssertEqual(repo.loadCloudSyncConfig().lastSyncErrorCount, 2)
+        assertNothingLost("bookshelf.json")
+
+        cloud.fails = { _ in false }
+        setBlocked("bookshelf.json", false)
+        try await assertRecovers("bookshelf.json")
+    }
+
+    /// The result of a sync is saved last, after the cloud is up to date.
+    func testAResultThatCannotBeSavedIsReportedAndLosesNothing() async throws {
+        try block("cloud_sync_config.json")
+        for _ in 1...2 {
+            await assertSyncIsStopped("cloud_sync_config.json")
+            assertNothingLost("cloud_sync_config.json")
+        }
+        setBlocked("cloud_sync_config.json", false)
+        try await assertRecovers("cloud_sync_config.json")
+    }
+
+    /// If the time of the newer settings were saved without them, they would never be fetched again.
+    func testReaderSettingsThatCannotBeWrittenAreReportedAndFetchedAgain() async throws {
+        let original = repo.loadSettings()
+        repo.saveSettings(original)
+        defer {
+            setBlocked("reader_settings.json", false)
+            repo.saveSettings(original)
+            try? FileManager.default.removeItem(at: repo.appSupportDir.appendingPathComponent("device_settings_profiles.json"))
+        }
+        let savedAt = repo.loadSettingsUpdatedAtMs()
+        var newer = original
+        newer.fontSizeSp = original.fontSizeSp + 3
+        let device = repo.getDeviceSettingsIdentity()
+        var state = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: XCTUnwrap(cloud.files["sync_state.json"])) as? [String: Any]
+        )
+        state["deviceSettingsProfiles"] = [device.deviceId: [
+            "deviceId": device.deviceId, "platform": device.platform, "formFactor": device.formFactor,
+            "deviceModel": device.deviceModel, "updatedAtMs": savedAt + 1000,
+            "settings": repo.serializePortableSettings(newer)
+        ] as [String: Any]]
+        cloud.files["sync_state.json"] = try JSONSerialization.data(withJSONObject: state)
+
+        try block("reader_settings.json")
+        await assertSyncIsStopped("reader_settings.json", readerSettings: true)
+        XCTAssertEqual(repo.loadSettingsUpdatedAtMs(), savedAt)
+        XCTAssertEqual(repo.loadCloudSyncConfig().lastSyncErrorCount, 1)
+        assertNothingLost("reader_settings.json")
+
+        setBlocked("reader_settings.json", false)
+        let report = try await sync(readerSettings: true)
+        XCTAssertEqual(report.errors, [])
+        XCTAssertEqual(repo.loadSettings().fontSizeSp, newer.fontSizeSp)
     }
 
     // MARK: - Half a sync
