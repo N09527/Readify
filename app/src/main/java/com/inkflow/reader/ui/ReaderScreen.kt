@@ -286,7 +286,7 @@ fun ReaderScreen(
         }
     }
 
-    LaunchedEffect(
+    val paginationLayout = listOf(
         rawChapters,
         contentWidthPx,
         contentHeightPx,
@@ -300,14 +300,10 @@ fun ReaderScreen(
         settings.paragraphIndentChars,
         settings.customFontPath,
         settings.chineseConvertMode,
-    ) {
+    )
+    LaunchedEffect(paginationLayout, currentChapterIndex) {
         if (rawChapters.isEmpty() || contentWidthPx <= 0f || contentHeightPx <= 0f) return@LaunchedEffect
-        chapterPages.relayout(rawChapters.indices, isDualPage, ::paginateChapterIndex)
-    }
-
-    LaunchedEffect(currentChapterIndex) {
-        if (rawChapters.isEmpty() || contentWidthPx <= 0f || contentHeightPx <= 0f) return@LaunchedEffect
-        chapterPages.openChapter(rawChapters.indices, isDualPage, ::paginateChapterIndex)
+        chapterPages.load(paginationLayout, rawChapters.indices, isDualPage, ::paginateChapterIndex)
     }
 
     val currentChapterData = chapterCache[currentChapterIndex]

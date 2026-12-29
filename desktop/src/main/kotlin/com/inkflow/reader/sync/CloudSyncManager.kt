@@ -70,7 +70,7 @@ class CloudSyncManager(
             val client = createClient(config, onConfigUpdated)
             client.ensureRootFolder().getOrThrow()
             val rootEntries = client.listFiles("").getOrThrow()
-            val bookEntries = client.listFiles(BOOKS_SUBFOLDER).getOrDefault(emptyList())
+            val bookEntries = client.listFiles(BOOKS_SUBFOLDER).getOrThrow()
                 .map { it.copy(name = "$BOOKS_SUBFOLDER/${it.name}") }
             (rootEntries.filterNot { it.isDirectory && it.name.equals(BOOKS_SUBFOLDER, ignoreCase = true) } + bookEntries)
                 .sortedBy { it.name.lowercase() }
@@ -411,6 +411,7 @@ class CloudSyncManager(
                     onProgress("正在比對雲端書檔清單…")
                     val listRes = client.listFiles(BOOKS_SUBFOLDER)
                     remoteListSucceeded = listRes.isSuccess
+                    listRes.onFailure { errors.add("讀取雲端書檔清單失敗，這次沒有比對雲端書檔：${it.message}") }
                     listRes.getOrDefault(emptyList())
                         .filterNot { it.isDirectory }
                         .map { it.name }

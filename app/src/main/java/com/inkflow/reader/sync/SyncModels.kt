@@ -85,6 +85,10 @@ data class CloudSyncConfig(
 
     val shouldAutoSync: Boolean
         get() = autoSyncOnBookOpenClose && isActiveProviderConfigured
+
+    /** How many errors the last completed sync had. The summary is all that is stored about it. */
+    val lastSyncErrorCount: Int
+        get() = SyncReport.errorCountIn(lastSyncSummary)
 }
 
 data class RemoteFileEntry(
@@ -128,5 +132,12 @@ data class SyncReport(
         if (extensionsSynced) parts.add("已同步儲存庫與擴充來源")
         if (errors.isNotEmpty()) parts.add("${errors.size} 項異常")
         return "[${provider.label}] ${parts.joinToString(" · ")}"
+    }
+
+    companion object {
+        private val ERROR_COUNT = Regex("""(\d+) 項異常$""")
+
+        /** The number of errors [toDisplaySummary] put at the end of [summary]. */
+        fun errorCountIn(summary: String): Int = ERROR_COUNT.find(summary)?.groupValues?.get(1)?.toIntOrNull() ?: 0
     }
 }

@@ -82,7 +82,7 @@ final class CloudSyncManager {
         let client = createClient(config: config, onConfigUpdated: onConfigUpdated)
         try await client.ensureRootFolder()
         let rootEntries = try await client.listFiles(subFolder: "")
-        let bookEntries = (try? await client.listFiles(subFolder: Self.booksSubfolder)) ?? []
+        let bookEntries = try await client.listFiles(subFolder: Self.booksSubfolder)
         let mappedBooks = bookEntries.map { entry -> RemoteFileEntry in
             var copy = entry
             copy.name = "\(Self.booksSubfolder)/\(entry.name)"

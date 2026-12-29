@@ -21,9 +21,12 @@ object ReadingAnchor {
     /**
      * Anchor to remember for the visible spread. An [anchor] still on screen is kept, so a run of
      * re-paginations (dragging the font size slider) does not walk back to an earlier page start each time.
+     *
+     * The first-line indent counts as text, so the visible pages can end past the start of [following], the page
+     * after them; from there on the anchor is on that page.
      */
-    fun retain(anchor: Int, first: PageContent, second: PageContent?): Int {
-        val end = (second ?: first).endOffset
+    fun retain(anchor: Int, first: PageContent, second: PageContent?, following: PageContent? = null): Int {
+        val end = minOf((second ?: first).endOffset, following?.startOffset ?: Int.MAX_VALUE)
         return if (anchor >= first.startOffset && anchor < end) anchor else first.startOffset
     }
 }

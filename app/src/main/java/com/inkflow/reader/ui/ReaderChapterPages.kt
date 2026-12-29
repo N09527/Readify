@@ -17,39 +17,38 @@ class ReaderChapterPages(private val position: ReaderPosition) {
     var cache by mutableStateOf<Map<Int, PaginatedChapterData>>(emptyMap())
         private set
 
-    /** Runs for every new layout. */
-    suspend fun relayout(chapters: IntRange, dual: Boolean, paginate: suspend (Int) -> PaginatedChapterData?) {
-        val curData = paginate(position.chapterIndex) ?: return
+    /** The layout [cache] was made for. */
+    private var cachedLayout: Any? = null
+
+    /**
+     * Paginates the current chapter and its neighbours for [layout] and opens the target page. Runs again, cancelling
+     * the previous run, for every new layout or chapter. A run can still go on for a moment after the chapter has
+     * changed; it must then not publish anything, because the position already belongs to the other chapter.
+     */
+    suspend fun load(layout: Any, chapters: IntRange, dual: Boolean, paginate: suspend (Int) -> PaginatedChapterData?) {
+        val chapter = position.chapterIndex
+        var loaded = if (layout == cachedLayout) cache else emptyMap()
+
+        if (chapter !in loaded) {
+            // Pages of the previous layout stay on screen, and their page is saved, until the new ones are ready.
+            cache[chapter]?.let { position.previewTarget(it.pages, dual) }
+            val current = paginate(chapter) ?: return
+            if (position.chapterIndex != chapter) return
+            loaded = loaded + (chapter to current)
+        }
         // Publish the page index together with the pages it refers to; pairing it with the previous layout's
         // pages would move targetCharOffset to an unrelated position.
-        cache = cache + (position.chapterIndex to curData)
-        position.showTarget(curData.pages, dual)
+        cache = loaded
+        cachedLayout = layout
+        val pages = loaded.getValue(chapter).pages
+        if (pages.isNotEmpty()) position.showTarget(pages, dual)
 
-        val nextData = if (position.chapterIndex + 1 in chapters) paginate(position.chapterIndex + 1) else null
-        val prevData = if (position.chapterIndex - 1 in chapters) paginate(position.chapterIndex - 1) else null
-
-        val newMap = mutableMapOf(position.chapterIndex to curData)
-        if (nextData != null) newMap[position.chapterIndex + 1] = nextData
-        if (prevData != null) newMap[position.chapterIndex - 1] = prevData
-        cache = newMap
-    }
-
-    /** Runs for every new chapter. */
-    suspend fun openChapter(chapters: IntRange, dual: Boolean, paginate: suspend (Int) -> PaginatedChapterData?) {
-        val updated = cache.toMutableMap()
-        if (!updated.containsKey(position.chapterIndex)) {
-            paginate(position.chapterIndex)?.let { updated[position.chapterIndex] = it }
+        for (neighbour in listOf(chapter + 1, chapter - 1)) {
+            if (neighbour !in chapters || neighbour in loaded) continue
+            val data = paginate(neighbour)
+            if (position.chapterIndex != chapter) return
+            if (data != null) loaded = loaded + (neighbour to data)
         }
-        val curPages = updated[position.chapterIndex]?.pages.orEmpty()
-        if (curPages.isNotEmpty()) {
-            position.showTarget(curPages, dual)
-        }
-        if (position.chapterIndex + 1 in chapters && !updated.containsKey(position.chapterIndex + 1)) {
-            paginate(position.chapterIndex + 1)?.let { updated[position.chapterIndex + 1] = it }
-        }
-        if (position.chapterIndex - 1 in chapters && !updated.containsKey(position.chapterIndex - 1)) {
-            paginate(position.chapterIndex - 1)?.let { updated[position.chapterIndex - 1] = it }
-        }
-        cache = updated.filterKeys { abs(it - position.chapterIndex) <= 2 }
+        cache = loaded.filterKeys { abs(it - chapter) <= 2 }
     }
 }

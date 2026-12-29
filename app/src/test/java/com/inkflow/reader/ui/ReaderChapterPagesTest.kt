@@ -26,11 +26,9 @@ class ReaderChapterPagesTest {
         private val scope = CoroutineScope(Dispatchers.Unconfined)
         private val waiting = mutableListOf<Pair<Int, CompletableDeferred<Unit>>>()
         private var layout = 0
-        private var paginatedFor: List<Any>? = null
-        private var openedFor: Int? = null
+        private var loadedFor: List<Any>? = null
         private var savedFor: List<Any>? = null
-        private var relayout: Job? = null
-        private var opening: Job? = null
+        private var loading: Job? = null
 
         /** Every chapter has pages of its own length, and so has every layout. */
         fun pagesOf(chapter: Int, layout: Int = this.layout): List<PageContent> {
@@ -50,15 +48,11 @@ class ReaderChapterPagesTest {
 
         fun recompose() {
             val current = layout
-            if (paginatedFor != listOf<Any>(current)) {
-                paginatedFor = listOf(current)
-                relayout?.cancel()
-                relayout = scope.launch { loader.relayout(CHAPTERS, dual) { paginate(current, it) } }
-            }
-            if (openedFor != position.chapterIndex) {
-                openedFor = position.chapterIndex
-                opening?.cancel()
-                opening = scope.launch { loader.openChapter(CHAPTERS, dual) { paginate(current, it) } }
+            val key = listOf<Any>(current, position.chapterIndex)
+            if (loadedFor != key) {
+                loadedFor = key
+                loading?.cancel()
+                loading = scope.launch { loader.load(current, CHAPTERS, dual) { paginate(current, it) } }
             }
             save()
         }

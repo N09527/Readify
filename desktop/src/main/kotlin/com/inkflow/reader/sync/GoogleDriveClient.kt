@@ -4,9 +4,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -332,19 +332,22 @@ class GoogleDriveClient(
     }
 
     companion object {
-        /** Reads the answer to a file query. */
+        /** Reads the answer to a file query. Throws unless it holds a file list: "none found" is an empty list. */
         internal fun parseFiles(body: String): List<RemoteFileEntry> {
-            val files = Json.parseToJsonElement(body).jsonObject["files"] as? JsonArray ?: return emptyList()
+            val answer = runCatching { Json.parseToJsonElement(body) }.getOrNull() as? JsonObject
+            val files = answer?.get("files") as? JsonArray ?: throw unreadable()
             return files.map { file ->
-                val obj = file.jsonObject
+                val obj = file as? JsonObject ?: throw unreadable()
                 fun text(key: String) = (obj[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
                 RemoteFileEntry(
                     name = text("name"),
                     sizeBytes = text("size").toLongOrNull() ?: 0L,
                     isDirectory = text("mimeType") == "application/vnd.google-apps.folder",
-                    remoteId = text("id")
+                    remoteId = text("id").ifBlank { throw unreadable() }
                 )
             }
         }
+
+        private fun unreadable() = IllegalStateException("Google Drive 回傳的檔案清單無法解析")
     }
 }

@@ -65,6 +65,14 @@ struct SyncStripModel: Equatable {
             )
         }
         let time = formatTime(config.lastSyncTimeMs, now: now, timeZone: timeZone)
+        if config.lastSyncErrorCount > 0 {
+            return SyncStripModel(
+                kind: .error,
+                primaryText: "上次同步有 \(config.lastSyncErrorCount) 項異常 · \(time)",
+                panelTitle: "同步異常",
+                summaryText: ["上次同步：\(time)", lastSummary].compactMap { $0 }.joined(separator: " · ")
+            )
+        }
         return SyncStripModel(
             kind: .synced,
             primaryText: "已同步 · \(time)",

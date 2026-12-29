@@ -81,19 +81,19 @@ final class GoogleDriveClient: CloudStorageClient {
         return try Self.parseFiles(data)
     }
 
-    /// Reads the answer to a file query.
+    /// Reads the answer to a file query. Throws unless it holds a file list: "none found" is an empty list.
     static func parseFiles(_ data: Data) throws -> [RemoteFileEntry] {
         guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let filesArr = obj["files"] as? [[String: Any]] else {
-            return []
+            throw unreadableList
         }
 
-        return filesArr.compactMap { item in
-            guard let name = item["name"] as? String else { return nil }
+        return try filesArr.map { item in
+            guard let id = item["id"] as? String, !id.isEmpty else { throw unreadableList }
+            let name = (item["name"] as? String) ?? ""
             let sizeStr = (item["size"] as? String) ?? "0"
             let sizeVal = Int64(sizeStr) ?? (item["size"] as? NSNumber)?.int64Value ?? 0
             let mime = (item["mimeType"] as? String) ?? ""
-            let id = (item["id"] as? String) ?? ""
             return RemoteFileEntry(
                 name: name,
                 sizeBytes: sizeVal,
@@ -103,6 +103,8 @@ final class GoogleDriveClient: CloudStorageClient {
             )
         }
     }
+
+    private static let unreadableList = CloudSyncError("Google Drive 回傳的檔案清單無法解析")
 
     func downloadBytes(remotePath: String) async throws -> Data? {
         try await ensureRootFolder()
@@ -251,10 +253,8 @@ final class GoogleDriveClient: CloudStorageClient {
         let urlStr = "https://www.googleapis.com/drive/v3/files?q=\(SyncHttpUtils.urlEncodeSegment(q))&fields=files(id,name)&pageSize=5"
 
         let data = try await executeDataGet(token: token, urlStr: urlStr)
-        if let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-           let arr = obj["files"] as? [[String: Any]],
-           let firstId = arr.first?["id"] as? String, !firstId.isEmpty {
-            return firstId
+        if let found = try Self.parseFiles(data).first {
+            return found.remoteId
         }
 
         var meta: [String: Any] = [
@@ -283,12 +283,7 @@ final class GoogleDriveClient: CloudStorageClient {
         let q = "name = '\(escaped)' and '\(folderId)' in parents and trashed = false"
         let urlStr = "https://www.googleapis.com/drive/v3/files?q=\(SyncHttpUtils.urlEncodeSegment(q))&fields=files(id)&pageSize=5"
         let data = try await executeDataGet(token: token, urlStr: urlStr)
-        if let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-           let arr = obj["files"] as? [[String: Any]],
-           let firstId = arr.first?["id"] as? String {
-            return firstId
-        }
-        return nil
+        return try Self.parseFiles(data).first?.remoteId
     }
 
     private func initiateResumableSession(

@@ -28,12 +28,18 @@ class ReaderPosition {
         pageIndex = ReadingAnchor.pageIndexFor(chapterPages, targetCharOffset, dual)
     }
 
+    /** Keeps the target on screen in [chapterPages] of an outdated layout until [showTarget] gets the new ones. */
+    fun previewTarget(chapterPages: List<PageContent>, dual: Boolean) {
+        pageIndex = ReadingAnchor.pageIndexFor(chapterPages, targetCharOffset, dual)
+    }
+
     /** Remembers the page of [chapterPages] on screen as the target, unless the target is on it already. */
     fun keepTarget(chapterPages: List<PageContent>, dual: Boolean) {
         targetCharOffset = ReadingAnchor.retain(
             anchor = targetCharOffset,
             first = chapterPages[pageIndex],
             second = if (dual) chapterPages.getOrNull(pageIndex + 1) else null,
+            following = chapterPages.getOrNull(pageIndex + if (dual) 2 else 1),
         )
     }
 
