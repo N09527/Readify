@@ -15,6 +15,8 @@ struct DeviceSettingsMergeResult {
     let effectiveUpdatedAtMs: Int64
     let appliedFromRemote: Bool
     let mergedProfilesDict: [String: [String: Any]]
+    /// Whether settings from the cloud could be saved on this device.
+    var saved: Result<Void, Error> = .success(())
 }
 
 final class AppRepository: @unchecked Sendable {
@@ -161,6 +163,16 @@ final class AppRepository: @unchecked Sendable {
         }
     }
 
+    // MARK: - State Files
+
+    /// Replaces the file as a whole; if that fails, it stays as it was. A sync must check the result of every save.
+    private func writeState(_ object: Any, to url: URL) -> Result<Void, Error> {
+        Result {
+            let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted])
+            try data.write(to: url, options: .atomic)
+        }
+    }
+
     // MARK: - Bookshelf Persistence
 
     func loadBooks() -> [BookItem] {
@@ -245,7 +257,8 @@ final class AppRepository: @unchecked Sendable {
         return items
     }
 
-    func saveBooks(_ books: [BookItem]) {
+    @discardableResult
+    func saveBooks(_ books: [BookItem]) -> Result<Void, Error> {
         ioLock.lock()
         defer { ioLock.unlock() }
 
@@ -273,9 +286,7 @@ final class AppRepository: @unchecked Sendable {
                 "hasStartedReading": b.hasStartedReading
             ]
         }
-        if let data = try? JSONSerialization.data(withJSONObject: arr, options: [.prettyPrinted]) {
-            try? data.write(to: booksJsonURL, options: .atomic)
-        }
+        return writeState(arr, to: booksJsonURL)
     }
 
     /// `loadBooks` returns an empty shelf when the file cannot be read; this tells the two apart.
@@ -939,7 +950,8 @@ final class AppRepository: @unchecked Sendable {
         return out
     }
 
-    func saveSavedFolderTimestamps(_ map: [String: Int64]) {
+    @discardableResult
+    func saveSavedFolderTimestamps(_ map: [String: Int64]) -> Result<Void, Error> {
         ioLock.lock()
         defer { ioLock.unlock() }
         var meta = loadSyncMetaDict()
@@ -952,7 +964,7 @@ final class AppRepository: @unchecked Sendable {
         }
         meta["savedFolderTimestamps"] = clean
         meta.removeValue(forKey: "savedFolders")
-        saveSyncMetaDict(meta)
+        return saveSyncMetaDict(meta)
     }
 
     func loadDeletedFolderTimestamps() -> [String: Int64] {
@@ -972,7 +984,8 @@ final class AppRepository: @unchecked Sendable {
         return out
     }
 
-    func saveDeletedFolderTimestamps(_ map: [String: Int64]) {
+    @discardableResult
+    func saveDeletedFolderTimestamps(_ map: [String: Int64]) -> Result<Void, Error> {
         ioLock.lock()
         defer { ioLock.unlock() }
         var meta = loadSyncMetaDict()
@@ -984,7 +997,7 @@ final class AppRepository: @unchecked Sendable {
             }
         }
         meta["deletedFolderTimestamps"] = clean
-        saveSyncMetaDict(meta)
+        return saveSyncMetaDict(meta)
     }
 
     func loadSavedFolders() -> Set<String> {
@@ -1171,7 +1184,8 @@ final class AppRepository: @unchecked Sendable {
         }
     }
 
-    func saveAllBookmarks(_ items: [BookmarkItem]) {
+    @discardableResult
+    func saveAllBookmarks(_ items: [BookmarkItem]) -> Result<Void, Error> {
         ioLock.lock()
         defer { ioLock.unlock() }
 
@@ -1186,9 +1200,7 @@ final class AppRepository: @unchecked Sendable {
                 "createdAt": bm.createdAt
             ]
         }
-        if let data = try? JSONSerialization.data(withJSONObject: arr, options: [.prettyPrinted]) {
-            try? data.write(to: bookmarksJsonURL, options: .atomic)
-        }
+        return writeState(arr, to: bookmarksJsonURL)
     }
 
     func loadBookmarksForBook(_ bookId: String) -> [BookmarkItem] {
@@ -1219,10 +1231,9 @@ final class AppRepository: @unchecked Sendable {
         return obj
     }
 
-    private func saveSyncMetaDict(_ obj: [String: Any]) {
-        if let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted]) {
-            try? data.write(to: syncMetaURL, options: .atomic)
-        }
+    @discardableResult
+    private func saveSyncMetaDict(_ obj: [String: Any]) -> Result<Void, Error> {
+        return writeState(obj, to: syncMetaURL)
     }
 
     func loadDeletedBookmarkIds() -> Set<String> {
@@ -1232,12 +1243,13 @@ final class AppRepository: @unchecked Sendable {
         return Set(arr.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
     }
 
-    func saveDeletedBookmarkIds(_ ids: Set<String>) {
+    @discardableResult
+    func saveDeletedBookmarkIds(_ ids: Set<String>) -> Result<Void, Error> {
         ioLock.lock()
         defer { ioLock.unlock() }
         var meta = loadSyncMetaDict()
         meta["deletedBookmarkIds"] = Array(ids)
-        saveSyncMetaDict(meta)
+        return saveSyncMetaDict(meta)
     }
 
     func loadDeletedBookTombstones() -> [DeletedBookTombstone] {
@@ -1260,7 +1272,8 @@ final class AppRepository: @unchecked Sendable {
         return Self.deduplicateDeletedBookTombstones(parsed)
     }
 
-    func saveDeletedBookTombstones(_ items: [DeletedBookTombstone]) {
+    @discardableResult
+    func saveDeletedBookTombstones(_ items: [DeletedBookTombstone]) -> Result<Void, Error> {
         ioLock.lock()
         defer { ioLock.unlock() }
         let deduped = Array(Self.deduplicateDeletedBookTombstones(items).prefix(5000))
@@ -1275,7 +1288,7 @@ final class AppRepository: @unchecked Sendable {
                 "deletedAtMs": item.deletedAtMs
             ]
         }
-        saveSyncMetaDict(meta)
+        return saveSyncMetaDict(meta)
     }
 
     private func recordDeletedBookTombstones(_ newItems: [DeletedBookTombstone]) {
@@ -1341,10 +1354,11 @@ final class AppRepository: @unchecked Sendable {
         return (loadSyncMetaDict()["settingsUpdatedAtMs"] as? NSNumber)?.int64Value ?? 0
     }
 
-    private func saveSettingsUpdatedAtMs(_ ts: Int64) {
+    @discardableResult
+    private func saveSettingsUpdatedAtMs(_ ts: Int64) -> Result<Void, Error> {
         var meta = loadSyncMetaDict()
         meta["settingsUpdatedAtMs"] = ts
-        saveSyncMetaDict(meta)
+        return saveSyncMetaDict(meta)
     }
 
     // MARK: - Cloud Sync Config
@@ -1398,7 +1412,8 @@ final class AppRepository: @unchecked Sendable {
         )
     }
 
-    func saveCloudSyncConfig(_ config: CloudSyncConfig) {
+    @discardableResult
+    func saveCloudSyncConfig(_ config: CloudSyncConfig) -> Result<Void, Error> {
         ioLock.lock()
         defer { ioLock.unlock() }
 
@@ -1436,9 +1451,7 @@ final class AppRepository: @unchecked Sendable {
             ]
         ]
 
-        if let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted]) {
-            try? data.write(to: cloudSyncConfigURL, options: .atomic)
-        }
+        return writeState(obj, to: cloudSyncConfigURL)
     }
 
     // MARK: - Settings Persistence
@@ -1507,7 +1520,8 @@ final class AppRepository: @unchecked Sendable {
         saveSettingsWithTimestamp(settings, timestampMs: BookItem.nowMs())
     }
 
-    func saveSettingsWithTimestamp(_ settings: ReaderSettings, timestampMs: Int64) {
+    @discardableResult
+    func saveSettingsWithTimestamp(_ settings: ReaderSettings, timestampMs: Int64) -> Result<Void, Error> {
         ioLock.lock()
         defer { ioLock.unlock() }
 
@@ -1517,10 +1531,8 @@ final class AppRepository: @unchecked Sendable {
         obj["customFontFolderBookmark"] = settings.customFontFolderBookmark ?? ""
         obj["shelfCoverSize"] = settings.shelfCoverSize.rawValue
 
-        if let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted]) {
-            try? data.write(to: settingsJsonURL, options: .atomic)
-        }
-        saveSettingsUpdatedAtMs(timestampMs)
+        // The time without the settings would make this device look up to date, and the newer ones would never arrive.
+        return writeState(obj, to: settingsJsonURL).flatMap { saveSettingsUpdatedAtMs(timestampMs) }
     }
 
     func serializePortableSettings(_ settings: ReaderSettings) -> [String: Any] {
@@ -1777,6 +1789,7 @@ final class AppRepository: @unchecked Sendable {
         var effectiveSettings = currentLocalSettings
         var effectiveUpdatedAt = currentLocalUpdatedAt
         var appliedFromRemote = false
+        var saved: Result<Void, Error> = .success(())
 
         if let exactRemote = remoteProfiles[me.deviceId],
            let remoteSettingsObj = exactRemote["settings"] as? [String: Any] {
@@ -1784,7 +1797,7 @@ final class AppRepository: @unchecked Sendable {
             if remoteTs > currentLocalUpdatedAt {
                 effectiveSettings = applySyncedSettingsJson(local: currentLocalSettings, obj: remoteSettingsObj)
                 effectiveUpdatedAt = remoteTs
-                saveSettingsWithTimestamp(effectiveSettings, timestampMs: effectiveUpdatedAt)
+                saved = saveSettingsWithTimestamp(effectiveSettings, timestampMs: effectiveUpdatedAt)
                 appliedFromRemote = true
             } else if effectiveUpdatedAt <= 0 {
                 effectiveUpdatedAt = max(remoteTs, BookItem.nowMs())
@@ -1810,7 +1823,7 @@ final class AppRepository: @unchecked Sendable {
                 let remoteTs = rawTs > 0 ? rawTs : BookItem.nowMs()
                 effectiveSettings = applySyncedSettingsJson(local: currentLocalSettings, obj: fallbackSettings)
                 effectiveUpdatedAt = remoteTs
-                saveSettingsWithTimestamp(effectiveSettings, timestampMs: effectiveUpdatedAt)
+                saved = saveSettingsWithTimestamp(effectiveSettings, timestampMs: effectiveUpdatedAt)
                 appliedFromRemote = true
             } else if allowLegacyFallback,
                       remoteProfiles.isEmpty,
@@ -1819,7 +1832,7 @@ final class AppRepository: @unchecked Sendable {
                 let legacyTs = rawTs > 0 ? rawTs : BookItem.nowMs()
                 effectiveSettings = applySyncedSettingsJson(local: currentLocalSettings, obj: legacyObj)
                 effectiveUpdatedAt = legacyTs
-                saveSettingsWithTimestamp(effectiveSettings, timestampMs: effectiveUpdatedAt)
+                saved = saveSettingsWithTimestamp(effectiveSettings, timestampMs: effectiveUpdatedAt)
                 appliedFromRemote = true
             } else {
                 effectiveUpdatedAt = BookItem.nowMs()
@@ -1841,7 +1854,8 @@ final class AppRepository: @unchecked Sendable {
             effectiveSettings: effectiveSettings,
             effectiveUpdatedAtMs: myTimestamp,
             appliedFromRemote: appliedFromRemote,
-            mergedProfilesDict: mergedMap
+            mergedProfilesDict: mergedMap,
+            saved: saved
         )
     }
 }
