@@ -719,7 +719,7 @@ final class CloudSyncManager {
         if config.syncExtensions {
             let clientBox = UncheckedSendableClient(client: client)
             let allowPkgInstall = syncBookFilesOverride != false
-            let (mergedExt, extWarnings) = await ExtensionsModel.shared.mergeAndApplySyncedExtensionsDict(
+            let (mergedExt, extWarnings, _) = await ExtensionsModel.shared.mergeAndApplySyncedExtensionsDict(
                 remoteObj: mergedExtensionsObj,
                 allowAutoInstallPackages: allowPkgInstall,
                 downloadFallbackApk: { pkgName in
@@ -1716,6 +1716,51 @@ final class CloudSyncManager {
         }
     }
 
+    /// What a restore has saved so far. The first thing that cannot be saved stops it, and the error says what was.
+    private struct RestoreProgress {
+        private var covers = 0
+        private var parts: [String] = []
+
+        mutating func save(_ part: String, _ result: Result<Void, Error>) throws {
+            try check(part, result)
+            parts.append(part)
+        }
+
+        mutating func saveCover(_ result: Result<Void, Error>) throws {
+            try check("封面", result)
+            covers += 1
+        }
+
+        func check(_ part: String, _ result: Result<Void, Error>) throws {
+            guard case .failure(let error) = result else { return }
+            let done = (covers > 0 ? ["\(covers) 張封面"] : []) + parts
+            let state = done.isEmpty
+                ? "備份裡沒有任何一項還原完成。"
+                : "備份只還原了一部分，已完成：\(done.joined(separator: "、"))；其餘沒有完成。"
+            throw CloudSyncError(
+                "無法寫入\(part)，還原已中止。\(state)請確認儲存空間後，用同一個備份檔重新還原。（\(error.localizedDescription)）"
+            )
+        }
+    }
+
+    /// Copies next to `dst` first, so that a copy that fails leaves neither half a file nor `dst` changed.
+    private static func putRestoredFile(_ src: URL, at dst: URL) throws {
+        let fm = FileManager.default
+        let staged = dst.appendingPathExtension("restoring")
+        try? fm.removeItem(at: staged)
+        do {
+            try fm.copyItem(at: src, to: staged)
+            if fm.fileExists(atPath: dst.path) {
+                _ = try fm.replaceItemAt(dst, withItemAt: staged)
+            } else {
+                try fm.moveItem(at: staged, to: dst)
+            }
+        } catch {
+            try? fm.removeItem(at: staged)
+            throw error
+        }
+    }
+
     private func performImportLocalBackupURL(
         _ srcURL: URL,
         onProgress: @escaping @Sendable (String) async -> Void
@@ -1766,6 +1811,8 @@ final class CloudSyncManager {
             backupJson = parsed
         }
 
+        var progress = RestoreProgress()
+
         // Restore covers
         let extractedCoversDir = tempDir.appendingPathComponent("covers", isDirectory: true)
         if let coverFiles = try? fm.contentsOfDirectory(at: extractedCoversDir, includingPropertiesForKeys: nil) {
@@ -1773,8 +1820,7 @@ final class CloudSyncManager {
                 let dst = repository.coversDir.appendingPathComponent(cf.lastPathComponent)
                 let dstSize = ((try? fm.attributesOfItem(atPath: dst.path))?[.size] as? NSNumber)?.int64Value ?? 0
                 if !fm.fileExists(atPath: dst.path) || dstSize <= 0 {
-                    try? fm.removeItem(at: dst)
-                    try? fm.copyItem(at: cf, to: dst)
+                    try progress.saveCover(Result { try Self.putRestoredFile(cf, at: dst) })
                 }
             }
         }
@@ -1814,6 +1860,13 @@ final class CloudSyncManager {
         }
 
         var restoredBookFiles = 0
+        // Book files that are not on the shelf would only take up space, so a restore that stops takes them back.
+        var addedBookFiles: [URL] = []
+        var shelfSaved = false
+        defer {
+            if !shelfSaved { addedBookFiles.forEach { try? fm.removeItem(at: $0) } }
+        }
+        var outdatedTombstoneIds: Set<String> = []
         for remote in remoteBooks where !matchedRemoteIds.contains(remote.id) {
             let safeExt = remote.ext.isEmpty ? remote.format.rawValue.lowercased() : remote.ext
             let primaryBundled = tempDir.appendingPathComponent("books/\(remote.remoteFileName)")
@@ -1827,25 +1880,22 @@ final class CloudSyncManager {
                 await onProgress("正在還原書檔：\(remote.title)…")
                 let relBookPath = "Books/\(remote.id).\(safeExt)"
                 let destURL = repository.booksDir.appendingPathComponent("\(remote.id).\(safeExt)")
-                try? fm.removeItem(at: destURL)
-                try fm.copyItem(at: bundled, to: destURL)
+                let isNewFile = !fm.fileExists(atPath: destURL.path)
+                try progress.check("書檔「\(remote.title)」", Result { try Self.putRestoredFile(bundled, at: destURL) })
+                if isNewFile { addedBookFiles.append(destURL) }
                 let sizeBytes = ((try? fm.attributesOfItem(atPath: destURL.path))?[.size] as? NSNumber)?.int64Value ?? 0
                 let computedHash = remote.contentHash.isEmpty ? repository.computeFastFingerprint(fileURL: destURL) : remote.contentHash
                 let existingTombstones = repository.loadDeletedBookTombstones()
                 var maxMatchedDeletedAt: Int64 = 0
-                let remainingTombstones = existingTombstones.filter { t in
-                    let matched = tombstoneMatchesBook(
-                        tombstone: t,
-                        id: remote.id,
-                        contentHash: computedHash,
-                        sourceFileName: remote.sourceFileName,
-                        fileSizeBytes: sizeBytes
-                    )
-                    if matched { maxMatchedDeletedAt = max(maxMatchedDeletedAt, t.deletedAtMs) }
-                    return !matched
-                }
-                if remainingTombstones.count != existingTombstones.count {
-                    repository.saveDeletedBookTombstones(remainingTombstones)
+                for t in existingTombstones where tombstoneMatchesBook(
+                    tombstone: t,
+                    id: remote.id,
+                    contentHash: computedHash,
+                    sourceFileName: remote.sourceFileName,
+                    fileSizeBytes: sizeBytes
+                ) {
+                    maxMatchedDeletedAt = max(maxMatchedDeletedAt, t.deletedAtMs)
+                    outdatedTombstoneIds.insert(t.id)
                 }
                 let effectiveAddedTime = maxMatchedDeletedAt > 0
                     ? max(remote.addedTime, maxMatchedDeletedAt + 1)
@@ -1860,7 +1910,8 @@ final class CloudSyncManager {
                         format: remote.format,
                         fallbackTitle: remote.title.isEmpty ? remote.sourceFileName : remote.title
                     )
-                    if let cb = parsed.coverBytes, !cb.isEmpty, (try? cb.write(to: coverURL, options: .atomic)) != nil {
+                    if let cb = parsed.coverBytes, !cb.isEmpty {
+                        try progress.saveCover(Result { try cb.write(to: coverURL, options: .atomic) })
                         resolvedCover = coverRel
                     }
                 }
@@ -1906,11 +1957,13 @@ final class CloudSyncManager {
         }
 
         // Merge Per-Device / Per-Platform Settings Profile (auto-matches this device; falls back to legacy backup settings only when no device profiles exist)
-        _ = repository.resolveAndMergeDeviceSettingsProfiles(
+        let settingsMerge = repository.resolveAndMergeDeviceSettingsProfiles(
             remoteRootJson: backupJson,
             syncEnabled: true,
             allowLegacyFallback: true
         )
+        if settingsMerge.appliedFromRemote { try progress.save("閱讀設定", settingsMerge.saved) }
+        try progress.check("各裝置的閱讀設定", settingsMerge.profilesSaved)
 
         // Merge Online Works & Folders
         let (mergedOnline, mergedDeletedOnline) = mergeOnlineWorks(
@@ -1933,8 +1986,9 @@ final class CloudSyncManager {
         )
 
         // Merge Extensions, Repos & Source Browse
-        let (_, extWarnings) = await ExtensionsModel.shared.mergeAndApplySyncedExtensionsDict(
-            remoteObj: backupJson["extensionsBackup"] as? [String: Any],
+        let extensionsBackup = backupJson["extensionsBackup"] as? [String: Any]
+        let (_, extWarnings, extensionsSaved) = await ExtensionsModel.shared.mergeAndApplySyncedExtensionsDict(
+            remoteObj: extensionsBackup,
             allowAutoInstallPackages: true,
             downloadFallbackApk: { pkgName in
                 let bundled = tempDir.appendingPathComponent("extensions/\(pkgName).apk")
@@ -1947,6 +2001,7 @@ final class CloudSyncManager {
             },
             onProgress: onProgress
         )
+        if extensionsBackup != nil { try progress.save("儲存庫與擴充套件設定", extensionsSaved) }
 
         for ow in mergedOnline where ow.inShelf {
             guard let thumb = ow.thumbnailUrl, !thumb.isEmpty else { continue }
@@ -1954,20 +2009,31 @@ final class CloudSyncManager {
             let coverSize = ((try? fm.attributesOfItem(atPath: coverURL.path))?[.size] as? NSNumber)?.int64Value ?? 0
             guard !fm.fileExists(atPath: coverURL.path) || coverSize <= 0 else { continue }
             if let coverData = await fetchOnlineWorkCover(sourceId: ow.sourceId, url: thumb), !coverData.isEmpty {
-                try? coverData.write(to: coverURL, options: .atomic)
+                try progress.saveCover(Result { try coverData.write(to: coverURL, options: .atomic) })
             }
         }
 
-        repository.saveSavedFolderTimestamps(mergedSavedFolders)
-        repository.saveDeletedFolderTimestamps(mergedDeletedFolders)
-        repository.saveBooks(mergedBooks)
-        OnlineLibraryStore.shared.replaceSyncedState(
-            mergedWorks: mergedOnline,
-            mergedDeletedSyncKeys: mergedDeletedOnline,
-            repository: repository
+        // The order matters if a save fails and the backup is restored again. Bookmarks come before the shelf: once a
+        // book has the id from the backup, nothing tells which bookmarks had its old one. Deletion records go after the
+        // shelf: a book is only made newer than its deletion while the record is there.
+        try progress.save("書籤", repository.saveAllBookmarks(bmMap.values.sorted { $0.createdAt > $1.createdAt }))
+        try progress.save("書籤刪除紀錄", repository.saveDeletedBookmarkIds(mergedDeletedBookmarks))
+        try progress.save("資料夾", repository.saveSavedFolderTimestamps(mergedSavedFolders))
+        try progress.save("資料夾刪除紀錄", repository.saveDeletedFolderTimestamps(mergedDeletedFolders))
+        try progress.save("書架", repository.saveBooks(mergedBooks))
+        shelfSaved = true
+        if !outdatedTombstoneIds.isEmpty {
+            let remaining = repository.loadDeletedBookTombstones().filter { !outdatedTombstoneIds.contains($0.id) }
+            try progress.save("書籍刪除紀錄", repository.saveDeletedBookTombstones(remaining))
+        }
+        try progress.save(
+            "線上書庫",
+            OnlineLibraryStore.shared.replaceSyncedState(
+                mergedWorks: mergedOnline,
+                mergedDeletedSyncKeys: mergedDeletedOnline,
+                repository: repository
+            )
         )
-        repository.saveAllBookmarks(bmMap.values.sorted { $0.createdAt > $1.createdAt })
-        repository.saveDeletedBookmarkIds(mergedDeletedBookmarks)
 
         let warnSuffix = extWarnings.isEmpty ? "" : "（提示：\(extWarnings.joined(separator: "；"))）"
         let bookPart = restoredBookFiles > 0 ? "（含 \(restoredBookFiles) 本書檔）" : ""

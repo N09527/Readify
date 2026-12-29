@@ -17,6 +17,8 @@ struct DeviceSettingsMergeResult {
     let mergedProfilesDict: [String: [String: Any]]
     /// Whether settings from the cloud could be saved on this device.
     var saved: Result<Void, Error> = .success(())
+    /// Whether the settings of all devices could be saved on this one. Only restoring a backup checks this.
+    var profilesSaved: Result<Void, Error> = .success(())
 }
 
 final class AppRepository: @unchecked Sendable {
@@ -1712,12 +1714,11 @@ final class AppRepository: @unchecked Sendable {
         return out
     }
 
-    func saveCachedDeviceSettingsProfiles(_ profiles: [String: [String: Any]]) {
+    @discardableResult
+    func saveCachedDeviceSettingsProfiles(_ profiles: [String: [String: Any]]) -> Result<Void, Error> {
         ioLock.lock()
         defer { ioLock.unlock() }
-        if let data = try? JSONSerialization.data(withJSONObject: profiles, options: [.prettyPrinted]) {
-            try? data.write(to: deviceProfilesCacheURL, options: .atomic)
-        }
+        return writeState(profiles, to: deviceProfilesCacheURL)
     }
 
     func buildLocalBackupDeviceProfilesDict() -> [String: [String: Any]] {
@@ -1849,13 +1850,14 @@ final class AppRepository: @unchecked Sendable {
             "settings": serializePortableSettings(effectiveSettings)
         ]
 
-        saveCachedDeviceSettingsProfiles(mergedMap)
+        let profilesSaved = saveCachedDeviceSettingsProfiles(mergedMap)
         return DeviceSettingsMergeResult(
             effectiveSettings: effectiveSettings,
             effectiveUpdatedAtMs: myTimestamp,
             appliedFromRemote: appliedFromRemote,
             mergedProfilesDict: mergedMap,
-            saved: saved
+            saved: saved,
+            profilesSaved: profilesSaved
         )
     }
 }
