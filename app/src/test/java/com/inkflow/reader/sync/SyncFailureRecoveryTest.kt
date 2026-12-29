@@ -101,7 +101,8 @@ class SyncFailureRecoveryTest {
 
     private fun bookRecord(id: String) = JSONObject().put("id", id).put("title", "書 $id").put("author", "x")
         .put("format", "TXT").put("contentType", "TEXT").put("ext", "txt").put("remoteFileName", "$id.txt")
-        .put("addedTime", 1000L).put("lastReadTime", 1000L).put("contentHash", "hash-$id")
+        .put("addedTime", 1000L).put("lastReadTime", 1000L)
+        .put("contentHash", repo.computeFastFingerprint(File(cloudDir, "books/$id.txt")))
 
     private fun deletedRecord(id: String) =
         JSONObject().put("id", id).put("remoteFileName", "$id.txt").put("deletedAtMs", 2000L)
@@ -118,9 +119,9 @@ class SyncFailureRecoveryTest {
         cloudDir = temp.newFolder("cloud")
         File(cloudDir, "books").mkdirs()
         for (id in listOf("A", "B", "C", "D")) File(cloudDir, "books/$id.txt").writeBytes(text(id))
-        writeState(books = listOf("A", "B"), deleted = listOf("D"))
         cloud = FolderCloud(cloudDir)
         reopenApp()
+        writeState(books = listOf("A", "B"), deleted = listOf("D"))
         val local = File(repo.getBooksDir(), "L.txt").apply { writeBytes(text("L")) }
         repo.saveBooks(listOf(BookItem(id = "L", title = "本機", format = BookFormat.TXT, localPath = local.absolutePath, sourceFileName = "L.txt")))
         repo.saveCloudSyncConfig(CONFIG)

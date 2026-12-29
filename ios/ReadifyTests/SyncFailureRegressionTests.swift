@@ -51,7 +51,7 @@ final class SyncFailureShelfTests: XCTestCase {
             "schemaVersion": 2, "deletedBooks": [Any](), "bookmarks": [Any](),
             "books": [[
                 "id": "A", "title": "書 A", "author": "x", "format": "TXT", "contentType": "TEXT", "ext": "txt",
-                "remoteFileName": "A.txt", "addedTime": 1000, "lastReadTime": 1000, "contentHash": "hash-A"
+                "remoteFileName": "A.txt", "addedTime": 1000, "lastReadTime": 1000, "contentHash": repo.fingerprint(of: cloud.files["books/A.txt"]!)
             ] as [String: Any]]
         ] as [String: Any])
     }

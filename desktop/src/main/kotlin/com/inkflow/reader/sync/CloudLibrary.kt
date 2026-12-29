@@ -36,6 +36,44 @@ internal object CloudLibrary {
     ): List<String> =
         ((deletedBooks - live) + uninstalledExtensions).filter { it in existing }.distinct().sorted()
 
+    /** The sizes of [files] by name, null where the cloud did not tell. The largest counts if a name occurs twice. */
+    fun sizesByName(files: Collection<RemoteFileEntry>): Map<String, Long?> =
+        files.filterNot { it.isDirectory }.groupBy({ it.name }, { it.sizeBytes }).mapValues { (_, sizes) ->
+            if (null in sizes) null else sizes.filterNotNull().max()
+        }
+
+    /** Whether [name] is not in the cloud, or only a smaller file is. A file of unknown size is left alone. */
+    fun isMissingOrSmaller(name: String, cloudSizes: Map<String, Long?>, localSize: Long): Boolean {
+        if (name !in cloudSizes) return true
+        val cloudSize = cloudSizes[name] ?: return false
+        return cloudSize < localSize
+    }
+
+    enum class BookFileAction { NONE, UPLOAD, DOWNLOAD, REPORT_DAMAGE }
+
+    /**
+     * What to do about the file of a book on this device's shelf. An interrupted transfer leaves a file that is too
+     * small, here or in the cloud. A larger file in the cloud is never overwritten.
+     *
+     * @param localSize size of the file itself, because the recorded size can come from a device with a damaged copy
+     * @param isIntact whether the file on this device has the recorded fingerprint; only asked if the sizes differ
+     */
+    fun bookFileAction(
+        name: String,
+        cloudSizes: Map<String, Long?>,
+        localSize: Long,
+        isIntact: () -> Boolean,
+    ): BookFileAction {
+        val upload = isMissingOrSmaller(name, cloudSizes, localSize)
+        val isLargerInCloud = (cloudSizes[name] ?: 0L) > localSize
+        return when {
+            !upload && !isLargerInCloud -> BookFileAction.NONE
+            isIntact() -> if (upload) BookFileAction.UPLOAD else BookFileAction.NONE
+            isLargerInCloud -> BookFileAction.DOWNLOAD
+            else -> BookFileAction.REPORT_DAMAGE
+        }
+    }
+
     /** Book files in the cloud that nothing in [known] accounts for. */
     fun unrecordedFiles(
         files: Collection<RemoteFileEntry>,
@@ -47,7 +85,7 @@ internal object CloudLibrary {
         val id = file.name.substringBeforeLast('.')
         val format = formatOf(file.name)
         if (id.isBlank() || format == null) return@mapNotNull null
-        CloudOnlyBook(id, file.name, "", format, file.name, file.sizeBytes, fileInCloud = true)
+        CloudOnlyBook(id, file.name, "", format, file.name, file.sizeBytes ?: 0L, fileInCloud = true)
     }
 }
 

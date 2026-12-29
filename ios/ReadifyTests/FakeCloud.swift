@@ -1,6 +1,16 @@
 import Foundation
 @testable import Readify
 
+extension AppRepository {
+    /// The fingerprint of a book file with this content.
+    func fingerprint(of content: Data) -> String {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        do { try content.write(to: url) } catch { fatalError("\(error)") }
+        return computeFastFingerprint(fileURL: url)
+    }
+}
+
 /// In-memory cloud that records every call that would change it.
 final class FakeCloud: CloudStorageClient {
     let providerType: CloudProviderType = .WEBDAV
@@ -14,6 +24,8 @@ final class FakeCloud: CloudStorageClient {
     private(set) var failedCalls = 0
     /// Called before and after every call that is answered, given as "method path".
     var onCall: (_ call: String, _ isDone: Bool) -> Void = { _, _ in }
+    /// Number of bytes after which a download ends without an error.
+    var cutDownloadsAt: Int?
     /// Changes the answer to the question for the files in a folder.
     var listing: ([RemoteFileEntry]) throws -> [RemoteFileEntry] = { $0 }
 
@@ -63,7 +75,7 @@ final class FakeCloud: CloudStorageClient {
         try check("downloadFile \(remotePath)")
         defer { onCall("downloadFile \(remotePath)", true) }
         guard let data = files[remotePath] else { return false }
-        try data.write(to: destURL)
+        try data.prefix(cutDownloadsAt ?? data.count).write(to: destURL)
         return true
     }
 

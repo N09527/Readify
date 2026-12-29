@@ -18,7 +18,10 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
@@ -251,21 +254,56 @@ class CloudSyncManager(
         return downloaded.copy(addedTime = now, lastReadTime = now)
     }
 
+    /** Always true without a recorded fingerprint, because there is nothing to compare with. */
+    private fun hasFingerprint(file: File, recorded: String): Boolean =
+        recorded.isBlank() || repository.computeFastFingerprint(file) == recorded
+
+    /** @return false if another device has put a file that must not be overwritten there since [cloudSizes] was read */
+    private suspend fun uploadBookFile(
+        client: CloudStorageClient,
+        name: String,
+        file: File,
+        cloudSizes: Map<String, Long?>
+    ): Result<Boolean> = runCatching {
+        if (name in cloudSizes) {
+            // Earlier transfers may have taken hours, so look again before overwriting.
+            val sizesNow = CloudLibrary.sizesByName(client.listFiles(BOOKS_SUBFOLDER).getOrThrow())
+            if (!CloudLibrary.isMissingOrSmaller(name, sizesNow, file.length())) return@runCatching false
+        }
+        client.uploadFile("$BOOKS_SUBFOLDER/$name", file).getOrThrow()
+        true
+    }
+
     /**
      * Downloads the file of [remote] and builds the shelf entry. null if the file is not in the cloud.
      * @param recorded false if [remote] was made up from a file name, so that the book file knows better
+     * @param existingFile incomplete file to replace, which stays as it is if the download fails
      */
     private suspend fun downloadBook(
         client: CloudStorageClient,
         remote: RemoteBookRecord,
-        recorded: Boolean = true
+        recorded: Boolean = true,
+        existingFile: File? = null
     ): Result<BookItem?> {
         val ext = remote.ext.ifBlank { remote.format.name.lowercase() }
         val remoteFileName = remote.remoteFileName.ifBlank { "${remote.id}.$ext" }
-        val destFile = File(repository.getBooksDir(), "${remote.id}.$ext")
-        val downloaded = client.downloadFile("$BOOKS_SUBFOLDER/$remoteFileName", destFile)
-            .getOrElse { return Result.failure(it) }
-        if (!downloaded || !destFile.exists() || destFile.length() <= 0L) return Result.success(null)
+        val destFile = existingFile ?: File(repository.getBooksDir(), "${remote.id}.$ext")
+        val tmpFile = File("${destFile.path}.download")
+        try {
+            val downloaded = client.downloadFile("$BOOKS_SUBFOLDER/$remoteFileName", tmpFile)
+                .getOrElse { return Result.failure(it) }
+            if (!downloaded || !tmpFile.exists()) return Result.success(null)
+            if (!hasFingerprint(tmpFile, remote.contentHash)) {
+                return Result.failure(
+                    IllegalStateException("雲端書檔不完整或內容不符（${tmpFile.length()} 位元組），沒有放進書庫；雲端修正後會自動重新下載")
+                )
+            }
+            if (tmpFile.length() <= 0L) return Result.success(null)
+            runCatching { Files.move(tmpFile.toPath(), destFile.toPath(), StandardCopyOption.REPLACE_EXISTING) }
+                .onFailure { return Result.failure(IllegalStateException("無法寫入書檔：${it.message}", it)) }
+        } finally {
+            tmpFile.delete()
+        }
 
         val parsed = runCatching {
             BookParser.parseMetadataAndCover(destFile, remote.format, remote.title.ifBlank { remote.sourceFileName })
@@ -408,16 +446,13 @@ class CloudSyncManager(
                 val remoteSettingsObj = remoteJson?.optJSONObject("settings")
 
                 var remoteListSucceeded = false
-                val existingRemoteBookFiles: Set<String> = if (effectiveSyncBookFiles) {
+                val cloudBookSizes: Map<String, Long?> = if (effectiveSyncBookFiles) {
                     onProgress("正在比對雲端書檔清單…")
                     val listRes = client.listFiles(BOOKS_SUBFOLDER)
                     remoteListSucceeded = listRes.isSuccess
                     listRes.onFailure { errors.add("讀取雲端書檔清單失敗，這次沒有比對雲端書檔：${it.message}") }
-                    listRes.getOrDefault(emptyList())
-                        .filterNot { it.isDirectory }
-                        .map { it.name }
-                        .toSet()
-                } else emptySet()
+                    CloudLibrary.sizesByName(listRes.getOrDefault(emptyList()))
+                } else emptyMap()
 
                 val killedRemoteBooks = mutableListOf<RemoteBookRecord>()
                 val remoteBooks = mutableListOf<RemoteBookRecord>()
@@ -448,6 +483,25 @@ class CloudSyncManager(
                 val matchedRemoteIds = mutableSetOf<String>()
                 val tombstonedLocalBookIds = mutableSetOf<String>()
                 val pendingBookUploads = mutableListOf<Triple<BookItem, File, String>>()
+                val pendingBookRepairs = mutableListOf<Pair<BookItem, File>>()
+
+                fun planBookFile(book: BookItem) {
+                    // Without the list, a larger file in the cloud could be overwritten.
+                    if (!remoteListSucceeded) return
+                    val localFile = File(book.localPath)
+                    if (!localFile.exists()) return
+                    val remoteFileName = buildRemoteBookFileName(book)
+                    val action = CloudLibrary.bookFileAction(remoteFileName, cloudBookSizes, localFile.length()) {
+                        hasFingerprint(localFile, book.contentHash)
+                    }
+                    when (action) {
+                        CloudLibrary.BookFileAction.NONE -> Unit
+                        CloudLibrary.BookFileAction.UPLOAD -> pendingBookUploads.add(Triple(book, localFile, remoteFileName))
+                        CloudLibrary.BookFileAction.DOWNLOAD -> pendingBookRepairs.add(book to localFile)
+                        CloudLibrary.BookFileAction.REPORT_DAMAGE ->
+                            errors.add("「${book.title}」在這台裝置上的書檔不完整或內容不符，沒有上傳；雲端也沒有完整的書檔")
+                    }
+                }
 
                 for (local in localBooks) {
                     val localTombstone = findMatchingTombstone(
@@ -489,36 +543,34 @@ class CloudSyncManager(
                             )
                         } else local.copy(id = canonicalId, addedTime = mergedAddedTime)
                         mergedBooks.add(merged)
-
-                        if (effectiveSyncBookFiles) {
-                            val remoteFileName = buildRemoteBookFileName(merged)
-                            if (remoteFileName !in existingRemoteBookFiles) {
-                                val localFile = File(merged.localPath)
-                                if (localFile.exists()) {
-                                    pendingBookUploads.add(Triple(merged, localFile, remoteFileName))
-                                }
-                            }
-                        }
+                        planBookFile(merged)
                     } else {
                         mergedBooks.add(local)
-                        if (effectiveSyncBookFiles) {
-                            val remoteFileName = buildRemoteBookFileName(local)
-                            if (remoteFileName !in existingRemoteBookFiles) {
-                                val localFile = File(local.localPath)
-                                if (localFile.exists()) {
-                                    pendingBookUploads.add(Triple(local, localFile, remoteFileName))
-                                }
-                            }
-                        }
+                        planBookFile(local)
                     }
                 }
 
                 val totalUploads = pendingBookUploads.size
                 pendingBookUploads.forEachIndexed { idx, (bookItem, localFile, remoteFileName) ->
                     onProgress("正在上傳書檔 (${idx + 1} / $totalUploads)：${bookItem.title}…")
-                    client.uploadFile("$BOOKS_SUBFOLDER/$remoteFileName", localFile)
-                        .onSuccess { uploadedBooks++ }
+                    uploadBookFile(client, remoteFileName, localFile, cloudBookSizes)
+                        .onSuccess { if (it) uploadedBooks++ }
                         .onFailure { errors.add("上傳「${bookItem.title}」失敗：${it.message}") }
+                }
+
+                for ((bookItem, localFile) in pendingBookRepairs) {
+                    onProgress("正在重新下載不完整的書檔：${bookItem.title}…")
+                    val repaired = downloadBook(client, toRemoteBookRecord(bookItem), existingFile = localFile)
+                        .mapCatching { it ?: throw IllegalStateException("雲端沒有這本書的書檔") }
+                        .onFailure { errors.add("重新下載「${bookItem.title}」失敗：${it.message}") }
+                        .getOrNull() ?: continue
+                    mergedBooks[mergedBooks.indexOfFirst { it.id == bookItem.id }] = bookItem.copy(
+                        fileSizeBytes = repaired.fileSizeBytes,
+                        coverPath = repaired.coverPath ?: bookItem.coverPath
+                    )
+                    // Holds pages of the incomplete file.
+                    runCatching { File(repository.getCacheDir(), "cbr_cache/${bookItem.id}").deleteRecursively() }
+                    downloadedBooks++
                 }
 
                 val unmatchedRemoteBooks = remoteBooks.filter { it.id !in matchedRemoteIds }
@@ -625,15 +677,20 @@ class CloudSyncManager(
                     mergedExtensionsObj = mergedExt
                     errors.addAll(extWarnings)
 
-                    if (effectiveSyncBookFiles) {
+                    if (remoteListSucceeded) {
                         val localApkMap = extManager.getLocalExtensionApkFiles()
                         for ((pkg, apkFile) in localApkMap) {
                             val remoteApkName = "$EXT_APK_CLOUD_PREFIX$pkg.apk"
-                            if (remoteApkName !in existingRemoteBookFiles && apkFile.exists()) {
-                                onProgress("正在備份擴充套件檔案：$pkg…")
-                                client.uploadFile("$BOOKS_SUBFOLDER/$remoteApkName", apkFile)
-                                    .onFailure { errors.add("上傳擴充套件「$pkg」失敗：${it.message}") }
+                            // Versions differ in size, so a smaller file in the cloud is incomplete or another version. Either way
+                            // a complete package may replace it. Never the other way round, so devices do not take turns.
+                            if (!apkFile.exists() || !CloudLibrary.isMissingOrSmaller(remoteApkName, cloudBookSizes, apkFile.length())) continue
+                            if (runCatching { ZipFile(apkFile).close() }.isFailure) {
+                                errors.add("擴充套件「$pkg」在這台裝置上的安裝檔不完整，沒有上傳")
+                                continue
                             }
+                            onProgress("正在備份擴充套件檔案：$pkg…")
+                            uploadBookFile(client, remoteApkName, apkFile, cloudBookSizes)
+                                .onFailure { errors.add("上傳擴充套件「$pkg」失敗：${it.message}") }
                         }
                     }
                 }
@@ -723,7 +780,7 @@ class CloudSyncManager(
                     } else emptySet()
 
                     val filesToDeleteFromCloud: List<String> = if (remoteListSucceeded) {
-                        CloudLibrary.filesToDelete(explicitRemoteFilesToDelete, expectedLiveBookFiles, uninstalledExtApkFiles, existingRemoteBookFiles)
+                        CloudLibrary.filesToDelete(explicitRemoteFilesToDelete, expectedLiveBookFiles, uninstalledExtApkFiles, cloudBookSizes.keys)
                     } else {
                         val killedNames = killedRemoteBooks.flatMap { killed ->
                             val fallbackExt = killed.ext.ifBlank { killed.format.name.lowercase() }

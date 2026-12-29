@@ -91,8 +91,7 @@ final class GoogleDriveClient: CloudStorageClient {
         return try filesArr.map { item in
             guard let id = item["id"] as? String, !id.isEmpty else { throw unreadableList }
             let name = (item["name"] as? String) ?? ""
-            let sizeStr = (item["size"] as? String) ?? "0"
-            let sizeVal = Int64(sizeStr) ?? (item["size"] as? NSNumber)?.int64Value ?? 0
+            let sizeVal = (item["size"] as? String).flatMap { Int64($0) } ?? (item["size"] as? NSNumber)?.int64Value
             let mime = (item["mimeType"] as? String) ?? ""
             return RemoteFileEntry(
                 name: name,

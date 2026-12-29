@@ -310,7 +310,7 @@ class WebDavClient(private val config: WebDavConfig) : CloudStorageClient {
                 if (name.isBlank()) continue
 
                 val size = node.selectFirst("getcontentlength, *|getcontentlength")
-                    ?.text()?.trim()?.toLongOrNull() ?: 0L
+                    ?.text()?.trim()?.toLongOrNull()?.takeIf { it >= 0L }
 
                 entries.add(
                     RemoteFileEntry(

@@ -25,7 +25,7 @@ final class CorruptCloudStateTests: XCTestCase {
 
         cloud = FakeCloud()
         for id in ["A", "B", "C"] {
-            cloud.files["books/\(id).txt"] = Data(String(repeating: "第一章 雲端的書 \(id)\n", count: 40).utf8)
+            cloud.files["books/\(id).txt"] = content(id)
         }
         cloud.files[Self.stateFile] = try json(validState())
     }
@@ -38,13 +38,18 @@ final class CorruptCloudStateTests: XCTestCase {
         return cfg
     }
 
+    private func content(_ id: String) -> Data {
+        Data(String(repeating: "第一章 雲端的書 \(id)\n", count: 40).utf8)
+    }
+
     private func validState() -> [String: Any] {
         [
             "schemaVersion": 2,
             "books": ["A", "B", "C"].map { id in
                 [
                     "id": id, "title": id, "author": "x", "format": "TXT", "contentType": "TEXT", "ext": "txt",
-                    "remoteFileName": "\(id).txt", "addedTime": 1000, "lastReadTime": 1000, "contentHash": "hash-\(id)"
+                    "remoteFileName": "\(id).txt", "addedTime": 1000, "lastReadTime": 1000,
+                    "contentHash": repo.fingerprint(of: content(id))
                 ] as [String: Any]
             },
             "deletedBooks": [["id": "gone", "deletedAtMs": 900] as [String: Any]],

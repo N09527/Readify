@@ -125,7 +125,7 @@ final class OneDriveClient: CloudStorageClient {
             if let arr = json["value"] as? [[String: Any]] {
                 for obj in arr {
                     guard let name = obj["name"] as? String else { continue }
-                    let size = (obj["size"] as? NSNumber)?.int64Value ?? 0
+                    let size = (obj["size"] as? NSNumber)?.int64Value
                     let isDir = obj["folder"] != nil
                     let id = (obj["id"] as? String) ?? ""
                     entries.append(

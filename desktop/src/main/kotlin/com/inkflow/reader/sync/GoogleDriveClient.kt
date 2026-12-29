@@ -341,7 +341,7 @@ class GoogleDriveClient(
                 fun text(key: String) = (obj[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
                 RemoteFileEntry(
                     name = text("name"),
-                    sizeBytes = text("size").toLongOrNull() ?: 0L,
+                    sizeBytes = text("size").toLongOrNull(),
                     isDirectory = text("mimeType") == "application/vnd.google-apps.folder",
                     remoteId = text("id").ifBlank { throw unreadable() }
                 )

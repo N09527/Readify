@@ -42,6 +42,21 @@ class CloudListingTest {
     }
 
     @Test
+    fun `a WebDAV file without a size is not taken for an empty one`() {
+        val listed = WebDavClient.parseListing(
+            multistatus(
+                self,
+                response("/dav/Readify/books/empty", "<d:getcontentlength>0</d:getcontentlength>"),
+                response("/dav/Readify/books/none"),
+                response("/dav/Readify/books/blank", "<d:getcontentlength/>"),
+                response("/dav/Readify/books/negative", "<d:getcontentlength>-1</d:getcontentlength>"),
+            ),
+            folder
+        )
+        assertEquals(listOf(0L, null, null, null), listed.map { it.sizeBytes })
+    }
+
+    @Test
     fun `a WebDAV answer that is not a complete list is an error`() {
         val whole = multistatus(self, bookA)
         val answers = mapOf(

@@ -32,6 +32,17 @@ final class CloudListingTests: XCTestCase {
         XCTAssertEqual(try webDav("<multistatus xmlns=\"DAV:\"/>"), [])
     }
 
+    func testAWebDavFileWithoutASizeIsNotTakenForAnEmptyOne() throws {
+        let listed = try webDav(multistatus(
+            folderItself,
+            response("/dav/Readify/books/empty", "<d:getcontentlength>0</d:getcontentlength>"),
+            response("/dav/Readify/books/none"),
+            response("/dav/Readify/books/blank", "<d:getcontentlength/>"),
+            response("/dav/Readify/books/negative", "<d:getcontentlength>-1</d:getcontentlength>")
+        ))
+        XCTAssertEqual(listed.map(\.sizeBytes), [0, nil, nil, nil])
+    }
+
     func testAWebDavAnswerThatIsNotACompleteListIsAnError() {
         let whole = multistatus(folderItself, bookA)
         let answers = [
@@ -52,7 +63,7 @@ final class CloudListingTests: XCTestCase {
         {"id":"2","name":"sub","mimeType":"application/vnd.google-apps.folder"}]}
         """)
         XCTAssertEqual(listed.map(\.name), ["A.txt", "sub"])
-        XCTAssertEqual(listed.map(\.sizeBytes), [12, 0])
+        XCTAssertEqual(listed.map(\.sizeBytes), [12, nil])
         XCTAssertEqual(listed.map(\.isDirectory), [false, true])
         XCTAssertEqual(listed.map(\.remoteId), ["1", "2"])
         XCTAssertEqual(try drive("{ \"files\": [] }"), [])

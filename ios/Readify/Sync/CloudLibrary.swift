@@ -16,6 +16,11 @@ struct CloudOnlyBook: Identifiable, Equatable, Sendable {
     var id: String { "\(bookId)/\(fileName)" }
 }
 
+enum CloudFileSize: Equatable, Sendable {
+    case bytes(Int64)
+    case unknown
+}
+
 /// The cloud library keeps every book until the user removes it: by deleting it from a shelf, which leaves a deletion
 /// record, or by hand in the cloud library list. A book file that no record refers to is never removed by a sync.
 /// Same rules as `CloudLibrary.kt` on Android and desktop.
@@ -28,6 +33,45 @@ enum CloudLibrary {
         existing: Set<String>
     ) -> [String] {
         deletedBooks.subtracting(live).union(uninstalledExtensions).intersection(existing).sorted()
+    }
+
+    /// The sizes of `files` by name, `.unknown` where the cloud did not tell. The largest counts if a name occurs twice.
+    static func sizesByName(_ files: [RemoteFileEntry]) -> [String: CloudFileSize] {
+        let sizes = files.filter { !$0.isDirectory }.map { ($0.name, $0.sizeBytes.map(CloudFileSize.bytes) ?? .unknown) }
+        return Dictionary(sizes) { first, second in
+            guard case .bytes(let a) = first, case .bytes(let b) = second else { return .unknown }
+            return .bytes(max(a, b))
+        }
+    }
+
+    /// Whether `name` is not in the cloud, or only a smaller file is. A file of unknown size is left alone.
+    static func isMissingOrSmaller(_ name: String, cloudSizes: [String: CloudFileSize], localSize: Int64) -> Bool {
+        switch cloudSizes[name] {
+        case nil: return true
+        case .some(.unknown): return false
+        case .some(.bytes(let cloudSize)): return cloudSize < localSize
+        }
+    }
+
+    enum BookFileAction { case nothing, upload, download, reportDamage }
+
+    /// What to do about the file of a book on this device's shelf. An interrupted transfer leaves a file that is too
+    /// small, here or in the cloud. A larger file in the cloud is never overwritten.
+    /// - Parameters:
+    ///   - localSize: size of the file itself, because the recorded size can come from a device with a damaged copy
+    ///   - isIntact: whether the file on this device has the recorded fingerprint; only asked if the sizes differ
+    static func bookFileAction(
+        _ name: String,
+        cloudSizes: [String: CloudFileSize],
+        localSize: Int64,
+        isIntact: () -> Bool
+    ) -> BookFileAction {
+        let upload = isMissingOrSmaller(name, cloudSizes: cloudSizes, localSize: localSize)
+        var isLargerInCloud = false
+        if case .some(.bytes(let cloudSize)) = cloudSizes[name] { isLargerInCloud = cloudSize > localSize }
+        if !upload && !isLargerInCloud { return .nothing }
+        if isIntact() { return upload ? .upload : .nothing }
+        return isLargerInCloud ? .download : .reportDamage
     }
 
     /// Book files in the cloud that nothing in `known` accounts for.
@@ -43,7 +87,7 @@ enum CloudLibrary {
             guard !id.isEmpty else { return nil }
             return CloudOnlyBook(
                 bookId: id, title: file.name, author: "", format: format,
-                fileName: file.name, sizeBytes: file.sizeBytes, fileInCloud: true
+                fileName: file.name, sizeBytes: file.sizeBytes ?? 0, fileInCloud: true
             )
         }
     }

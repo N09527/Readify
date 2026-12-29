@@ -38,7 +38,7 @@ final class CloudLibraryTests: XCTestCase {
     private func record(_ id: String) -> [String: Any] {
         [
             "id": id, "title": "書 \(id)", "author": "x", "format": "TXT", "contentType": "TEXT", "ext": "txt",
-            "remoteFileName": "\(id).txt", "addedTime": 1000, "lastReadTime": 1000, "contentHash": "hash-\(id)",
+            "remoteFileName": "\(id).txt", "addedTime": 1000, "lastReadTime": 1000, "contentHash": repo.fingerprint(of: text(id)),
             "readingProgress": 0.5, "hasStartedReading": true
         ]
     }
