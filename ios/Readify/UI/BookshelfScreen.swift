@@ -82,6 +82,8 @@ struct BookshelfScreen: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var isGridView = true
     @State private var selectedStatus: ReadStatusFilter = .ALL
@@ -617,15 +619,17 @@ struct BookshelfScreen: View {
                 shelfHeader
                 emptyContent
                     .frame(maxWidth: .infinity, minHeight: 160)
+                    .padding(.bottom, dynamicTypeSize.isAccessibilitySize ? 132 : 96)
                     .contentShape(Rectangle())
                     .onLongPressGesture(minimumDuration: 0.45, perform: openEmptySpaceMenu)
             }
         } else {
-            ZStack {
-                Color.clear
+            ScrollView {
+                emptyContent
+                    .frame(maxWidth: .infinity, minHeight: 280)
+                    .padding(.bottom, dynamicTypeSize.isAccessibilitySize ? 132 : 96)
                     .contentShape(Rectangle())
                     .onLongPressGesture(minimumDuration: 0.45, perform: openEmptySpaceMenu)
-                emptyContent
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -1292,7 +1296,7 @@ struct BookshelfScreen: View {
         } label: {
             HStack(spacing: 8) {
                 if isImporting {
-                    if eInkMode {
+                    if !ReadifyMotion(eInkMode: eInkMode, reduceMotion: reduceMotion).isOn {
                         Image(systemName: "hourglass")
                             .font(.subheadline.weight(.bold))
                     } else {
@@ -1502,7 +1506,7 @@ struct BookshelfScreen: View {
                 eInkMode: eInkMode,
                 palette: p
             ) {
-                HStack(spacing: 10) {
+                let actions = Group {
                     Button {
                         onOpenExtensions()
                     } label: {
@@ -1514,9 +1518,15 @@ struct BookshelfScreen: View {
                         showImportSheet = true
                     } label: {
                         Label("匯入書籍", systemImage: "plus")
+                            .foregroundStyle(p.onControlTint)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(p.controlTint)
+                }
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(spacing: 10) { actions }
+                } else {
+                    HStack(spacing: 10) { actions }
                 }
             }
         } else if !hasActiveBookFilter && trimmedQuery.isEmpty && !normalizedCurrentFolder.isEmpty {
@@ -1531,6 +1541,7 @@ struct BookshelfScreen: View {
                     showImportSheet = true
                 } label: {
                     Label("匯入至此資料夾", systemImage: "plus")
+                        .foregroundStyle(p.onControlTint)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(p.controlTint)
@@ -2034,6 +2045,8 @@ private struct BookGridCardView: View {
     let onTap: () -> Void
     let onMoreTap: () -> Void
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     private var formatBadgeLabel: String {
         if book.contentType == .COMIC && [.EPUB, .MOBI, .AZW3].contains(book.format) {
             return "\(book.format.label)·漫"
@@ -2134,7 +2147,7 @@ private struct BookGridCardView: View {
                                         .font(.system(size: 21, weight: .semibold))
                                         .foregroundStyle(isSelected ? palette.controlTint : Color.gray)
                                         .padding(2)
-                                        .background(Color.white.opacity(0.95))
+                                        .background(isSelected ? palette.onControlTint : Color.white.opacity(0.95))
                                         .clipShape(Circle())
                                         .padding(5)
                                 } else {
@@ -2317,7 +2330,7 @@ private struct BookListRowView: View {
             if isSelectionMode {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                     .font(.title3)
-                    .foregroundStyle(isSelected ? palette.controlTint : palette.textSecondary)
+                    .foregroundStyle(isSelected ? palette.primary : palette.textSecondary)
             }
 
             BookCoverArtworkView(
@@ -2438,10 +2451,10 @@ private struct ReadStatusBadgeView: View {
                 Text("已讀")
                     .font(.system(size: 10, weight: .bold))
             }
-            .foregroundStyle(Color.white)
+            .foregroundStyle(palette.onControlTint)
             .padding(.horizontal, 6)
             .padding(.vertical, 2.5)
-            .background(eInkMode ? Color.black : palette.controlTint.opacity(0.95))
+            .background(eInkMode ? Color.black : palette.controlTint.opacity(reduceTransparency ? 1.0 : 0.95))
             .clipShape(RoundedRectangle(cornerRadius: 5))
             .padding(5)
         } else if book.isInProgress {
@@ -2913,6 +2926,7 @@ private struct SingleBookManageSheet: View {
                             onSetReadStatus(true)
                         } label: {
                             Label("標記已讀", systemImage: isReadState ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(isReadState ? p.onControlTint : Color.white)
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)

@@ -100,7 +100,7 @@ struct CloudLibraryCard: View {
                 .accessibilityLabel("刪除「\(book.title)」")
         }
         .font(.footnote.weight(.semibold))
-        .tint(p.controlTint)
+        .tint(p.primary)
     }
 }
 

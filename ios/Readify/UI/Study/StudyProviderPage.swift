@@ -14,6 +14,7 @@ struct StudyProviderPage: View {
     /// Returns whether the user is signed in.
     let onSignIn: () async -> Bool
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showWebDavPassword = false
     @State private var showGoogleSecret = false
     @State private var showGuide = false
@@ -88,7 +89,7 @@ struct StudyProviderPage: View {
                     .foregroundStyle(p.textSecondary)
             }
 
-            HStack(spacing: 10) {
+            let actions = Group {
                 Button {
                     if isActive {
                         onSyncNow()
@@ -101,6 +102,7 @@ struct StudyProviderPage: View {
                         systemImage: isActive ? "arrow.triangle.2.circlepath" : "checkmark.circle"
                     )
                     .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(p.onControlTint)
                     .frame(maxWidth: .infinity, minHeight: 38)
                 }
                 .buttonStyle(.borderedProminent)
@@ -110,10 +112,15 @@ struct StudyProviderPage: View {
                 Button(action: onTestConnection) {
                     Label("測試連線", systemImage: "wifi")
                         .font(.subheadline.weight(.medium))
-                        .frame(minHeight: 38)
+                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil, minHeight: 38)
                 }
                 .buttonStyle(.bordered)
                 .disabled(isBusy)
+            }
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: 10) { actions }
+            } else {
+                HStack(spacing: 10) { actions }
             }
         }
         .studyCard(p)
@@ -288,6 +295,7 @@ struct StudyProviderPage: View {
                     systemImage: "person.badge.key.fill"
                 )
                 .font(.subheadline.weight(.semibold))
+                .foregroundStyle(p.onControlTint)
                 .frame(maxWidth: .infinity, minHeight: 38)
             }
             .buttonStyle(.borderedProminent)
@@ -410,6 +418,7 @@ struct StudyProviderPage: View {
                     systemImage: "person.badge.key.fill"
                 )
                 .font(.subheadline.weight(.semibold))
+                .foregroundStyle(p.onControlTint)
                 .frame(maxWidth: .infinity, minHeight: 38)
             }
             .buttonStyle(.borderedProminent)

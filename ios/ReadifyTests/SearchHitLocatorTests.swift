@@ -102,7 +102,54 @@ final class SearchHitLocatorTests: XCTestCase {
                                 let spread = ReadingAnchor.pageIndex(in: pages, for: anchor, dual: true)
                                 XCTAssertEqual(single, shown[char], "offset locator failed for title='\(title)' indent=\(indent) idx=\(index)")
                                 XCTAssertEqual(spread, single / 2 * 2)
+
+                                let before = SearchHitLocator.nonWhitespaceCount(in: textBefore)
+                                XCTAssertEqual(
+                                    SearchHitLocator.pageIndex(forNonWhitespaceBefore: before, in: pages, dual: false),
+                                    shown[char]
+                                )
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func testMultiParagraphShortTailAndLastCharacterUseExactPageLocator() {
+        for mode in WritingMode.allCases {
+            for indent in [0, 2, 4] {
+                for rawIndent in ["", "　　"] {
+                    for tailLength in 1...12 {
+                        var next: UInt32 = 0x7000
+                        func makeChars(_ n: Int) -> String {
+                            String((0..<n).map { _ -> Character in
+                                defer { next += 1 }
+                                return Character(UnicodeScalar(next)!)
+                            })
+                        }
+                        let content = rawIndent + makeChars(5) + "\n" + rawIndent + makeChars(tailLength)
+                        let pages = TextPaginator.paginate(
+                            chapterTitle: "序", chapterContent: content, writingMode: mode,
+                            contentWidthPt: 130, contentHeightPt: 40, font: .systemFont(ofSize: 20),
+                            needsSyntheticBold: false, lineSpacingMultiplier: 1.2,
+                            letterSpacingEm: 0, paragraphSpacingEm: 0.2, paragraphIndentChars: indent
+                        )
+                        var shown: [Character: Int] = [:]
+                        for page in pages {
+                            for line in page.lines where !line.isTitleLine {
+                                for char in line.text where char != "　" { shown[char] = page.pageIndex }
+                            }
+                        }
+                        for (index, char) in content.enumerated() where !char.isWhitespace {
+                            let before = SearchHitLocator.nonWhitespaceCount(in: String(content.prefix(index)))
+                            let single = SearchHitLocator.pageIndex(forNonWhitespaceBefore: before, in: pages, dual: false)
+                            let spread = SearchHitLocator.pageIndex(forNonWhitespaceBefore: before, in: pages, dual: true)
+                            XCTAssertEqual(
+                                single, shown[char],
+                                "\(mode) indent \(indent) raw \(rawIndent.count) tail \(tailLength) idx \(index)"
+                            )
+                            XCTAssertEqual(spread, single / 2 * 2)
                         }
                     }
                 }

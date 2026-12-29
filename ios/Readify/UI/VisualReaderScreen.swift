@@ -72,6 +72,12 @@ struct VisualReaderScreen: View {
         }
     }
 
+    private func setSettingsSheetVisible(_ visible: Bool) {
+        motion.perform(.easeOut(duration: 0.16)) {
+            showSettingsSheet = visible
+        }
+    }
+
     private func buildSpread(startIdx: Int?) -> VisualSpreadImages? {
         guard let idx = startIdx,
               let (firstIdx, secondIdx) = ComicSpreadMath.spreadIndices(
@@ -154,7 +160,7 @@ struct VisualReaderScreen: View {
                     setMenuVisible(!showMenu)
                 },
                 onDismissMenu: {
-                    showSettingsSheet = false
+                    setSettingsSheetVisible(false)
                     setMenuVisible(false)
                 },
                 onBoundaryReached: { isEnd in
@@ -200,10 +206,10 @@ struct VisualReaderScreen: View {
                 ZStack {
                     canvasBgColor.ignoresSafeArea()
                     VStack(spacing: 12) {
-                        if settings.eInkMode {
+                        if !motion.isOn {
                             Image(systemName: "photo.on.rectangle")
                                 .font(.title2.weight(.semibold))
-                                .foregroundStyle(Color.black)
+                                .foregroundStyle(settings.eInkMode ? Color.black : canvasFgColor)
                         } else {
                             ProgressView()
                                 .tint(canvasFgColor)
@@ -223,6 +229,7 @@ struct VisualReaderScreen: View {
                         eInkMode: settings.eInkMode
                     ) {
                         Button("返回書架", action: exitReaderSafely)
+                            .foregroundStyle(hudPalette.onControlTint)
                             .buttonStyle(.borderedProminent)
                             .tint(hudPalette.controlTint)
                     }
@@ -252,7 +259,7 @@ struct VisualReaderScreen: View {
                             .gesture(
                                 SpatialTapGesture(coordinateSpace: .local)
                                     .onEnded { value in
-                                        showSettingsSheet = false
+                                        setSettingsSheetVisible(false)
                                         setMenuVisible(false)
                                         turnController.performOutsidePanelTap?(value.location, geo.size)
                                     }
@@ -264,7 +271,7 @@ struct VisualReaderScreen: View {
                             onSettingsChange: onSettingsChange,
                             onSwitchToPdfReflow: onSwitchToPdfReflow.map { cb in
                                 {
-                                    showSettingsSheet = false
+                                    setSettingsSheetVisible(false)
                                     setMenuVisible(false)
                                     cb()
                                 }
@@ -272,7 +279,7 @@ struct VisualReaderScreen: View {
                             isVerticalScrollMode: nil,
                             onToggleVerticalScrollMode: nil,
                             onClose: {
-                                showSettingsSheet = false
+                                setSettingsSheetVisible(false)
                                 setMenuVisible(false)
                             }
                         )
@@ -593,7 +600,7 @@ struct VisualReaderScreen: View {
             HStack {
                 Spacer()
                 BottomMenuActionButton(systemImage: "slider.horizontal.3", label: "閱讀設定", tint: p.textPrimary) {
-                    showSettingsSheet = true
+                    setSettingsSheetVisible(true)
                 }
                 Spacer()
                 BottomMenuActionButton(systemImage: "square.grid.3x3", label: "點擊區域", tint: p.textPrimary) {

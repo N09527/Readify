@@ -413,6 +413,7 @@ struct SourcePreferencesSheet: View {
                         palette: p
                     ) {
                         Button("重試") { Task { await viewModel.load() } }
+                            .foregroundStyle(p.onControlTint)
                             .buttonStyle(.borderedProminent)
                             .tint(p.controlTint)
                     }

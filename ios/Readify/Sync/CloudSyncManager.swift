@@ -367,6 +367,35 @@ final class CloudSyncManager {
         )
     }
 
+    /// Lists the cloud `books` folder for a single sync round ("該輪").
+    /// Truly empty folders return `([], nil)`. Unparseable answers (per PR #55's error contract) fail fast
+    /// without blind retries, while read/network failures retry up to `maxAttempts` times.
+    private func listBookFilesWithRetry(
+        client: CloudStorageClient,
+        maxAttempts: Int = 3
+    ) async -> (listed: [RemoteFileEntry]?, errorMessage: String?) {
+        let limit = max(1, maxAttempts)
+        var lastError: Error?
+        for attempt in 1...limit {
+            do {
+                let listed = try await client.listFiles(subFolder: Self.booksSubfolder)
+                return (listed, nil)
+            } catch let cancel as CancellationError {
+                return (nil, "讀取雲端書檔清單已中斷，這次沒有比對或重傳雲端書檔：\(cancel.localizedDescription)")
+            } catch {
+                if error.localizedDescription.contains("無法解析") {
+                    return (nil, "解析雲端書檔清單失敗，這次沒有比對或重傳雲端書檔：\(error.localizedDescription)")
+                }
+                lastError = error
+                if attempt < limit {
+                    continue
+                }
+            }
+        }
+        let detail = lastError?.localizedDescription ?? "未知錯誤"
+        return (nil, "讀取雲端書檔清單失敗（已嘗試 \(limit) 次），這次沒有比對或重傳雲端書檔：\(detail)")
+    }
+
     func syncNow(
         config: CloudSyncConfig,
         syncBookFilesOverride: Bool? = nil,
@@ -457,12 +486,12 @@ final class CloudSyncManager {
         var remoteBookFileSet: Set<String> = []
         if effectiveSyncBookFiles {
             await onProgress("正在比對雲端書檔清單…")
-            do {
-                let listed = try await client.listFiles(subFolder: Self.booksSubfolder)
+            let result = await listBookFilesWithRetry(client: client, maxAttempts: 3)
+            if let listed = result.listed {
                 remoteListSucceeded = true
                 remoteBookFileSet = Set(listed.filter { !$0.isDirectory }.map { $0.name })
-            } catch {
-                errors.append("讀取雲端書檔清單失敗，這次沒有比對雲端書檔：\(error.localizedDescription)")
+            } else if let errorMessage = result.errorMessage {
+                errors.append(errorMessage)
             }
         }
 
@@ -543,7 +572,7 @@ final class CloudSyncManager {
                 }
                 mergedBooks.append(merged)
 
-                if effectiveSyncBookFiles {
+                if effectiveSyncBookFiles && remoteListSucceeded {
                     let remoteFileName = buildRemoteBookFileName(merged)
                     if !remoteBookFileSet.contains(remoteFileName) {
                         let localURL = repository.resolveBookFileURL(local)
@@ -554,7 +583,7 @@ final class CloudSyncManager {
                 }
             } else {
                 mergedBooks.append(local)
-                if effectiveSyncBookFiles {
+                if effectiveSyncBookFiles && remoteListSucceeded {
                     let remoteFileName = buildRemoteBookFileName(local)
                     if !remoteBookFileSet.contains(remoteFileName) {
                         let localURL = repository.resolveBookFileURL(local)
@@ -709,7 +738,7 @@ final class CloudSyncManager {
             mergedExtensionsObj = mergedExt
             errors.append(contentsOf: extWarnings)
 
-            if effectiveSyncBookFiles {
+            if effectiveSyncBookFiles && remoteListSucceeded {
                 let localApkMap = await ExtensionsModel.shared.getLocalExtensionApkFiles()
                 for (pkg, apkURL) in localApkMap {
                     let remoteApkName = "\(Self.extApkCloudPrefix)\(pkg).apk"

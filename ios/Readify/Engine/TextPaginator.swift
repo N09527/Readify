@@ -110,7 +110,6 @@ enum TextPaginator {
             return w
         }
 
-        let totalCharsCount = fullText.count
         var allLines: [PageLine] = []
         var globalOffset = 0
         let paragraphs = fullText.components(separatedBy: "\n")
@@ -158,8 +157,8 @@ enum TextPaginator {
                 let endIdx = min(n, localStart + count)
                 let slice = String(chars[localStart..<endIdx])
                 let isEnd = endIdx >= n
-                let approxStart = min(totalCharsCount, paraStart + localStart)
-                let approxEnd = min(totalCharsCount, paraStart + endIdx)
+                let approxStart = paraStart + localStart
+                let approxEnd = paraStart + endIdx
                 allLines.append(
                     PageLine(
                         text: slice,
@@ -239,7 +238,6 @@ enum TextPaginator {
 
         let maxCharsPerCol = max(1, Int(floor((heightPt + (charStepY - textSize)) / charStepY)))
 
-        let totalCharsCount = fullText.count
         var allColumns: [PageLine] = []
         var globalOffset = 0
         let paragraphs = fullText.components(separatedBy: "\n")
@@ -268,8 +266,8 @@ enum TextPaginator {
                 let endIdx = min(n, localStart + count)
                 let slice = String(chars[localStart..<endIdx])
                 let isEnd = endIdx >= n
-                let approxStart = min(totalCharsCount, paraStart + localStart)
-                let approxEnd = min(totalCharsCount, paraStart + endIdx)
+                let approxStart = paraStart + localStart
+                let approxEnd = paraStart + endIdx
                 allColumns.append(
                     PageLine(
                         text: slice,

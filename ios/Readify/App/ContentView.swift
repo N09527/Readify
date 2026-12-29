@@ -10,6 +10,7 @@ struct ContentView: View {
     @ObservedObject private var syncCoordinator = CloudSyncCoordinator.shared
 
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var books: [BookItem] = []
     @State private var savedFolders: Set<String> = []
@@ -192,10 +193,10 @@ struct ContentView: View {
                 Color.black.opacity(settings.eInkMode ? 0.14 : 0.36)
                     .ignoresSafeArea()
                 HStack(spacing: 12) {
-                    if settings.eInkMode {
+                    if !ReadifyMotion(eInkMode: settings.eInkMode, reduceMotion: reduceMotion).isOn {
                         Image(systemName: "icloud.and.arrow.down")
                             .font(.body.weight(.bold))
-                            .foregroundStyle(Color.black)
+                            .foregroundStyle(settings.eInkMode ? Color.black : .primary)
                     } else {
                         ProgressView()
                             .tint(Color.accentColor)

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 extension View {
     func studyCard(_ p: ReadifyPalette, padding: CGFloat = 16) -> some View {
@@ -116,7 +117,36 @@ struct StudyStatusBanner: View {
     let palette: ReadifyPalette
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
+
+    /// Resolves the banner background composited over opaque `palette.surface` so contrast holds
+    /// regardless of whether the banner sits on `background`, `surface`, or `surfaceContainer`.
+    static func effectiveBackground(
+        isError: Bool,
+        palette: ReadifyPalette,
+        reduceTransparency: Bool = false
+    ) -> UIColor {
+        if palette.isEInk { return UIColor(palette.surfaceContainer) }
+        if reduceTransparency { return UIColor(palette.surface) }
+        let overlay = isError ? palette.danger : palette.primaryContainer
+        let alpha: CGFloat = isError ? 0.12 : 0.60
+        return UIColor { traits in
+            let base = UIColor(palette.surface).resolvedColor(with: traits)
+            let top = UIColor(overlay).resolvedColor(with: traits)
+            var (br, bg, bb, ba) = (CGFloat(0), CGFloat(0), CGFloat(0), CGFloat(0))
+            var (tr, tg, tb, ta) = (CGFloat(0), CGFloat(0), CGFloat(0), CGFloat(0))
+            base.getRed(&br, green: &bg, blue: &bb, alpha: &ba)
+            top.getRed(&tr, green: &tg, blue: &tb, alpha: &ta)
+            let a = alpha * ta
+            return UIColor(
+                red: tr * a + br * (1 - a),
+                green: tg * a + bg * (1 - a),
+                blue: tb * a + bb * (1 - a),
+                alpha: 1
+            )
+        }
+    }
 
     /// Stands in for the moving progress bar when animations are off.
     private var showsStaticProgress: Bool {
@@ -138,6 +168,7 @@ struct StudyStatusBanner: View {
                 Text(message)
                     .font(.footnote)
                     .foregroundStyle(p.isEInk ? Color.black : (isError ? p.danger : p.textPrimary))
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
             if isBusy && !showsStaticProgress {
@@ -148,11 +179,7 @@ struct StudyStatusBanner: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            p.isEInk
-                ? p.surfaceContainer
-                : (isError ? p.danger.opacity(0.12) : p.primaryContainer.opacity(0.6))
-        )
+        .background(Color(uiColor: Self.effectiveBackground(isError: isError, palette: p, reduceTransparency: reduceTransparency)))
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(
             RoundedRectangle(cornerRadius: 12)
