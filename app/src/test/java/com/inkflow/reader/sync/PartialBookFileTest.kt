@@ -340,6 +340,8 @@ class PartialBookFileTest {
         assertEquals(emptyList<String>(), sync(config).errors)
         assertArrayEquals(larger, inCloud.readBytes())
 
+        // The app has made it read-only.
+        apk.delete()
         apk.writeBytes(complete.copyOf(100))
         inCloud.delete()
         assertEquals(1, sync(config).errors.size)
