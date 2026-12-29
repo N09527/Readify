@@ -2045,8 +2045,6 @@ private struct BookGridCardView: View {
     let onTap: () -> Void
     let onMoreTap: () -> Void
 
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
     private var formatBadgeLabel: String {
         if book.contentType == .COMIC && [.EPUB, .MOBI, .AZW3].contains(book.format) {
             return "\(book.format.label)·漫"
@@ -2442,6 +2440,8 @@ private struct ReadStatusBadgeView: View {
     let book: BookItem
     let eInkMode: Bool
     let palette: ReadifyPalette
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         if book.isMarkedOrFinishedRead {
