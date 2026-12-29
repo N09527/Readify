@@ -95,7 +95,8 @@ data class CloudSyncConfig(
 
 data class RemoteFileEntry(
     val name: String,
-    val sizeBytes: Long = 0L,
+    /** null if the cloud did not tell. */
+    val sizeBytes: Long? = null,
     val modifiedMs: Long = 0L,
     val isDirectory: Boolean = false,
     val remoteId: String = ""

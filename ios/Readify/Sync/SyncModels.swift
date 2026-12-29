@@ -121,7 +121,8 @@ struct CloudSyncConfig: Equatable, Sendable {
 struct RemoteFileEntry: Identifiable, Equatable, Sendable {
     var id: String { remoteId.isEmpty ? name : "\(remoteId)-\(name)" }
     var name: String
-    var sizeBytes: Int64 = 0
+    /// nil if the cloud did not tell.
+    var sizeBytes: Int64?
     var modifiedMs: Int64 = 0
     var isDirectory: Bool = false
     var remoteId: String = ""

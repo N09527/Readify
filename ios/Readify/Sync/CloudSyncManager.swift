@@ -197,7 +197,7 @@ final class CloudSyncManager {
             try await client.downloadBytes(remotePath: Self.stateFile), fileName: Self.stateFile
         )
         let files = try await client.listFiles(subFolder: Self.booksSubfolder).filter { !$0.isDirectory }
-        let sizes = Dictionary(files.map { ($0.name, $0.sizeBytes) }, uniquingKeysWith: { first, _ in first })
+        let sizes = Dictionary(files.map { ($0.name, $0.sizeBytes ?? 0) }, uniquingKeysWith: { first, _ in first })
 
         // With an unreadable shelf, every cloud book would look like it is missing here.
         try repository.checkShelfReadable()
@@ -311,23 +311,65 @@ final class CloudSyncManager {
         return downloaded
     }
 
+    /// Always true without a recorded fingerprint, because there is nothing to compare with.
+    private func hasFingerprint(_ fileURL: URL, recorded: String) -> Bool {
+        recorded.isEmpty || repository.computeFastFingerprint(fileURL: fileURL) == recorded
+    }
+
+    private func fileSize(_ url: URL) -> Int64 {
+        ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0
+    }
+
+    /// Returns false if another device has put a file that must not be overwritten there since `cloudSizes` was read.
+    private func uploadBookFile(
+        client: CloudStorageClient,
+        name: String,
+        fileURL: URL,
+        contentType: String,
+        cloudSizes: [String: CloudFileSize]
+    ) async throws -> Bool {
+        if cloudSizes[name] != nil {
+            // Earlier transfers may have taken hours, so look again before overwriting.
+            let sizesNow = CloudLibrary.sizesByName(try await client.listFiles(subFolder: Self.booksSubfolder))
+            guard CloudLibrary.isMissingOrSmaller(name, cloudSizes: sizesNow, localSize: fileSize(fileURL)) else { return false }
+        }
+        try await client.uploadFile(
+            remotePath: "\(Self.booksSubfolder)/\(name)", sourceURL: fileURL, contentType: contentType
+        )
+        return true
+    }
+
     /// Downloads the file of `remote` and builds the shelf entry. nil if the file is not in the cloud.
-    /// - Parameter recorded: false if `remote` was made up from a file name, so that the book file knows better.
+    /// - Parameters:
+    ///   - recorded: false if `remote` was made up from a file name, so that the book file knows better.
+    ///   - existingFile: incomplete file to replace, which stays as it is if the download fails.
     private func downloadBook(
         client: CloudStorageClient,
         remote: RemoteBookRecord,
-        recorded: Bool = true
+        recorded: Bool = true,
+        existingFile: URL? = nil
     ) async throws -> BookItem? {
         let fm = FileManager.default
         let ext = remote.ext.isEmpty ? remote.format.rawValue.lowercased() : remote.ext
         let remoteFileName = remote.remoteFileName.isEmpty ? "\(remote.id).\(ext)" : remote.remoteFileName
-        let destURL = repository.booksDir.appendingPathComponent("\(remote.id).\(ext)")
+        let destURL = existingFile ?? repository.booksDir.appendingPathComponent("\(remote.id).\(ext)")
+        let tmpURL = destURL.appendingPathExtension("download")
+        defer { try? fm.removeItem(at: tmpURL) }
         let downloaded = try await client.downloadFile(
             remotePath: "\(Self.booksSubfolder)/\(remoteFileName)",
-            destURL: destURL
+            destURL: tmpURL
         )
-        let sizeBytes = ((try? fm.attributesOfItem(atPath: destURL.path))?[.size] as? NSNumber)?.int64Value ?? 0
-        guard downloaded && fm.fileExists(atPath: destURL.path) && sizeBytes > 0 else { return nil }
+        guard downloaded && fm.fileExists(atPath: tmpURL.path) else { return nil }
+        let sizeBytes = fileSize(tmpURL)
+        guard hasFingerprint(tmpURL, recorded: remote.contentHash) else {
+            throw CloudSyncError("雲端書檔不完整或內容不符（\(sizeBytes) 位元組），沒有放進書庫；雲端修正後會自動重新下載")
+        }
+        guard sizeBytes > 0 else { return nil }
+        if fm.fileExists(atPath: destURL.path) {
+            _ = try fm.replaceItemAt(destURL, withItemAt: tmpURL)
+        } else {
+            try fm.moveItem(at: tmpURL, to: destURL)
+        }
 
         let parsed = BookParser.parseMetadataAndCover(
             fileURL: destURL,
@@ -483,13 +525,13 @@ final class CloudSyncManager {
         let remoteSettingsObj = remoteJson?["settings"] as? [String: Any]
 
         var remoteListSucceeded = false
-        var remoteBookFileSet: Set<String> = []
+        var cloudBookSizes: [String: CloudFileSize] = [:]
         if effectiveSyncBookFiles {
             await onProgress("正在比對雲端書檔清單…")
             let result = await listBookFilesWithRetry(client: client, maxAttempts: 3)
             if let listed = result.listed {
                 remoteListSucceeded = true
-                remoteBookFileSet = Set(listed.filter { !$0.isDirectory }.map { $0.name })
+                cloudBookSizes = CloudLibrary.sizesByName(listed)
             } else if let errorMessage = result.errorMessage {
                 errors.append(errorMessage)
             }
@@ -529,6 +571,26 @@ final class CloudSyncManager {
 
         // Step A: Reconcile local books against tombstones & remote records
         var pendingBookUploads: [(book: BookItem, localURL: URL, remoteFileName: String)] = []
+        var pendingBookRepairs: [(book: BookItem, localURL: URL)] = []
+
+        func planBookFile(_ book: BookItem) {
+            // Without the list, a larger file in the cloud could be overwritten.
+            guard remoteListSucceeded else { return }
+            let localURL = repository.resolveBookFileURL(book)
+            guard fm.fileExists(atPath: localURL.path) else { return }
+            let remoteFileName = buildRemoteBookFileName(book)
+            let action = CloudLibrary.bookFileAction(
+                remoteFileName, cloudSizes: cloudBookSizes, localSize: fileSize(localURL)
+            ) { hasFingerprint(localURL, recorded: book.contentHash) }
+            switch action {
+            case .nothing: break
+            case .upload: pendingBookUploads.append((book, localURL, remoteFileName))
+            case .download: pendingBookRepairs.append((book, localURL))
+            case .reportDamage:
+                errors.append("「\(book.title)」在這台裝置上的書檔不完整或內容不符，沒有上傳；雲端也沒有完整的書檔")
+            }
+        }
+
         for local in localBooks {
             let localTombstone = findMatchingTombstone(
                 id: local.id,
@@ -571,27 +633,10 @@ final class CloudSyncManager {
                     merged.hasStartedReading = remoteMatch.hasStartedReading
                 }
                 mergedBooks.append(merged)
-
-                if effectiveSyncBookFiles && remoteListSucceeded {
-                    let remoteFileName = buildRemoteBookFileName(merged)
-                    if !remoteBookFileSet.contains(remoteFileName) {
-                        let localURL = repository.resolveBookFileURL(local)
-                        if fm.fileExists(atPath: localURL.path) {
-                            pendingBookUploads.append((merged, localURL, remoteFileName))
-                        }
-                    }
-                }
+                planBookFile(merged)
             } else {
                 mergedBooks.append(local)
-                if effectiveSyncBookFiles && remoteListSucceeded {
-                    let remoteFileName = buildRemoteBookFileName(local)
-                    if !remoteBookFileSet.contains(remoteFileName) {
-                        let localURL = repository.resolveBookFileURL(local)
-                        if fm.fileExists(atPath: localURL.path) {
-                            pendingBookUploads.append((local, localURL, remoteFileName))
-                        }
-                    }
-                }
+                planBookFile(local)
             }
         }
 
@@ -599,14 +644,34 @@ final class CloudSyncManager {
         for (idx, item) in pendingBookUploads.enumerated() {
             await onProgress("正在上傳書檔 (\(idx + 1) / \(totalUploads))：\(item.book.title)…")
             do {
-                try await client.uploadFile(
-                    remotePath: "\(Self.booksSubfolder)/\(item.remoteFileName)",
-                    sourceURL: item.localURL,
-                    contentType: "application/octet-stream"
+                let isUploaded = try await uploadBookFile(
+                    client: client,
+                    name: item.remoteFileName,
+                    fileURL: item.localURL,
+                    contentType: "application/octet-stream",
+                    cloudSizes: cloudBookSizes
                 )
-                uploadedBooks += 1
+                if isUploaded { uploadedBooks += 1 }
             } catch {
                 errors.append("上傳「\(item.book.title)」失敗：\(error.localizedDescription)")
+            }
+        }
+
+        for (book, localURL) in pendingBookRepairs {
+            await onProgress("正在重新下載不完整的書檔：\(book.title)…")
+            do {
+                guard let repaired = try await downloadBook(
+                    client: client, remote: toRemoteBookRecord(book), existingFile: localURL
+                ) else { throw CloudSyncError("雲端沒有這本書的書檔") }
+                if let index = mergedBooks.firstIndex(where: { $0.id == book.id }) {
+                    mergedBooks[index].fileSizeBytes = repaired.fileSizeBytes
+                    mergedBooks[index].coverPath = repaired.coverPath ?? book.coverPath
+                }
+                // Holds pages of the incomplete file.
+                try? fm.removeItem(at: cachesDir.appendingPathComponent("cbr_cache/\(book.id)"))
+                downloadedBooks += 1
+            } catch {
+                errors.append("重新下載「\(book.title)」失敗：\(error.localizedDescription)")
             }
         }
 
@@ -742,17 +807,26 @@ final class CloudSyncManager {
                 let localApkMap = await ExtensionsModel.shared.getLocalExtensionApkFiles()
                 for (pkg, apkURL) in localApkMap {
                     let remoteApkName = "\(Self.extApkCloudPrefix)\(pkg).apk"
-                    if !remoteBookFileSet.contains(remoteApkName) && fm.fileExists(atPath: apkURL.path) {
-                        await onProgress("正在備份擴充套件檔案：\(pkg)…")
-                        do {
-                            try await client.uploadFile(
-                                remotePath: "\(Self.booksSubfolder)/\(remoteApkName)",
-                                sourceURL: apkURL,
-                                contentType: "application/vnd.android.package-archive"
-                            )
-                        } catch {
-                            errors.append("上傳擴充套件「\(pkg)」失敗：\(error.localizedDescription)")
-                        }
+                    // Versions differ in size, so a smaller file in the cloud is incomplete or another version. Either way
+                    // a complete package may replace it. Never the other way round, so devices do not take turns.
+                    guard fm.fileExists(atPath: apkURL.path), CloudLibrary.isMissingOrSmaller(
+                        remoteApkName, cloudSizes: cloudBookSizes, localSize: fileSize(apkURL)
+                    ) else { continue }
+                    guard (try? ZIPFoundation.Archive(url: apkURL, accessMode: .read, pathEncoding: nil)) != nil else {
+                        errors.append("擴充套件「\(pkg)」在這台裝置上的安裝檔不完整，沒有上傳")
+                        continue
+                    }
+                    await onProgress("正在備份擴充套件檔案：\(pkg)…")
+                    do {
+                        _ = try await uploadBookFile(
+                            client: client,
+                            name: remoteApkName,
+                            fileURL: apkURL,
+                            contentType: "application/vnd.android.package-archive",
+                            cloudSizes: cloudBookSizes
+                        )
+                    } catch {
+                        errors.append("上傳擴充套件「\(pkg)」失敗：\(error.localizedDescription)")
                     }
                 }
             }
@@ -827,7 +901,7 @@ final class CloudSyncManager {
                     deletedBooks: explicitRemoteFilesToDelete,
                     live: expectedLiveBookFiles,
                     uninstalledExtensions: uninstalledExtApkFiles,
-                    existing: remoteBookFileSet
+                    existing: Set(cloudBookSizes.keys)
                 )
             } else {
                 var killedNames: Set<String> = []

@@ -132,7 +132,7 @@ class OneDriveClient(
                     entries.add(
                         RemoteFileEntry(
                             name = obj.optString("name"),
-                            sizeBytes = obj.optLong("size", 0L),
+                            sizeBytes = obj.optLong("size", -1L).takeIf { it >= 0L },
                             isDirectory = obj.has("folder"),
                             remoteId = obj.optString("id")
                         )

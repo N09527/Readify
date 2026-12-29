@@ -117,7 +117,7 @@ struct StudyCloudLibraryPage: View {
                             .foregroundStyle(p.textPrimary)
                             .lineLimit(1)
                         Spacer()
-                        Text(entry.isDirectory ? "資料夾" : formatBytes(entry.sizeBytes))
+                        Text(entry.isDirectory ? "資料夾" : entry.sizeBytes.map(formatBytes) ?? "大小不明")
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(p.textSecondary)
                     }

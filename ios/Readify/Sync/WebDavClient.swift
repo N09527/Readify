@@ -7,6 +7,21 @@ final class WebDavClient: CloudStorageClient {
     private let baseUrl: String
     private let rootFolder: String
     private let session: URLSession
+    private let bookFileSession: URLSession
+
+    /// A connection on which nothing arrives or leaves is given up after 30 seconds. On top of that, the time for a
+    /// whole transfer is limited, in case a server keeps a connection alive without ever finishing.
+    static let idleTimeout: TimeInterval = 30
+    static let requestTimeLimit: TimeInterval = 300
+    /// Enough for 1 GB at 0.4 Mbps.
+    static let bookFileTimeLimit: TimeInterval = 6 * 60 * 60
+
+    static func sessionConfiguration(timeLimit: TimeInterval) -> URLSessionConfiguration {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = idleTimeout
+        cfg.timeoutIntervalForResource = timeLimit
+        return cfg
+    }
 
     init(config: WebDavConfig) {
         self.config = config
@@ -22,10 +37,15 @@ final class WebDavClient: CloudStorageClient {
             let raw = Data("\(config.username):\(config.password)".utf8)
             return "Basic " + raw.base64EncodedString()
         }()
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 30
-        cfg.timeoutIntervalForResource = 300
-        self.session = URLSession(configuration: cfg, delegate: WebDavRedirectDelegate(authHeader: authValue), delegateQueue: nil)
+        func makeSession(timeLimit: TimeInterval) -> URLSession {
+            URLSession(
+                configuration: Self.sessionConfiguration(timeLimit: timeLimit),
+                delegate: WebDavRedirectDelegate(authHeader: authValue),
+                delegateQueue: nil
+            )
+        }
+        self.session = makeSession(timeLimit: Self.requestTimeLimit)
+        self.bookFileSession = makeSession(timeLimit: Self.bookFileTimeLimit)
     }
 
     private func authHeader() -> String? {
@@ -165,7 +185,7 @@ final class WebDavClient: CloudStorageClient {
     func downloadFile(remotePath: String, destURL: URL) async throws -> Bool {
         let url = try buildURL(remotePath: remotePath)
         let req = makeRequest(url: url, method: "GET")
-        let (tempURL, resp) = try await session.download(for: req)
+        let (tempURL, resp) = try await bookFileSession.download(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if code == 404 { return false }
         guard (200...299).contains(code) else {
@@ -184,7 +204,7 @@ final class WebDavClient: CloudStorageClient {
         let url = try buildURL(remotePath: remotePath)
         var req = makeRequest(url: url, method: "PUT")
         req.setValue(contentType, forHTTPHeaderField: "Content-Type")
-        let (respData, resp) = try await session.upload(for: req, fromFile: sourceURL)
+        let (respData, resp) = try await bookFileSession.upload(for: req, fromFile: sourceURL)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200...299).contains(code) else {
             throw CloudSyncError("WebDAV 上傳書檔失敗 (HTTP \(code))：\(SyncHttpUtils.extractErrorText(respData))")
@@ -239,7 +259,7 @@ private final class WebDavPropfindParser: NSObject, XMLParserDelegate {
     private var currentText = ""
     private var currentHref = ""
     private var currentDisplayName = ""
-    private var currentLength: Int64 = 0
+    private var currentLength: Int64?
     private var currentIsCollection = false
 
     init(requestNormalizedPath: String) {
@@ -268,7 +288,7 @@ private final class WebDavPropfindParser: NSObject, XMLParserDelegate {
             inResponse = true
             currentHref = ""
             currentDisplayName = ""
-            currentLength = 0
+            currentLength = nil
             currentIsCollection = false
         } else if inResponse && tag == "resourcetype" {
             inResourceType = true
@@ -300,7 +320,7 @@ private final class WebDavPropfindParser: NSObject, XMLParserDelegate {
             case "displayname":
                 currentDisplayName = trimmed
             case "getcontentlength":
-                currentLength = Int64(trimmed) ?? 0
+                currentLength = Int64(trimmed).flatMap { $0 >= 0 ? $0 : nil }
             case "resourcetype":
                 inResourceType = false
             case "response":

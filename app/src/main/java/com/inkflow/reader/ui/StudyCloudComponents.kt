@@ -508,7 +508,7 @@ internal fun StudyCloudLibrarySubpage(
                                     Text("目前資料夾是空的", style = MaterialTheme.typography.bodySmall, color = subTextColor)
                                 } else {
                                     files.take(40).forEach { entry ->
-                                        val sizeStr = if (entry.isDirectory) "資料夾" else formatStudyBytes(entry.sizeBytes)
+                                        val sizeStr = if (entry.isDirectory) "資料夾" else entry.sizeBytes?.let(::formatStudyBytes) ?: "大小不明"
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween,

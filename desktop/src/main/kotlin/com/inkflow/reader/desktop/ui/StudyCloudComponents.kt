@@ -261,7 +261,7 @@ internal fun StudyRemoteFilesPreview(
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             list.take(60).forEach { entry ->
                 Text(
-                    "• ${entry.name} (${formatStudyBytes(entry.sizeBytes)})",
+                    "• ${entry.name} (${entry.sizeBytes?.let(::formatStudyBytes) ?: "大小不明"})",
                     style = MaterialTheme.typography.bodySmall,
                     color = if (eInkMode) Color(0xFF222222) else cs.onSurfaceVariant,
                 )

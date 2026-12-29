@@ -44,7 +44,7 @@ final class CorruptCloudStateTests: XCTestCase {
             "books": ["A", "B", "C"].map { id in
                 [
                     "id": id, "title": id, "author": "x", "format": "TXT", "contentType": "TEXT", "ext": "txt",
-                    "remoteFileName": "\(id).txt", "addedTime": 1000, "lastReadTime": 1000, "contentHash": "hash-\(id)"
+                    "remoteFileName": "\(id).txt", "addedTime": 1000, "lastReadTime": 1000, "contentHash": cloud.files["books/\(id).txt"].map { repo.fingerprint(of: $0) } ?? "hash-\(id)"
                 ] as [String: Any]
             },
             "deletedBooks": [["id": "gone", "deletedAtMs": 900] as [String: Any]],
