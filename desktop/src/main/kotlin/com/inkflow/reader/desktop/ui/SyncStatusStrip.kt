@@ -222,6 +222,15 @@ fun resolveSyncStripModel(
         )
     }
 
+    if (config.lastSyncErrorCount > 0) {
+        return SyncStripUiModel(
+            kind = SyncStripKind.ERROR,
+            primaryText = listOfNotNull("上次同步有 ${config.lastSyncErrorCount} 項異常", lastSyncTimeLabel).joinToString(" · "),
+            panelTitle = "同步異常",
+            summaryText = lastSyncSummaryBlock,
+        )
+    }
+
     val syncedText = if (lastSyncTimeLabel != null) {
         "已同步 · $lastSyncTimeLabel"
     } else {

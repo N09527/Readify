@@ -119,7 +119,12 @@ final class WebDavClient: CloudStorageClient {
         guard (200...299).contains(code) else {
             throw CloudSyncError("PROPFIND 失敗 (HTTP \(code))：\(SyncHttpUtils.extractErrorText(data))")
         }
+        return try Self.parseListing(data, targetURL: targetURL)
+    }
 
+    /// Reads the answer to a PROPFIND on the folder `targetURL`. Throws unless it is a complete list: an empty
+    /// folder is a list without files.
+    static func parseListing(_ data: Data, targetURL: URL) throws -> [RemoteFileEntry] {
         let reqPath = (targetURL.path.removingPercentEncoding ?? targetURL.path)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             .lowercased()
@@ -128,7 +133,9 @@ final class WebDavClient: CloudStorageClient {
         let xml = XMLParser(data: data)
         xml.delegate = parserDelegate
         xml.shouldProcessNamespaces = true
-        _ = xml.parse()
+        guard xml.parse(), parserDelegate.isListing else {
+            throw CloudSyncError("WebDAV 伺服器回傳的檔案清單無法解析")
+        }
         return parserDelegate.entries
     }
 
@@ -221,7 +228,12 @@ private final class WebDavRedirectDelegate: NSObject, URLSessionTaskDelegate {
 private final class WebDavPropfindParser: NSObject, XMLParserDelegate {
     private let requestNormalizedPath: String
     var entries: [RemoteFileEntry] = []
+    /// Whether the document is a file list that has its end and in which every file has a path.
+    var isListing: Bool { rootTag == "multistatus" && sawEndOfRoot && !hasFileWithoutPath }
 
+    private var rootTag: String?
+    private var sawEndOfRoot = false
+    private var hasFileWithoutPath = false
     private var inResponse = false
     private var inResourceType = false
     private var currentText = ""
@@ -251,6 +263,7 @@ private final class WebDavPropfindParser: NSObject, XMLParserDelegate {
     ) {
         let tag = localTag(elementName, qualifiedName: qName)
         currentText = ""
+        if rootTag == nil { rootTag = tag }
         if tag == "response" {
             inResponse = true
             currentHref = ""
@@ -278,6 +291,7 @@ private final class WebDavPropfindParser: NSObject, XMLParserDelegate {
     ) {
         let tag = localTag(elementName, qualifiedName: qName)
         let trimmed = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if tag == "multistatus" { sawEndOfRoot = true }
 
         if inResponse {
             switch tag {
@@ -300,7 +314,10 @@ private final class WebDavPropfindParser: NSObject, XMLParserDelegate {
     }
 
     private func finalizeResponseEntry() {
-        guard !currentHref.isEmpty else { return }
+        guard !currentHref.isEmpty else {
+            hasFileWithoutPath = true
+            return
+        }
         let hrefPath: String = {
             if (currentHref.lowercased().hasPrefix("http://") || currentHref.lowercased().hasPrefix("https://")),
                let u = URL(string: currentHref) {

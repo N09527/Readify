@@ -113,6 +113,9 @@ struct CloudSyncConfig: Equatable, Sendable {
     var shouldAutoSync: Bool {
         autoSyncOnBookOpenClose && isActiveProviderConfigured
     }
+
+    /// How many errors the last completed sync had. The summary is all that is stored about it.
+    var lastSyncErrorCount: Int { SyncReport.errorCount(in: lastSyncSummary) }
 }
 
 struct RemoteFileEntry: Identifiable, Equatable, Sendable {
@@ -155,6 +158,12 @@ struct SyncReport: Equatable, Sendable {
         if extensionsSynced { parts.append("已同步儲存庫與擴充來源") }
         if !errors.isEmpty { parts.append("\(errors.count) 項異常") }
         return "[\(provider.label)] " + parts.joined(separator: " · ")
+    }
+
+    /// The number of errors `toDisplaySummary` put at the end of `summary`.
+    static func errorCount(in summary: String) -> Int {
+        guard let suffix = summary.range(of: "[0-9]+ 項異常$", options: .regularExpression) else { return 0 }
+        return Int(summary[suffix].prefix { $0 != " " }) ?? 0
     }
 }
 

@@ -132,44 +132,7 @@ class WebDavClient(private val config: WebDavConfig) : CloudStorageClient {
                 throw IllegalStateException("PROPFIND 失敗 (HTTP $statusCode)：${bodyText.take(200)}")
             }
 
-            val reqPath = URL(targetUrl).path.trimEnd('/').lowercase()
-            val doc = Jsoup.parse(bodyText, "", Parser.xmlParser())
-            val entries = mutableListOf<RemoteFileEntry>()
-
-            for (node in doc.select("response, *|response")) {
-                val rawHref = node.selectFirst("href, *|href")?.text()?.trim().orEmpty()
-                if (rawHref.isBlank()) continue
-                val hrefPath = runCatching {
-                    if (rawHref.startsWith("http://") || rawHref.startsWith("https://")) URL(rawHref).path else rawHref
-                }.getOrDefault(rawHref)
-
-                val decodedPath = runCatching { URLDecoder.decode(hrefPath, "UTF-8") }.getOrDefault(hrefPath)
-                val normalizedHref = decodedPath.trimEnd('/')
-                val normalizedReq = runCatching { URLDecoder.decode(reqPath, "UTF-8") }.getOrDefault(reqPath)
-
-                if (normalizedHref.equals(normalizedReq, ignoreCase = true)) continue
-
-                val isDir = node.select("resourcetype collection, *|resourcetype *|collection").isNotEmpty() ||
-                    decodedPath.endsWith("/")
-                val name = normalizedHref.substringAfterLast('/').ifBlank {
-                    node.selectFirst("displayname, *|displayname")?.text()?.trim().orEmpty()
-                }
-                if (name.isBlank()) continue
-
-                val size = node.selectFirst("getcontentlength, *|getcontentlength")
-                    ?.text()?.trim()?.toLongOrNull() ?: 0L
-
-                entries.add(
-                    RemoteFileEntry(
-                        name = name,
-                        sizeBytes = size,
-                        modifiedMs = 0L,
-                        isDirectory = isDir,
-                        remoteId = normalizedHref
-                    )
-                )
-            }
-            entries
+            parseListing(bodyText, targetUrl)
         }
     }
 
@@ -311,7 +274,59 @@ class WebDavClient(private val config: WebDavConfig) : CloudStorageClient {
         }
     }
 
-    private companion object {
-        val REDIRECT_CODES = setOf(301, 302, 307, 308)
+    companion object {
+        // Jsoup accepts anything, so an answer that was cut off is recognised by its missing end.
+        private val LISTING_END = Regex("""</([\w.-]+:)?multistatus\s*>|<([\w.-]+:)?multistatus\b[^>]*/>""", RegexOption.IGNORE_CASE)
+
+        /**
+         * Reads the answer to a PROPFIND on the folder [targetUrl]. Throws unless it is a complete list: an empty
+         * folder is a list without files.
+         */
+        internal fun parseListing(body: String, targetUrl: String): List<RemoteFileEntry> {
+            val reqPath = URL(targetUrl).path.trimEnd('/').lowercase()
+            val doc = Jsoup.parse(body, "", Parser.xmlParser())
+            val isListing = doc.children().any { it.tagName().substringAfter(':').equals("multistatus", ignoreCase = true) }
+            if (!isListing || !LISTING_END.containsMatchIn(body)) throw unreadable()
+            val entries = mutableListOf<RemoteFileEntry>()
+
+            for (node in doc.select("response, *|response")) {
+                val rawHref = node.selectFirst("href, *|href")?.text()?.trim().orEmpty()
+                if (rawHref.isBlank()) throw unreadable()
+                val hrefPath = runCatching {
+                    if (rawHref.startsWith("http://") || rawHref.startsWith("https://")) URL(rawHref).path else rawHref
+                }.getOrDefault(rawHref)
+
+                val decodedPath = runCatching { URLDecoder.decode(hrefPath, "UTF-8") }.getOrDefault(hrefPath)
+                val normalizedHref = decodedPath.trimEnd('/')
+                val normalizedReq = runCatching { URLDecoder.decode(reqPath, "UTF-8") }.getOrDefault(reqPath)
+
+                if (normalizedHref.equals(normalizedReq, ignoreCase = true)) continue
+
+                val isDir = node.select("resourcetype collection, *|resourcetype *|collection").isNotEmpty() ||
+                    decodedPath.endsWith("/")
+                val name = normalizedHref.substringAfterLast('/').ifBlank {
+                    node.selectFirst("displayname, *|displayname")?.text()?.trim().orEmpty()
+                }
+                if (name.isBlank()) continue
+
+                val size = node.selectFirst("getcontentlength, *|getcontentlength")
+                    ?.text()?.trim()?.toLongOrNull() ?: 0L
+
+                entries.add(
+                    RemoteFileEntry(
+                        name = name,
+                        sizeBytes = size,
+                        modifiedMs = 0L,
+                        isDirectory = isDir,
+                        remoteId = normalizedHref
+                    )
+                )
+            }
+            return entries
+        }
+
+        private fun unreadable() = IllegalStateException("WebDAV 伺服器回傳的檔案清單無法解析")
+
+        private val REDIRECT_CODES = setOf(301, 302, 307, 308)
     }
 }
