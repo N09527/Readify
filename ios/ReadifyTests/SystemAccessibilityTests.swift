@@ -131,7 +131,23 @@ final class SystemAccessibilityTests: XCTestCase {
 
     /// Opening a page slides it in, unless the motion is off. The first case shows that the check can tell.
     func testPagesOpenWithoutSlidingWhenMotionIsOff() async throws {
-        final class Remote { var push: (() -> Void)? }
+        final class Remote { var push: (() -> Void)?; var homeAppeared = false }
+        struct AppearanceReporter: UIViewControllerRepresentable {
+            let remote: Remote
+            final class Controller: UIViewController {
+                var remote: Remote?
+                override func viewDidAppear(_ animated: Bool) {
+                    super.viewDidAppear(animated)
+                    remote?.homeAppeared = true
+                }
+            }
+            func makeUIViewController(context: Context) -> Controller {
+                let controller = Controller()
+                controller.remote = remote
+                return controller
+            }
+            func updateUIViewController(_ controller: Controller, context: Context) {}
+        }
         struct Host: View {
             let remote: Remote
             let motion: ReadifyMotion
@@ -140,6 +156,7 @@ final class SystemAccessibilityTests: XCTestCase {
             var body: some View {
                 NavigationStack(path: $path) {
                     Text("home")
+                        .background(AppearanceReporter(remote: remote))
                         .navigationDestination(for: Int.self) { Text("page \($0)") }
                 }
                 .onAppear { remote.push = { motion.perform { path.append(1) } } }
@@ -149,7 +166,11 @@ final class SystemAccessibilityTests: XCTestCase {
             let remote = Remote()
             let host = Host(remote: remote, motion: ReadifyMotion(eInkMode: false, reduceMotion: reduceMotion))
             try await withWindow(host) { window in
-                try await Task.sleep(nanoseconds: 500_000_000)
+                // UIKit never animates a push made before the home page has appeared. Right after the simulator starts
+                // that takes longer than any short fixed wait, so wait for the page itself.
+                let deadline = Date().addingTimeInterval(30)
+                while !remote.homeAppeared, Date() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
+                XCTAssertTrue(remote.homeAppeared, "the home page did not appear")
                 let navigation = try XCTUnwrap(self.navigation(window.rootViewController))
                 try XCTUnwrap(remote.push)()
                 var slid = false

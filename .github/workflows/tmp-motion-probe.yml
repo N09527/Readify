@@ -47,11 +47,13 @@ jobs:
           O=ReadifyTests/SystemAccessibilityTests/testPagesOpenWithoutSlidingWhenMotionIsOff
           P=ReadifyTests/MotionProbeTests
           begin=$SECONDS
-          while [ $((SECONDS - begin)) -lt 3000 ]; do
-            cold; run cold-original $O
-            run warmsim-original $O
-            cold; run cold-wait500 $P/testFixedWait500
-            cold; run cold-home $P/testWaitForHome
-            run warm-wait0 $P/testFixedWait0
-            run warm-wait50 $P/testFixedWait50
+          round=0
+          while [ $((SECONDS - begin)) -lt 3300 ]; do
+            round=$((round + 1))
+            cold; run cold-fixed $O
+            if [ $((round % 3)) = 1 ]; then cold; run cold-oldwait $P/testFixedWait500; fi
           done
+          xcodebuild test-without-building -project Readify.xcodeproj -scheme Readify \
+            -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$PWD/build/T" \
+            -parallel-testing-enabled NO -only-testing:"$O" -test-iterations 30 > log.txt 2>&1 || true
+          echo "SUMMARY [warm-fixed-x30] passed=$(grep -cE "Test Case .* passed \(" log.txt) failed=$(grep -cE "Test Case .* failed \(" log.txt)"
