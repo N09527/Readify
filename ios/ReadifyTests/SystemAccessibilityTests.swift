@@ -166,7 +166,7 @@ final class SystemAccessibilityTests: XCTestCase {
             let remote = Remote()
             let host = Host(remote: remote, motion: ReadifyMotion(eInkMode: false, reduceMotion: reduceMotion))
             try await withWindow(host) { window in
-                // UIKit never animates a push made before the home page has appeared. Right after the simulator starts
+                // UIKit does not animate a push made before the home page has appeared. Right after the simulator starts
                 // that takes longer than any short fixed wait, so wait for the page itself.
                 let deadline = Date().addingTimeInterval(30)
                 while !remote.homeAppeared, Date() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
