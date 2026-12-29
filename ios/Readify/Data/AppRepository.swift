@@ -17,8 +17,10 @@ struct DeviceSettingsMergeResult {
     let mergedProfilesDict: [String: [String: Any]]
     /// Whether settings from the cloud could be saved on this device.
     var saved: Result<Void, Error> = .success(())
-    /// Whether the settings of all devices could be saved on this one. Only restoring a backup checks this.
+    /// Whether the settings of all devices could be saved on this one. A sync goes on without them but reports it.
     var profilesSaved: Result<Void, Error> = .success(())
+    /// Whether the id of this device could be saved. A sync goes on without it but reports it.
+    var identitySaved: Result<Void, Error> = .success(())
 }
 
 /// Where the id of this device is kept so that it survives a reinstallation. Tests replace it.
@@ -1655,9 +1657,10 @@ final class AppRepository: @unchecked Sendable {
         return trimmed.isEmpty ? "iOS_Device" : trimmed
     }
 
-    private func loadOrCreatePersistentDeviceRawId() -> String {
+    /// `saved` is a failure only if a new id could be saved neither in the keychain nor in the file: either is enough.
+    private func loadOrCreatePersistentDeviceRawId() -> (id: String, saved: Result<Void, Error>) {
         if let existing = deviceIdKeychain.load()?.trimmingCharacters(in: .whitespacesAndNewlines), !existing.isEmpty {
-            return existing
+            return (existing, .success(()))
         }
 
         if let data = try? Data(contentsOf: deviceIdentityURL),
@@ -1665,22 +1668,22 @@ final class AppRepository: @unchecked Sendable {
            let fileId = (obj["rawId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
            !fileId.isEmpty {
             _ = deviceIdKeychain.save(fileId)
-            return fileId
+            return (fileId, .success(()))
         }
 
         let generated = UUID().uuidString.lowercased()
-        _ = deviceIdKeychain.save(generated)
-        if let fileData = try? JSONSerialization.data(withJSONObject: ["rawId": generated], options: [.prettyPrinted]) {
-            try? fileData.write(to: deviceIdentityURL, options: .atomic)
-        }
-        return generated
+        let isInKeychain = deviceIdKeychain.save(generated)
+        let fileSaved = writeState(["rawId": generated], to: deviceIdentityURL)
+        return (generated, isInKeychain ? .success(()) : fileSaved)
     }
 
-    func getDeviceSettingsIdentity() -> DeviceSettingsIdentity {
+    func getDeviceSettingsIdentity() -> DeviceSettingsIdentity { resolveDeviceSettingsIdentity().identity }
+
+    private func resolveDeviceSettingsIdentity() -> (identity: DeviceSettingsIdentity, saved: Result<Void, Error>) {
         ioLock.lock()
         defer { ioLock.unlock() }
 
-        let rawId = loadOrCreatePersistentDeviceRawId()
+        let (rawId, saved) = loadOrCreatePersistentDeviceRawId()
         let hwMachine = Self.hardwareMachineIdentifier()
         let isMacApp = ProcessInfo.processInfo.isiOSAppOnMac
         let isPadHardware = hwMachine.lowercased().hasPrefix("ipad")
@@ -1698,12 +1701,13 @@ final class AppRepository: @unchecked Sendable {
             formFactor = "iphone"
         }
 
-        return DeviceSettingsIdentity(
+        let identity = DeviceSettingsIdentity(
             deviceId: "\(platform)_\(rawId)",
             platform: platform,
             formFactor: formFactor,
             deviceModel: hwMachine
         )
+        return (identity, saved)
     }
 
     func loadCachedDeviceSettingsProfiles() -> [String: [String: Any]] {
@@ -1785,16 +1789,16 @@ final class AppRepository: @unchecked Sendable {
         let currentLocalSettings = loadSettings()
         let currentLocalUpdatedAt = loadSettingsUpdatedAtMs()
         guard syncEnabled else {
-            saveCachedDeviceSettingsProfiles(mergedMap)
             return DeviceSettingsMergeResult(
                 effectiveSettings: currentLocalSettings,
                 effectiveUpdatedAtMs: currentLocalUpdatedAt,
                 appliedFromRemote: false,
-                mergedProfilesDict: mergedMap
+                mergedProfilesDict: mergedMap,
+                profilesSaved: saveCachedDeviceSettingsProfiles(mergedMap)
             )
         }
 
-        let me = getDeviceSettingsIdentity()
+        let (me, identitySaved) = resolveDeviceSettingsIdentity()
         var effectiveSettings = currentLocalSettings
         var effectiveUpdatedAt = currentLocalUpdatedAt
         var appliedFromRemote = false
@@ -1865,7 +1869,8 @@ final class AppRepository: @unchecked Sendable {
             appliedFromRemote: appliedFromRemote,
             mergedProfilesDict: mergedMap,
             saved: saved,
-            profilesSaved: profilesSaved
+            profilesSaved: profilesSaved,
+            identitySaved: identitySaved
         )
     }
 }

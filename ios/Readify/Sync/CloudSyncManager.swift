@@ -114,7 +114,7 @@ final class CloudSyncManager {
             let entry = try library.require(book)
             let found: BookItem?
             if let record = entry.record {
-                found = try await self.downloadBook(client: client, remote: record)
+                found = try await self.downloadBook(client: client, remote: record)?.book
             } else {
                 found = try await self.downloadUnrecordedBook(client: client, book: entry.book)
             }
@@ -299,7 +299,7 @@ final class CloudSyncManager {
             isRead: false,
             hasStartedReading: false
         )
-        guard var downloaded = try await downloadBook(client: client, remote: record, recorded: false) else { return nil }
+        guard var downloaded = try await downloadBook(client: client, remote: record, recorded: false)?.book else { return nil }
         let now = repository.resolveImportTimestampAndPruneTombstones(
             id: downloaded.id,
             contentHash: downloaded.contentHash,
@@ -339,6 +339,12 @@ final class CloudSyncManager {
         return true
     }
 
+    private struct DownloadedBook {
+        var book: BookItem
+        /// The book can be read without its cover, so a cover that cannot be written does not undo the download.
+        var coverSaved: Result<Void, Error>
+    }
+
     /// Downloads the file of `remote` and builds the shelf entry. nil if the file is not in the cloud.
     /// - Parameters:
     ///   - recorded: false if `remote` was made up from a file name, so that the book file knows better.
@@ -348,7 +354,7 @@ final class CloudSyncManager {
         remote: RemoteBookRecord,
         recorded: Bool = true,
         existingFile: URL? = nil
-    ) async throws -> BookItem? {
+    ) async throws -> DownloadedBook? {
         let fm = FileManager.default
         let ext = remote.ext.isEmpty ? remote.format.rawValue.lowercased() : remote.ext
         let remoteFileName = remote.remoteFileName.isEmpty ? "\(remote.id).\(ext)" : remote.remoteFileName
@@ -377,15 +383,15 @@ final class CloudSyncManager {
             fallbackTitle: remote.title.isEmpty ? remote.sourceFileName : remote.title
         )
         var relCoverPath: String?
+        var coverSaved: Result<Void, Error> = .success(())
         if let coverBytes = parsed.coverBytes, !coverBytes.isEmpty {
             let relCover = "Covers/\(remote.id).img"
             let coverURL = repository.appSupportDir.appendingPathComponent(relCover)
-            if (try? coverBytes.write(to: coverURL, options: .atomic)) != nil {
-                relCoverPath = relCover
-            }
+            coverSaved = Result { try coverBytes.write(to: coverURL, options: .atomic) }
+            if case .success = coverSaved { relCoverPath = relCover }
         }
 
-        return BookItem(
+        let book = BookItem(
             id: remote.id,
             title: remote.title.isEmpty ? parsed.title : remote.title,
             author: remote.author.isEmpty ? parsed.author : remote.author,
@@ -407,6 +413,7 @@ final class CloudSyncManager {
             isRead: remote.isRead,
             hasStartedReading: remote.hasStartedReading
         )
+        return DownloadedBook(book: book, coverSaved: coverSaved)
     }
 
     /// Lists the cloud `books` folder for a single sync round ("該輪").
@@ -472,6 +479,12 @@ final class CloudSyncManager {
         var uploadedBooks = 0
         var downloadedBooks = 0
         var deletedCloudFiles = 0
+
+        /// For files that the sync can do without: it goes on, but the failure counts as an error.
+        func countFailure(_ part: String, _ result: Result<Void, Error>) {
+            guard case .failure(let error) = result else { return }
+            errors.append("無法寫入\(part)：\(error.localizedDescription)")
+        }
 
         await onProgress("正在連線 \(config.activeProvider.label) 並檢查同步目錄…")
         try await client.ensureRootFolder()
@@ -664,9 +677,10 @@ final class CloudSyncManager {
                     client: client, remote: toRemoteBookRecord(book), existingFile: localURL
                 ) else { throw CloudSyncError("雲端沒有這本書的書檔") }
                 if let index = mergedBooks.firstIndex(where: { $0.id == book.id }) {
-                    mergedBooks[index].fileSizeBytes = repaired.fileSizeBytes
-                    mergedBooks[index].coverPath = repaired.coverPath ?? book.coverPath
+                    mergedBooks[index].fileSizeBytes = repaired.book.fileSizeBytes
+                    mergedBooks[index].coverPath = repaired.book.coverPath ?? book.coverPath
                 }
+                countFailure("「\(book.title)」的封面圖", repaired.coverSaved)
                 // Holds pages of the incomplete file.
                 try? fm.removeItem(at: cachesDir.appendingPathComponent("cbr_cache/\(book.id)"))
                 downloadedBooks += 1
@@ -684,9 +698,10 @@ final class CloudSyncManager {
             if effectiveSyncBookFiles {
                 await onProgress("正在從雲端下載 (\(dlIdx + 1) / \(totalDownloads))：\(remote.title)…")
                 do {
-                    if let newLocal = try await downloadBook(client: client, remote: remote) {
-                        mergedBooks.append(newLocal)
+                    if let downloaded = try await downloadBook(client: client, remote: remote) {
+                        mergedBooks.append(downloaded.book)
                         downloadedBooks += 1
+                        countFailure("「\(downloaded.book.title)」的封面圖", downloaded.coverSaved)
                     } else {
                         preservedRemoteOnlyRecords.append(remote)
                     }
@@ -742,6 +757,8 @@ final class CloudSyncManager {
             allowLegacyFallback: false
         )
         try requireSaved(deviceSettingsMerge.saved, config: config, errors: errors)
+        countFailure("各裝置的閱讀設定", deviceSettingsMerge.profilesSaved)
+        countFailure("這台裝置的識別碼", deviceSettingsMerge.identitySaved)
         let effectiveSettingsUpdatedAt = deviceSettingsMerge.effectiveUpdatedAtMs
         let settingsSynced = deviceSettingsMerge.appliedFromRemote
 
@@ -753,15 +770,25 @@ final class CloudSyncManager {
             remoteDeleted: remoteDeletedOnlineKeys,
             remoteSupportsFolders: remoteSupportsFolders
         )
-        for ow in mergedOnlineWorks where ow.inShelf {
-            guard let thumb = ow.thumbnailUrl, !thumb.isEmpty else { continue }
-            let coverURL = repository.coversDir.appendingPathComponent("\(ow.bookId).img")
-            let coverSize = ((try? fm.attributesOfItem(atPath: coverURL.path))?[.size] as? NSNumber)?.int64Value ?? 0
-            guard !fm.fileExists(atPath: coverURL.path) || coverSize <= 0 else { continue }
-            if let coverData = await fetchOnlineWorkCover(sourceId: ow.sourceId, url: thumb), !coverData.isEmpty {
-                try? coverData.write(to: coverURL, options: .atomic)
+        // By book, because a cover may be tried twice.
+        var onlineCoverErrors: [String: String] = [:]
+        func fetchMissingOnlineCovers() async {
+            for ow in mergedOnlineWorks where ow.inShelf {
+                guard let thumb = ow.thumbnailUrl, !thumb.isEmpty else { continue }
+                let coverURL = repository.coversDir.appendingPathComponent("\(ow.bookId).img")
+                let coverSize = ((try? fm.attributesOfItem(atPath: coverURL.path))?[.size] as? NSNumber)?.int64Value ?? 0
+                guard !fm.fileExists(atPath: coverURL.path) || coverSize <= 0 else { continue }
+                if let coverData = await fetchOnlineWorkCover(sourceId: ow.sourceId, url: thumb), !coverData.isEmpty {
+                    do {
+                        try coverData.write(to: coverURL, options: .atomic)
+                        onlineCoverErrors[ow.bookId] = nil
+                    } catch {
+                        onlineCoverErrors[ow.bookId] = "無法寫入「\(ow.title)」的封面圖：\(error.localizedDescription)"
+                    }
+                }
             }
         }
+        await fetchMissingOnlineCovers()
 
         // Step E2: Merge Multi-Level Bookshelf Folders
         let liveBookFolders = Set(
@@ -784,7 +811,7 @@ final class CloudSyncManager {
         if config.syncExtensions {
             let clientBox = UncheckedSendableClient(client: client)
             let allowPkgInstall = syncBookFilesOverride != false
-            let (mergedExt, extWarnings, _) = await ExtensionsModel.shared.mergeAndApplySyncedExtensionsDict(
+            let (mergedExt, extWarnings, extensionsSaved) = await ExtensionsModel.shared.mergeAndApplySyncedExtensionsDict(
                 remoteObj: mergedExtensionsObj,
                 allowAutoInstallPackages: allowPkgInstall,
                 downloadFallbackApk: { pkgName in
@@ -803,6 +830,8 @@ final class CloudSyncManager {
             )
             mergedExtensionsObj = mergedExt
             errors.append(contentsOf: extWarnings)
+            // `mergedExt` is made from what is saved, so uploading it would undo changes of other devices.
+            try requireSaved(extensionsSaved, config: config, errors: errors + onlineCoverErrors.values)
 
             if effectiveSyncBookFiles && remoteListSucceeded {
                 let localApkMap = await ExtensionsModel.shared.getLocalExtensionApkFiles()
@@ -833,16 +862,9 @@ final class CloudSyncManager {
             }
 
             // Re-try fetching covers for synced online works now that newly synced extensions are active
-            for ow in mergedOnlineWorks where ow.inShelf {
-                guard let thumb = ow.thumbnailUrl, !thumb.isEmpty else { continue }
-                let coverURL = repository.coversDir.appendingPathComponent("\(ow.bookId).img")
-                let coverSize = ((try? fm.attributesOfItem(atPath: coverURL.path))?[.size] as? NSNumber)?.int64Value ?? 0
-                guard !fm.fileExists(atPath: coverURL.path) || coverSize <= 0 else { continue }
-                if let coverData = await fetchOnlineWorkCover(sourceId: ow.sourceId, url: thumb), !coverData.isEmpty {
-                    try? coverData.write(to: coverURL, options: .atomic)
-                }
-            }
+            await fetchMissingOnlineCovers()
         }
+        errors.append(contentsOf: onlineCoverErrors.values.sorted())
 
         // Step F: Persist merged state locally. If that fails, the cloud record must not be replaced.
         try requireSaved(repository.saveSavedFolderTimestamps(mergedSavedFolders), config: config, errors: errors)
