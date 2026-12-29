@@ -3,6 +3,7 @@ package com.inkflow.reader
 import com.inkflow.reader.data.AppRepository
 import com.inkflow.reader.desktop.ui.SyncStripKind
 import com.inkflow.reader.desktop.ui.resolveSyncStripModel
+import com.inkflow.reader.extensions.ExtensionManager
 import com.inkflow.reader.extensions.OnlineLibraryRepository
 import com.inkflow.reader.extensions.OnlineWorkRecord
 import com.inkflow.reader.sync.CloudStorageClient
@@ -109,9 +110,10 @@ class SyncFailureRecoveryTests {
         private val kept = (listOf(names.getValue("A"), names.getValue("B"), "C.txt"))
             .associateWith { File(cloudDir, "books/$it").readBytes() }
 
-        fun sync() = runBlocking {
-            CloudSyncManager(repo) { _, _ -> cloud }
-                .syncNow(SyncOverwriteWindowTests.CONFIG, onConfigUpdated = {}, onProgress = {})
+        var config = SyncOverwriteWindowTests.CONFIG
+
+        fun sync(repo: AppRepository = this.repo) = runBlocking {
+            CloudSyncManager(repo) { _, _ -> cloud }.syncNow(config, onConfigUpdated = {}, onProgress = {})
         }
 
         fun shelf() = repo.loadBooks().map { it.sourceFileName }.toSet()
@@ -187,6 +189,19 @@ class SyncFailureRecoveryTests {
             return OnlineLibraryRepository.getInstance(dataDir)
         }
 
+        /** As [openOnlineLibrary], for the extensions. */
+        fun openExtensions(): ExtensionManager {
+            forgetExtensions()
+            return ExtensionManager.getInstance(dataDir)
+        }
+
+        /** This device as it is outside tests, where it has to remember its own id. */
+        fun repoWithoutIdentity() = AppRepository(dataDir, repo.getCacheDir())
+
+        /** Adds what another device has synced to the cloud record. */
+        fun changeCloudRecord(change: (JSONObject) -> Unit) =
+            File(cloudDir, "sync_state.json").writeText(fake.state().also(change).toString())
+
         /** Makes writing [file] fail before it is replaced, which is what a full disk does. */
         fun block(file: String) = localFile("$file.tmp/occupied").mkdirs()
         fun unblock(file: String) = localFile("$file.tmp").deleteRecursively()
@@ -217,7 +232,10 @@ class SyncFailureRecoveryTests {
     }
 
     @AfterEach
-    fun forgetTheOnlineLibraryOfThisTest() = forgetOnlineLibrary()
+    fun forgetTheSingletonsOfThisTest() {
+        forgetOnlineLibrary()
+        forgetExtensions()
+    }
 
     @ParameterizedTest
     @EnumSource(FailurePoint::class)
@@ -468,7 +486,7 @@ class SyncFailureRecoveryTests {
         setup.assertRecovers()
     }
 
-    private fun assertStoppedByOnlineLibrary(setup: Setup, label: String, errorCount: Int) {
+    private fun assertStoppedByFailedSave(setup: Setup, label: String, errorCount: Int) {
         val record = setup.fake.stateBytes()
         val result = setup.sync()
         assertTrue(result.isFailure, "$label：寫入失敗沒有回報")
@@ -489,7 +507,7 @@ class SyncFailureRecoveryTests {
         setup.repo.saveCloudSyncConfig(SyncOverwriteWindowTests.CONFIG)
         setup.openOnlineLibrary()
         setup.block("online_library.json")
-        repeat(2) { assertStoppedByOnlineLibrary(setup, "第 ${it + 1} 輪", errorCount = 1) }
+        repeat(2) { assertStoppedByFailedSave(setup, "第 ${it + 1} 輪", errorCount = 1) }
         setup.unblock("online_library.json")
         setup.assertRecovers()
         assertEquals(0, setup.repo.loadCloudSyncConfig().lastSyncErrorCount)
@@ -503,7 +521,7 @@ class SyncFailureRecoveryTests {
         setup.openOnlineLibrary()
         setup.cloud.failure = FailurePoint.ONE_BOOK_DOWNLOAD
         setup.block("online_library.json")
-        assertStoppedByOnlineLibrary(setup, "另有一本下載失敗", errorCount = 2)
+        assertStoppedByFailedSave(setup, "另有一本下載失敗", errorCount = 2)
         setup.unblock("online_library.json")
         setup.cloud.failure = null
         setup.assertRecovers()
@@ -517,7 +535,7 @@ class SyncFailureRecoveryTests {
         setup.openOnlineLibrary().upsertWork(work, setup.repo)
         setup.block("online_library.json")
         repeat(2) {
-            assertStoppedByOnlineLibrary(setup, "第 ${it + 1} 輪", errorCount = 1)
+            assertStoppedByFailedSave(setup, "第 ${it + 1} 輪", errorCount = 1)
             assertTrue(setup.repo.loadBooks().any { it.id == work.bookId }, "線上作品不在書架上")
         }
         setup.unblock("online_library.json")
@@ -539,6 +557,105 @@ class SyncFailureRecoveryTests {
         assertTrue("L.txt" in setup.shelf())
         setup.unblock("online_library.json")
         restore().getOrThrow()
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = ["sync_meta.json", "bookshelf.json", "bookmarks.json"])
+    fun `a state file that cannot be written stops the sync and counts as an error`(file: String, @TempDir root: File) {
+        val setup = Setup(root)
+        setup.repo.saveCloudSyncConfig(SyncOverwriteWindowTests.CONFIG)
+        setup.openOnlineLibrary()
+        setup.block(file)
+        repeat(2) { assertStoppedByFailedSave(setup, "$file 第 ${it + 1} 輪", errorCount = 1) }
+        setup.unblock(file)
+        assertCountIsGone(setup)
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = ["sync_meta.json", "bookshelf.json", "bookmarks.json"])
+    fun `a state file that cannot be written is counted on top of the other errors of that sync`(file: String, @TempDir root: File) {
+        val setup = Setup(root)
+        setup.repo.saveCloudSyncConfig(SyncOverwriteWindowTests.CONFIG)
+        setup.openOnlineLibrary()
+        setup.cloud.failure = FailurePoint.ONE_BOOK_DOWNLOAD
+        setup.block(file)
+        assertStoppedByFailedSave(setup, "$file，另有一本下載失敗", errorCount = 2)
+        setup.unblock(file)
+        setup.cloud.failure = null
+        assertCountIsGone(setup)
+    }
+
+    @Test
+    fun `reader settings from the cloud that cannot be written stop the sync and arrive later`(@TempDir root: File) {
+        val setup = Setup(root)
+        setup.repo.saveCloudSyncConfig(SyncOverwriteWindowTests.CONFIG)
+        setup.openOnlineLibrary()
+        setup.changeCloudRecord { state ->
+            val profile = JSONObject().put("deviceId", "this").put("updatedAtMs", System.currentTimeMillis())
+                .put("settings", JSONObject().put("fontSizeSp", 31.0))
+            state.put("deviceSettingsProfiles", JSONObject().put("this", profile))
+        }
+        setup.block("reader_settings.json")
+        repeat(2) { assertStoppedByFailedSave(setup, "第 ${it + 1} 輪", errorCount = 1) }
+        assertNotEquals(31f, setup.repo.loadSettings().fontSizeSp)
+        setup.unblock("reader_settings.json")
+        assertCountIsGone(setup)
+        assertEquals(31f, setup.repo.loadSettings().fontSizeSp)
+    }
+
+    /** Nothing in the cloud record depends on these files, so the books are still synced. */
+    @ParameterizedTest
+    @ValueSource(strings = ["device_settings_profiles.json", "device_identity.json"])
+    fun `a device settings file that cannot be written is an error of a finished sync`(file: String, @TempDir root: File) {
+        val setup = Setup(root)
+        setup.repo.saveCloudSyncConfig(SyncOverwriteWindowTests.CONFIG)
+        setup.openOnlineLibrary()
+        val repo = setup.repoWithoutIdentity()
+        setup.block(file)
+        repeat(2) {
+            val errors = setup.sync(repo).getOrThrow().errors
+            assertEquals(1, errors.size, "$errors")
+            assertTrue("無法寫入" in errors.single(), errors.single())
+            assertEquals(1, setup.repo.loadCloudSyncConfig().lastSyncErrorCount)
+            assertEquals(SyncStripKind.ERROR, setup.reopenedStrip().kind)
+            assertEquals(setOf("A.txt", "B.txt", "L.txt"), setup.shelf())
+            setup.assertNothingLost(file)
+        }
+        setup.unblock(file)
+        assertEquals(emptyList<String>(), setup.sync(repo).getOrThrow().errors)
+        assertTrue(setup.localFile(file).isFile)
+        assertCountIsGone(setup)
+    }
+
+    /** The cloud record is built from these files. With an old one, what other devices changed would be undone there. */
+    @ParameterizedTest
+    @ValueSource(strings = ["extension_backup_meta.json", "extension_settings.json"])
+    fun `an extension file that cannot be written stops the sync and counts as an error`(file: String, @TempDir root: File) {
+        val setup = Setup(root)
+        setup.repo.saveCloudSyncConfig(SyncOverwriteWindowTests.CONFIG)
+        setup.openOnlineLibrary()
+        setup.openExtensions()
+        setup.config = setup.config.copy(syncExtensions = true)
+        setup.changeCloudRecord { state ->
+            val browse = JSONObject().put("showNsfw", false).put("showNsfwUpdatedAtMs", 5000L)
+                .put("pinnedSources", JSONObject().put("42", 5000L))
+            state.put("extensionsBackup", JSONObject().put("sourceBrowse", browse))
+        }
+        setup.block(file)
+        repeat(2) { assertStoppedByFailedSave(setup, "$file 第 ${it + 1} 輪", errorCount = 1) }
+        setup.unblock(file)
+        assertCountIsGone(setup)
+        val reopened = setup.openExtensions()
+        assertEquals(setOf("42"), reopened.pinnedSourcesFlow.value)
+        assertFalse(reopened.showNsfwFlow.value)
+        val browse = setup.fake.state().getJSONObject("extensionsBackup").getJSONObject("sourceBrowse")
+        assertEquals(setOf("42"), browse.getJSONObject("pinnedSources").keySet())
+    }
+
+    private fun assertCountIsGone(setup: Setup) {
+        setup.assertRecovers()
+        assertEquals(0, setup.repo.loadCloudSyncConfig().lastSyncErrorCount)
+        assertEquals(SyncStripKind.SYNCED, setup.reopenedStrip().kind)
     }
 
     // ---------------- Half a sync ----------------
@@ -588,6 +705,9 @@ class SyncFailureRecoveryTests {
     private companion object {
         fun forgetOnlineLibrary() =
             OnlineLibraryRepository::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
+
+        fun forgetExtensions() =
+            ExtensionManager::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
 
         const val EMPTY_LIST = "<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\"></d:multistatus>"
     }
