@@ -23,9 +23,44 @@ final class SystemAccessibilityTests: XCTestCase {
                     XCTAssertGreaterThanOrEqual(contrast(color, background, .high), 7, "\(name) \(token) on \(ground)")
                 }
                 XCTAssertGreaterThanOrEqual(contrast(p.border, background, .high), 4.5, "\(name) border on \(ground)")
+                XCTAssertGreaterThanOrEqual(contrast(p.controlTint, background, .high), 7, "\(name) controlTint fg on \(ground)")
             }
-            XCTAssertGreaterThanOrEqual(contrast(p.onControlTint, p.controlTint, .high), 4.5, name)
+            XCTAssertGreaterThanOrEqual(contrast(p.onControlTint, p.controlTint, .normal), 4.5, "\(name) normal onControlTint")
+            XCTAssertGreaterThanOrEqual(contrast(p.onControlTint, p.controlTint, .high), 7, "\(name) high onControlTint")
             XCTAssertGreaterThanOrEqual(contrast(p.onPrimaryContainer, p.primaryContainer, .high), 7, name)
+        }
+    }
+
+    func testSepiaSecondaryTextMeetsAAAndOtherThemesStayUnchanged() {
+        for (ground, background) in [
+            ("background", ReadifyPalette.sepia.background),
+            ("surface", ReadifyPalette.sepia.surface),
+            ("surfaceContainer", ReadifyPalette.sepia.surfaceContainer)
+        ] {
+            XCTAssertGreaterThanOrEqual(
+                contrast(ReadifyPalette.sepia.textSecondary, background, .normal), 4.5, "sepia normal textSecondary on \(ground)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                contrast(ReadifyPalette.sepia.textSecondary, background, .high), 7, "sepia high textSecondary on \(ground)"
+            )
+        }
+        // Dark themes stay untouched.
+        XCTAssertEqual(components(ReadifyPalette.dark.textSecondary, .normal), components(Color(uiColor: UIColor(hex: 0x9AA3A1)), .normal))
+        XCTAssertEqual(components(ReadifyPalette.visualStudio.textSecondary, .normal), components(Color(uiColor: UIColor(hex: 0x9BA6A4)), .normal))
+    }
+
+    func testStudyStatusBannerCompositedBackgroundContrastOnAllGrounds() {
+        for (name, p) in palettes where !p.isEInk {
+            for reduceTransparency in [false, true] {
+                let errBg = Color(uiColor: StudyStatusBanner.effectiveBackground(isError: true, palette: p, reduceTransparency: reduceTransparency))
+                let okBg = Color(uiColor: StudyStatusBanner.effectiveBackground(isError: false, palette: p, reduceTransparency: reduceTransparency))
+                XCTAssertGreaterThanOrEqual(contrast(p.danger, errBg, .normal), 4.5, "\(name) err normal rt=\(reduceTransparency)")
+                XCTAssertGreaterThanOrEqual(contrast(p.danger, errBg, .high), 7, "\(name) err high rt=\(reduceTransparency)")
+                XCTAssertGreaterThanOrEqual(contrast(p.textPrimary, okBg, .normal), 4.5, "\(name) ok normal rt=\(reduceTransparency)")
+                XCTAssertGreaterThanOrEqual(contrast(p.textPrimary, okBg, .high), 7, "\(name) ok high rt=\(reduceTransparency)")
+                XCTAssertGreaterThanOrEqual(contrast(p.primary, okBg, .normal), 4.5, "\(name) ok icon normal rt=\(reduceTransparency)")
+                XCTAssertGreaterThanOrEqual(contrast(p.primary, okBg, .high), 7, "\(name) ok icon high rt=\(reduceTransparency)")
+            }
         }
     }
 
@@ -33,7 +68,8 @@ final class SystemAccessibilityTests: XCTestCase {
         for (color, hex) in [
             (ReadifyPalette.light.textSecondary, 0x575E5C), (ReadifyPalette.light.border, 0xD6D2C9),
             (ReadifyPalette.dark.textSecondary, 0x9AA3A1), (ReadifyPalette.dark.border, 0x2E3638),
-            (ReadifyPalette.sepia.textSecondary, 0x756452), (ReadifyPalette.sepia.border, 0xD3C3A8)
+            // v1.7.2 item 12 lifted sepia normal textSecondary from 0x756452 (4.10:1) to 0x6A5948 (4.84:1 on surfaceContainer).
+            (ReadifyPalette.sepia.textSecondary, 0x6A5948), (ReadifyPalette.sepia.border, 0xD3C3A8)
         ] as [(Color, UInt32)] {
             XCTAssertEqual(components(color, .normal), components(Color(uiColor: UIColor(hex: hex)), .normal))
         }
@@ -165,6 +201,56 @@ final class SystemAccessibilityTests: XCTestCase {
                 let size = host.sizeThatFits(in: CGSize(width: width, height: 5000))
                 XCTAssertLessThanOrEqual(size.width, width + 0.5, name)
                 XCTAssertGreaterThanOrEqual(size.height, 44, name)
+            }
+        }
+    }
+
+    func testSyncStripSpinnerFollowsReadifyMotion() {
+        for (eInk, reduceMotion) in [(false, false), (true, false), (false, true), (true, true)] {
+            XCTAssertEqual(
+                SyncStatusStrip.showsSyncSpinner(eInkMode: eInk, reduceMotion: reduceMotion),
+                ReadifyMotion(eInkMode: eInk, reduceMotion: reduceMotion).isOn
+            )
+        }
+    }
+
+    func testSettingsAndBannerStayWithinScreenInPortraitAndLandscapeWithLargestText() {
+        var includeBooks = true
+        let binding = Binding(get: { includeBooks }, set: { includeBooks = $0 })
+        for width in [CGFloat(320), CGFloat(568)] {
+            for p in [ReadifyPalette.light, .dark, .sepia] {
+                let views: [(String, AnyView)] = [
+                    ("slider", AnyView(NumericSliderControl(
+                        label: "字體大小", unit: "pt", value: 20, range: 12...48, decimals: 0, step: 1,
+                        eInkMode: p.isEInk, palette: p, onValueChange: { _ in }
+                    ))),
+                    ("empty state", AnyView(ReadifyEmptyStateView(
+                        systemImage: "books.vertical",
+                        title: "書架目前尚無藏書",
+                        subtitle: "支援 TXT · EPUB（文字與漫畫）· PDF · CBZ · CBR · ZIP · MOBI · AZW3",
+                        footnote: "點擊下方按鈕匯入檔案或整個資料夾，亦可前往擴充中心探索線上作品",
+                        eInkMode: p.isEInk,
+                        palette: p
+                    ) {
+                        VStack(spacing: 10) {
+                            Button("擴充來源") {}.buttonStyle(.bordered)
+                            Button("匯入書籍") {}.foregroundStyle(p.onControlTint).buttonStyle(.borderedProminent).tint(p.controlTint)
+                        }
+                    })),
+                    ("study backup", AnyView(StudyBackupCard(
+                        includeBooks: binding, isBusy: false, palette: p, onExport: {}, onImport: {}
+                    ))),
+                    ("study banner", AnyView(StudyStatusBanner(
+                        message: "同步失敗：無法連線到伺服器，請檢查網路狀態與 WebDAV 設定後再重試。",
+                        isError: true, isBusy: false, palette: p
+                    )))
+                ]
+                for (name, view) in views {
+                    let host = UIHostingController(rootView: view.environment(\.dynamicTypeSize, .accessibility5))
+                    let size = host.sizeThatFits(in: CGSize(width: width, height: 5000))
+                    XCTAssertLessThanOrEqual(size.width, width + 0.5, "\(name) width=\(width)")
+                    XCTAssertGreaterThanOrEqual(size.height, 44, "\(name) width=\(width)")
+                }
             }
         }
     }

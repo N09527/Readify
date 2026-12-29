@@ -78,6 +78,7 @@ struct ReadingTabScreen: View {
                             palette: p
                         ) {
                             Button("繼續閱讀") { onContinueReading(book) }
+                                .foregroundStyle(p.onControlTint)
                                 .buttonStyle(.borderedProminent)
                                 .tint(p.controlTint)
                         }
@@ -90,6 +91,7 @@ struct ReadingTabScreen: View {
                             palette: p
                         ) {
                             Button("前往書架", action: onGoToShelf)
+                                .foregroundStyle(p.onControlTint)
                                 .buttonStyle(.borderedProminent)
                                 .tint(p.controlTint)
                         }

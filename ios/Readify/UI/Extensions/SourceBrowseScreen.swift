@@ -129,6 +129,7 @@ struct SourceBrowseScreen: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @StateObject private var viewModel: SourceBrowseViewModel
     @State private var showFilterSheet = false
     @State private var showPreferencesSheet = false
@@ -238,6 +239,7 @@ struct SourceBrowseScreen: View {
                                     browserTarget = SourceWebBrowserTarget(title: source.name, url: fallbackURL)
                                 } label: {
                                     Label("開啟網站瀏覽器", systemImage: "safari")
+                                        .foregroundStyle(p.onControlTint)
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .tint(p.controlTint)
@@ -302,7 +304,7 @@ struct SourceBrowseScreen: View {
                                                         .foregroundStyle(p.onControlTint)
                                                         .padding(.horizontal, 6)
                                                         .padding(.vertical, 2.5)
-                                                        .background(p.controlTint.opacity(eInkMode ? 1.0 : 0.94))
+                                                        .background(p.controlTint.opacity(eInkMode || reduceTransparency ? 1.0 : 0.94))
                                                         .clipShape(RoundedRectangle(cornerRadius: 5))
                                                         .overlay(
                                                             RoundedRectangle(cornerRadius: 5)
@@ -620,6 +622,7 @@ struct SourceBrowseScreen: View {
                         Button("開啟網站瀏覽器") {
                             browserTarget = SourceWebBrowserTarget(title: source.name, url: fallbackURL)
                         }
+                        .foregroundStyle(p.onControlTint)
                         .buttonStyle(.borderedProminent)
                         .tint(p.controlTint)
                     }

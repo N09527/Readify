@@ -29,6 +29,7 @@ struct ReaderScreen: View {
     @State private var targetCharOffset: Int = 0
     /// Set while `targetCharOffset` is a search hit whose page is not known yet.
     @State private var pendingSearchOffset: Int?
+    @State private var pendingSearchNonWhitespaceBefore: Int?
 
     @State private var viewportWidthPt: CGFloat = 0
     @State private var viewportHeightPt: CGFloat = 0
@@ -131,6 +132,12 @@ struct ReaderScreen: View {
     private func setMenuVisible(_ visible: Bool) {
         motion.perform(.easeOut(duration: 0.16)) {
             showMenu = visible
+        }
+    }
+
+    private func setSettingsSheetVisible(_ visible: Bool) {
+        motion.perform(.easeOut(duration: 0.16)) {
+            showSettingsSheet = visible
         }
     }
 
@@ -255,7 +262,7 @@ struct ReaderScreen: View {
                     setMenuVisible(!showMenu)
                 },
                 onDismissMenu: {
-                    showSettingsSheet = false
+                    setSettingsSheetVisible(false)
                     setMenuVisible(false)
                 },
                 onBoundaryReached: { isEnd in
@@ -298,10 +305,10 @@ struct ReaderScreen: View {
                 ZStack {
                     resolvedTheme.bgSwiftUIColor.ignoresSafeArea()
                     VStack(spacing: 12) {
-                        if settings.eInkMode {
+                        if !motion.isOn {
                             Image(systemName: "book")
                                 .font(.title2.weight(.semibold))
-                                .foregroundStyle(Color.black)
+                                .foregroundStyle(settings.eInkMode ? Color.black : resolvedTheme.textSwiftUIColor)
                         } else {
                             ProgressView()
                                 .tint(p.controlTint)
@@ -335,7 +342,7 @@ struct ReaderScreen: View {
                             .gesture(
                                 SpatialTapGesture(coordinateSpace: .local)
                                     .onEnded { value in
-                                        showSettingsSheet = false
+                                        setSettingsSheetVisible(false)
                                         setMenuVisible(false)
                                         turnController.performOutsidePanelTap?(value.location, geo.size)
                                     }
@@ -349,14 +356,14 @@ struct ReaderScreen: View {
                             onSettingsChange: onSettingsChange,
                             onRescanFonts: rescanFonts,
                             onImportFontFiles: {
-                                showSettingsSheet = false
+                                setSettingsSheetVisible(false)
                                 setMenuVisible(false)
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                                     onImportFontFiles()
                                 }
                             },
                             onPickFontsFolder: {
-                                showSettingsSheet = false
+                                setSettingsSheetVisible(false)
                                 setMenuVisible(false)
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                                     onPickFontsFolder()
@@ -364,7 +371,7 @@ struct ReaderScreen: View {
                             },
                             onEditTapZones: { showTapZoneSheet = true },
                             onClose: {
-                                showSettingsSheet = false
+                                setSettingsSheetVisible(false)
                                 setMenuVisible(false)
                             }
                         )
@@ -417,6 +424,8 @@ struct ReaderScreen: View {
                     guard !rawChapters.isEmpty else { return }
                     currentChapterIndex = min(max(0, idx), rawChapters.count - 1)
                     targetCharOffset = 0
+                    pendingSearchOffset = nil
+                    pendingSearchNonWhitespaceBefore = nil
                     currentPageIndex = 0
                     showTocAndBookmarks = false
                     setMenuVisible(false)
@@ -427,6 +436,8 @@ struct ReaderScreen: View {
                     let safeOff = max(0, bm.charOffset)
                     currentChapterIndex = safeCh
                     targetCharOffset = safeOff
+                    pendingSearchOffset = nil
+                    pendingSearchNonWhitespaceBefore = nil
                     if let cur = chapterCache[safeCh] {
                         currentPageIndex = ReadingAnchor.pageIndex(in: cur.pages, for: safeOff, dual: isDualPage)
                     }
@@ -446,10 +457,16 @@ struct ReaderScreen: View {
                 onSelectHit: { hit in
                     guard !rawChapters.isEmpty else { return }
                     let safeCh = min(max(0, hit.chapterIndex), rawChapters.count - 1)
-                    let hitOff = paginatedOffset(of: hit, in: rawChapters[safeCh])
+                    let chapter = rawChapters[safeCh]
+                    let hitOff = paginatedOffset(of: hit, in: chapter)
+                    let convertedBefore = ChineseConverter.convert(
+                        String(chapter.content.prefix(max(0, hit.charOffset))),
+                        mode: settings.chineseConvertMode
+                    )
                     currentChapterIndex = safeCh
                     targetCharOffset = hitOff
                     pendingSearchOffset = hitOff
+                    pendingSearchNonWhitespaceBefore = SearchHitLocator.nonWhitespaceCount(in: convertedBefore)
                     if let cur = chapterCache[safeCh] {
                         showTarget(in: cur.pages)
                     }
@@ -762,7 +779,7 @@ struct ReaderScreen: View {
                 }
                 Spacer()
                 BottomMenuActionButton(systemImage: "textformat.size", label: "排版與字體", tint: p.textPrimary) {
-                    showSettingsSheet = true
+                    setSettingsSheetVisible(true)
                 }
                 Spacer()
                 BottomMenuActionButton(systemImage: "square.grid.3x3", label: "點擊區域", tint: p.textPrimary) {
@@ -917,9 +934,18 @@ struct ReaderScreen: View {
     /// Opens the page of `pages`, the current chapter, that holds `targetCharOffset`.
     private func showTarget(in pages: [PageContent]) {
         if pendingSearchOffset == targetCharOffset {
+            if let nonWhitespace = pendingSearchNonWhitespaceBefore {
+                let exactPage = SearchHitLocator.pageIndex(forNonWhitespaceBefore: nonWhitespace, in: pages, dual: isDualPage)
+                pendingSearchOffset = nil
+                pendingSearchNonWhitespaceBefore = nil
+                targetCharOffset = SearchHitLocator.anchor(for: targetCharOffset, in: pages)
+                currentPageIndex = exactPage
+                return
+            }
             targetCharOffset = SearchHitLocator.anchor(for: targetCharOffset, in: pages)
         }
         pendingSearchOffset = nil
+        pendingSearchNonWhitespaceBefore = nil
         currentPageIndex = ReadingAnchor.pageIndex(in: pages, for: targetCharOffset, dual: isDualPage)
     }
 
@@ -1376,6 +1402,7 @@ struct ReaderTypographySheet: View {
                     Button(action: onImportFontFiles) {
                         Label("匯入字體檔", systemImage: "plus.circle")
                             .font(.caption.weight(.semibold))
+                            .foregroundStyle(p.onControlTint)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(p.controlTint)
@@ -1505,7 +1532,7 @@ struct ReaderTypographySheet: View {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.system(size: 14))
                             .foregroundStyle(p.controlTint)
-                            .background(Circle().fill(Color.white).padding(1))
+                            .background(Circle().fill(p.onControlTint).padding(1))
                             .offset(x: -4, y: 4)
                     }
                 }

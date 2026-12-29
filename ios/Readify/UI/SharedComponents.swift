@@ -38,7 +38,7 @@ struct ReadifyPalette: Equatable {
         isDark: false,
         primary: token(0x0D5C54, increasedContrast: 0x07403A),
         onPrimary: Color(uiColor: UIColor(hex: 0xFFFFFF)),
-        controlTint: Color(uiColor: UIColor(hex: 0x0D5C54)),
+        controlTint: token(0x0D5C54, increasedContrast: 0x07403A),
         onControlTint: Color(uiColor: UIColor(hex: 0xFFFFFF)),
         primaryContainer: Color(uiColor: UIColor(hex: 0xD4EBE8)),
         onPrimaryContainer: Color(uiColor: UIColor(hex: 0x073B36)),
@@ -59,8 +59,8 @@ struct ReadifyPalette: Equatable {
         isDark: true,
         primary: token(0x5EC4B8, increasedContrast: 0x8FE3D8),
         onPrimary: Color(uiColor: UIColor(hex: 0x042E29)),
-        controlTint: Color(uiColor: UIColor(hex: 0x14847A)),
-        onControlTint: Color(uiColor: UIColor(hex: 0xFFFFFF)),
+        controlTint: token(0x14847A, increasedContrast: 0x8FE3D8),
+        onControlTint: token(0xFFFFFF, increasedContrast: 0x042E29),
         primaryContainer: Color(uiColor: UIColor(hex: 0x124B45)),
         onPrimaryContainer: Color(uiColor: UIColor(hex: 0xC6F2EC)),
         background: Color(uiColor: UIColor(hex: 0x111415)),
@@ -80,7 +80,7 @@ struct ReadifyPalette: Equatable {
         isDark: false,
         primary: token(0x7D4E24, increasedContrast: 0x5A3413),
         onPrimary: Color(uiColor: UIColor(hex: 0xFFFFFF)),
-        controlTint: Color(uiColor: UIColor(hex: 0x7D4E24)),
+        controlTint: token(0x7D4E24, increasedContrast: 0x5A3413),
         onControlTint: Color(uiColor: UIColor(hex: 0xFFFFFF)),
         primaryContainer: Color(uiColor: UIColor(hex: 0xEADBC4)),
         onPrimaryContainer: Color(uiColor: UIColor(hex: 0x3B2F23)),
@@ -88,7 +88,7 @@ struct ReadifyPalette: Equatable {
         surface: Color(uiColor: UIColor(hex: 0xEFE6D2)),
         surfaceContainer: Color(uiColor: UIColor(hex: 0xE6DAC2)),
         textPrimary: token(0x3B2F23, increasedContrast: 0x1E160D),
-        textSecondary: token(0x756452, increasedContrast: 0x453728),
+        textSecondary: token(0x6A5948, increasedContrast: 0x453728),
         border: token(0xD3C3A8, increasedContrast: 0x6B5A45),
         borderWidth: 0.85,
         accentAmber: token(0x8C4F19, increasedContrast: 0x5E320B),
@@ -122,8 +122,8 @@ struct ReadifyPalette: Equatable {
         isDark: true,
         primary: token(0x5EC4B8, increasedContrast: 0x8FE3D8),
         onPrimary: Color(uiColor: UIColor(hex: 0x042E29)),
-        controlTint: Color(uiColor: UIColor(hex: 0x14847A)),
-        onControlTint: Color.white,
+        controlTint: token(0x14847A, increasedContrast: 0x8FE3D8),
+        onControlTint: token(0xFFFFFF, increasedContrast: 0x042E29),
         primaryContainer: Color(uiColor: UIColor(hex: 0x124B45)),
         onPrimaryContainer: Color(uiColor: UIColor(hex: 0xC6F2EC)),
         background: Color(uiColor: UIColor(hex: 0x0E1112)),
@@ -498,6 +498,7 @@ struct NumericSliderControl: View {
     let onValueChange: (Float) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var textValue: String = ""
     @FocusState private var isFocused: Bool
 
@@ -535,92 +536,104 @@ struct NumericSliderControl: View {
     var body: some View {
         let p = activePalette
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Text(label)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(p.textPrimary)
-
-                Spacer(minLength: 6)
-
-                HStack(spacing: 6) {
-                    if let step {
-                        Button {
-                            stepBy(-step)
-                        } label: {
-                            Image(systemName: "minus")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(p.textPrimary)
-                                .frame(width: 30, height: 30)
-                                .background(p.surfaceContainer)
-                                .clipShape(Circle())
-                                .overlay(Circle().strokeBorder(p.border, lineWidth: p.borderWidth))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(value <= range.lowerBound)
+            let labelView = Text(label)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(p.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            let controlsView = HStack(spacing: 6) {
+                if let step {
+                    Button {
+                        stepBy(-step)
+                    } label: {
+                        Image(systemName: "minus")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(p.textPrimary)
+                            .frame(minWidth: 30, minHeight: 30)
+                            .background(p.surfaceContainer)
+                            .clipShape(Circle())
+                            .overlay(Circle().strokeBorder(p.border, lineWidth: p.borderWidth))
                     }
+                    .buttonStyle(.plain)
+                    .disabled(value <= range.lowerBound)
+                }
 
-                    TextField("", text: $textValue)
-                        .keyboardType(decimals > 0 ? .decimalPad : .numberPad)
-                        .multilineTextAlignment(.center)
-                        .font(.subheadline.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(p.textPrimary)
-                        .focused($isFocused)
-                        .frame(width: 68, height: 32)
-                        .background(p.surfaceContainer)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8)
-                                .strokeBorder(isFocused ? p.controlTint : p.border, lineWidth: isFocused ? 1.5 : p.borderWidth)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                        .onChange(of: textValue) { newVal in
-                            let filtered = newVal.filter { $0.isNumber || (decimals > 0 && $0 == ".") }
-                            if filtered.filter({ $0 == "." }).count <= 1 {
-                                if filtered != newVal { textValue = filtered }
-                                if let parsed = Float(filtered), range.contains(parsed) {
-                                    onValueChange(parsed)
-                                }
+                TextField("", text: $textValue)
+                    .keyboardType(decimals > 0 ? .decimalPad : .numberPad)
+                    .multilineTextAlignment(.center)
+                    .font(.subheadline.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(p.textPrimary)
+                    .focused($isFocused)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+                    .frame(minWidth: 68, maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 96, minHeight: 32)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .background(p.surfaceContainer)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(isFocused ? p.controlTint : p.border, lineWidth: isFocused ? 1.5 : p.borderWidth)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .onChange(of: textValue) { newVal in
+                        let filtered = newVal.filter { $0.isNumber || (decimals > 0 && $0 == ".") }
+                        if filtered.filter({ $0 == "." }).count <= 1 {
+                            if filtered != newVal { textValue = filtered }
+                            if let parsed = Float(filtered), range.contains(parsed) {
+                                onValueChange(parsed)
                             }
                         }
-                        .onChange(of: isFocused) { focused in
-                            if !focused { commitText() }
-                        }
-
-                    if let step {
-                        Button {
-                            stepBy(step)
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(p.textPrimary)
-                                .frame(width: 30, height: 30)
-                                .background(p.surfaceContainer)
-                                .clipShape(Circle())
-                                .overlay(Circle().strokeBorder(p.border, lineWidth: p.borderWidth))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(value >= range.upperBound)
+                    }
+                    .onChange(of: isFocused) { focused in
+                        if !focused { commitText() }
                     }
 
-                    Text(unit)
-                        .font(.caption)
-                        .foregroundStyle(p.textSecondary)
-                        .fixedSize()
-
-                    if isFocused {
-                        Button {
-                            commitText()
-                            isFocused = false
-                        } label: {
-                            Text("完成")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(p.onControlTint)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(p.controlTint)
-                                .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
+                if let step {
+                    Button {
+                        stepBy(step)
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(p.textPrimary)
+                            .frame(minWidth: 30, minHeight: 30)
+                            .background(p.surfaceContainer)
+                            .clipShape(Circle())
+                            .overlay(Circle().strokeBorder(p.border, lineWidth: p.borderWidth))
                     }
+                    .buttonStyle(.plain)
+                    .disabled(value >= range.upperBound)
+                }
+
+                Text(unit)
+                    .font(.caption)
+                    .foregroundStyle(p.textSecondary)
+                    .fixedSize()
+
+                if isFocused {
+                    Button {
+                        commitText()
+                        isFocused = false
+                    } label: {
+                        Text("完成")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(p.onControlTint)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(p.controlTint)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    labelView
+                    controlsView
+                }
+            } else {
+                HStack(spacing: 8) {
+                    labelView
+                    Spacer(minLength: 6)
+                    controlsView
                 }
             }
 
@@ -789,20 +802,23 @@ struct ReadifyEmptyStateView<Actions: View>: View {
                 .font(.headline.weight(.bold))
                 .foregroundStyle(p.textPrimary)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
 
             if let subtitle, !subtitle.isEmpty {
                 Text(subtitle)
                     .font(.subheadline)
                     .foregroundStyle(p.textSecondary)
                     .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: 420)
             }
 
             if let footnote, !footnote.isEmpty {
                 Text(footnote)
                     .font(.caption)
-                    .foregroundStyle(p.textSecondary.opacity(0.85))
+                    .foregroundStyle(p.textSecondary)
                     .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: 400)
             }
 

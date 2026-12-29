@@ -116,7 +116,16 @@ struct SyncStatusStrip: View {
     @ObservedObject private var coordinator = CloudSyncCoordinator.shared
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var expanded = false
+
+    private var motion: ReadifyMotion {
+        ReadifyMotion(eInkMode: eInkMode, reduceMotion: reduceMotion)
+    }
+
+    static func showsSyncSpinner(eInkMode: Bool, reduceMotion: Bool) -> Bool {
+        ReadifyMotion(eInkMode: eInkMode, reduceMotion: reduceMotion).isOn
+    }
 
     var body: some View {
         let p = ReadifyTheme.palette(eInkMode: eInkMode, colorScheme: colorScheme)
@@ -139,7 +148,7 @@ struct SyncStatusStrip: View {
     }
 
     private func setExpanded(_ value: Bool) {
-        ReadifyMotion(eInkMode: eInkMode, reduceMotion: reduceMotion).perform(.easeOut(duration: 0.18)) {
+        motion.perform(.easeOut(duration: 0.18)) {
             expanded = value
         }
     }
@@ -159,7 +168,7 @@ struct SyncStatusStrip: View {
                 Text(model.primaryText)
                     .font(.caption.weight(model.kind == .error ? .bold : .medium))
                     .foregroundStyle(model.kind == .error ? p.danger : p.textPrimary)
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                 Spacer(minLength: 4)
                 if openSettings != nil {
                     Text("去設定")
@@ -188,7 +197,7 @@ struct SyncStatusStrip: View {
             Text(model.summaryText)
                 .font(.caption)
                 .foregroundStyle(p.textSecondary)
-                .lineLimit(8)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 8)
 
             Divider().overlay(p.border)
 
@@ -204,9 +213,10 @@ struct SyncStatusStrip: View {
             }
             .tint(p.controlTint)
 
-            HStack(spacing: 8) {
+            let buttons = Group {
                 Button(action: onSyncNow) {
                     Label("立即同步", systemImage: "arrow.triangle.2.circlepath")
+                        .foregroundStyle(p.onControlTint)
                         .frame(maxWidth: .infinity, minHeight: 32)
                 }
                 .buttonStyle(.borderedProminent)
@@ -224,9 +234,16 @@ struct SyncStatusStrip: View {
                     .buttonStyle(.bordered)
                 }
             }
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(spacing: 8) { buttons }
+                } else {
+                    HStack(spacing: 8) { buttons }
+                }
+            }
             .font(.subheadline.weight(.medium))
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+            .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1.0 : 0.8)
         }
         .frame(maxWidth: 700, alignment: .leading)
         .frame(maxWidth: .infinity)
@@ -240,7 +257,7 @@ struct SyncStatusStrip: View {
         case .syncing:
             if p.isEInk {
                 badge("同步中")
-            } else if reduceMotion {
+            } else if !Self.showsSyncSpinner(eInkMode: p.isEInk, reduceMotion: reduceMotion) {
                 Image(systemName: "arrow.triangle.2.circlepath")
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(p.primary)

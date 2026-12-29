@@ -93,6 +93,7 @@ struct StudyAppearancePage: View {
     let onImportFontFiles: () -> Void
     let onPickFontsFolder: () -> Void
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var fonts: [LocalFontItem] = []
     @State private var isScanning = false
     @State private var rescans = 0
@@ -171,19 +172,29 @@ struct StudyAppearancePage: View {
                 }
             }
 
-            HStack(spacing: 8) {
+            let buttons = Group {
                 Button(action: onImportFontFiles) {
                     Label("匯入字體檔", systemImage: "plus.circle")
+                        .foregroundStyle(p.onControlTint)
+                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(p.controlTint)
                 Button(action: onPickFontsFolder) {
                     Label("指定資料夾", systemImage: "folder")
+                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil)
                 }
                 .buttonStyle(.bordered)
+                .tint(p.primary)
+            }
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 8) { buttons }
+                } else {
+                    HStack(spacing: 8) { buttons }
+                }
             }
             .font(.subheadline.weight(.medium))
-            .tint(p.controlTint)
 
             Text(isScanning ? "掃描中…" : "共 \(fonts.count) 套自訂字體")
                 .font(.caption)

@@ -65,11 +65,19 @@ struct OnlineWorkScreen: View {
                 topBar
 
                 if loading {
-                    ProgressView()
-                        .progressViewStyle(.linear)
-                        .tint(p.controlTint)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 4)
+                    if ReadifyMotion(eInkMode: eInkMode, reduceMotion: reduceMotion).isOn {
+                        ProgressView()
+                            .progressViewStyle(.linear)
+                            .tint(p.controlTint)
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 4)
+                    } else {
+                        Text("正在載入作品資訊…")
+                            .font(.caption)
+                            .foregroundStyle(p.textSecondary)
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 4)
+                    }
                 }
 
                 ScrollView {
@@ -473,7 +481,7 @@ struct OnlineWorkScreen: View {
                 } label: {
                     Image(systemName: isRead ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(isRead ? p.controlTint : p.textSecondary)
+                        .foregroundStyle(isRead ? p.primary : p.textSecondary)
                         .frame(width: 40, height: 40)
                         .contentShape(Rectangle())
                 }
@@ -735,6 +743,12 @@ struct OnlineReaderScreen: View {
         onMenuVisibilityChange(visible)
     }
 
+    private func setSettingsSheetVisible(_ visible: Bool) {
+        motion.perform(.easeOut(duration: 0.16)) {
+            showSettingsSheet = visible
+        }
+    }
+
     private func buildSpread(startIdx: Int?) -> VisualSpreadImages? {
         guard let idx = startIdx,
               let (firstIdx, secondIdx) = ComicSpreadMath.spreadIndices(
@@ -786,10 +800,10 @@ struct OnlineReaderScreen: View {
 
             if isLoading {
                 VStack(spacing: 12) {
-                    if settings.eInkMode {
+                    if !motion.isOn {
                         Image(systemName: "book")
                             .font(.title2.weight(.semibold))
-                            .foregroundStyle(Color.black)
+                            .foregroundStyle(settings.eInkMode ? Color.black : canvasFg)
                     } else {
                         ProgressView()
                             .tint(canvasFg)
@@ -812,6 +826,7 @@ struct OnlineReaderScreen: View {
                         Button("重試") {
                             Task { await loadChapterPages() }
                         }
+                        .foregroundStyle(hudPalette.onControlTint)
                         .buttonStyle(.borderedProminent)
                         .tint(hudPalette.controlTint)
                     }
@@ -928,7 +943,7 @@ struct OnlineReaderScreen: View {
                         },
                         onToggleMenu: toggleMenu,
                         onDismissMenu: {
-                            showSettingsSheet = false
+                            setSettingsSheetVisible(false)
                             setMenuVisible(false)
                         },
                         onBoundaryReached: { isEnd in
@@ -1022,7 +1037,7 @@ struct OnlineReaderScreen: View {
                             .gesture(
                                 SpatialTapGesture(coordinateSpace: .local)
                                     .onEnded { value in
-                                        showSettingsSheet = false
+                                        setSettingsSheetVisible(false)
                                         setMenuVisible(false)
                                         if !isVerticalScrollMode {
                                             turnController.performOutsidePanelTap?(value.location, geo.size)
@@ -1038,7 +1053,7 @@ struct OnlineReaderScreen: View {
                             isVerticalScrollMode: isVerticalScrollMode,
                             onToggleVerticalScrollMode: { isVerticalScrollMode = $0 },
                             onClose: {
-                                showSettingsSheet = false
+                                setSettingsSheetVisible(false)
                                 setMenuVisible(false)
                             }
                         )
@@ -1374,7 +1389,7 @@ struct OnlineReaderScreen: View {
             HStack {
                 Spacer()
                 BottomMenuActionButton(systemImage: "slider.horizontal.3", label: "閱讀設定", tint: p.textPrimary) {
-                    showSettingsSheet = true
+                    setSettingsSheetVisible(true)
                 }
                 Spacer()
                 BottomMenuActionButton(systemImage: "square.grid.3x3", label: "點擊區域", tint: p.textPrimary) {

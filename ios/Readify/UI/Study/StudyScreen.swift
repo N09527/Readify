@@ -20,6 +20,7 @@ struct StudyScreen: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ObservedObject private var syncCoordinator = CloudSyncCoordinator.shared
 
     @State private var config: CloudSyncConfig = CloudSyncConfig()
@@ -336,29 +337,38 @@ struct StudyScreen: View {
         }()
 
         return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(connected ? (p.isEInk ? Color.black : p.success) : p.textSecondary.opacity(contrast == .increased ? 1 : 0.45))
-                        .frame(width: 8, height: 8)
-                    Text(connected ? "已就緒" : "待設定")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(connected ? p.onPrimaryContainer : p.textSecondary)
+            let badgeView = HStack(spacing: 6) {
+                Circle()
+                    .fill(connected ? (p.isEInk ? Color.black : p.success) : p.textSecondary.opacity(contrast == .increased ? 1 : 0.45))
+                    .frame(width: 8, height: 8)
+                Text(connected ? "已就緒" : "待設定")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(connected ? p.onPrimaryContainer : p.textSecondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(connected ? p.primaryContainer : p.surfaceContainer)
+            .clipShape(Capsule())
+            .overlay(
+                Capsule().strokeBorder(p.isEInk ? Color.black : p.border, lineWidth: p.isEInk ? 1.0 : 0.6)
+            )
+            let titleView = Text(statusTitle)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(p.textPrimary)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    badgeView
+                    titleView
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(connected ? p.primaryContainer : p.surfaceContainer)
-                .clipShape(Capsule())
-                .overlay(
-                    Capsule().strokeBorder(p.isEInk ? Color.black : p.border, lineWidth: p.isEInk ? 1.0 : 0.6)
-                )
-
-                Text(statusTitle)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(p.textPrimary)
-                    .lineLimit(1)
-
-                Spacer()
+            } else {
+                HStack(spacing: 8) {
+                    badgeView
+                    titleView
+                    Spacer()
+                }
             }
 
             if config.lastSyncTimeMs > 0 {
@@ -370,7 +380,8 @@ struct StudyScreen: View {
                         Text(config.lastSyncSummary)
                             .font(.caption2)
                             .foregroundStyle(p.textSecondary)
-                            .lineLimit(2)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             } else {
@@ -388,12 +399,13 @@ struct StudyScreen: View {
                 palette: p
             )
 
-            HStack(spacing: 10) {
+            let actions = Group {
                 Button {
                     runSyncNow()
                 } label: {
                     Label("立即雙向同步", systemImage: "arrow.triangle.2.circlepath")
                         .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(p.onControlTint)
                         .frame(maxWidth: .infinity, minHeight: 38)
                 }
                 .buttonStyle(.borderedProminent)
@@ -405,10 +417,15 @@ struct StudyScreen: View {
                 } label: {
                     Label("測試連線", systemImage: "wifi")
                         .font(.subheadline.weight(.medium))
-                        .frame(minHeight: 38)
+                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil, minHeight: 38)
                 }
                 .buttonStyle(.bordered)
                 .disabled(isBusy)
+            }
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: 10) { actions }
+            } else {
+                HStack(spacing: 10) { actions }
             }
         }
         .studyCard(p)

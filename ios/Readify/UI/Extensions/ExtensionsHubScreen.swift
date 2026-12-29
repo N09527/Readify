@@ -471,6 +471,7 @@ struct ExtensionsHubScreen: View {
                     Button("管理儲存庫") { selectedTab = 2 }
                         .buttonStyle(.bordered)
                     Button("前往擴充套件") { selectedTab = 1 }
+                        .foregroundStyle(p.onControlTint)
                         .buttonStyle(.borderedProminent)
                         .tint(p.controlTint)
                 }
@@ -533,6 +534,7 @@ struct ExtensionsHubScreen: View {
             ) {
                 if model.repos.isEmpty {
                     Button("新增擴充儲存庫") { showAddRepoAlert = true }
+                        .foregroundStyle(p.onControlTint)
                         .buttonStyle(.borderedProminent)
                         .tint(p.controlTint)
                 }
@@ -654,11 +656,13 @@ struct ExtensionsHubScreen: View {
                 }
             } else if !ext.isTrusted {
                 Button("信任") { trustPromptExtension = ext }
+                    .foregroundStyle(p.onControlTint)
                     .buttonStyle(.borderedProminent)
                     .tint(p.controlTint)
                     .controlSize(.small)
             } else if ext.hasUpdate {
                 Button("更新") { Task { await model.update(ext) } }
+                    .foregroundStyle(p.onControlTint)
                     .buttonStyle(.borderedProminent)
                     .tint(p.controlTint)
                     .controlSize(.small)
@@ -689,6 +693,7 @@ struct ExtensionsHubScreen: View {
                 Button("新增擴充儲存庫") {
                     showAddRepoAlert = true
                 }
+                .foregroundStyle(p.onControlTint)
                 .buttonStyle(.borderedProminent)
                 .tint(p.controlTint)
             }

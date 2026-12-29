@@ -15,6 +15,8 @@ struct StudyBackupCard: View {
     let onExport: () -> Void
     let onImport: () -> Void
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
         let p = palette
         VStack(alignment: .leading, spacing: 12) {
@@ -37,10 +39,11 @@ struct StudyBackupCard: View {
                 palette: p
             )
 
-            HStack(spacing: 10) {
+            let actions = Group {
                 Button(action: onExport) {
                     Label("匯出備份檔", systemImage: "square.and.arrow.up")
                         .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(p.onControlTint)
                         .frame(maxWidth: .infinity, minHeight: 38)
                 }
                 .buttonStyle(.borderedProminent)
@@ -54,6 +57,11 @@ struct StudyBackupCard: View {
                 }
                 .buttonStyle(.bordered)
                 .disabled(isBusy)
+            }
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: 10) { actions }
+            } else {
+                HStack(spacing: 10) { actions }
             }
         }
         .studyCard(p)
