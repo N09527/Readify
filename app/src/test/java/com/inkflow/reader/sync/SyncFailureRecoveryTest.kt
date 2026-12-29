@@ -424,12 +424,12 @@ class SyncFailureRecoveryTest {
         val record = stateBytes()
         val result = sync()
         assertTrue("$label：寫入失敗沒有回報", result.isFailure)
+        assertEquals("$label：異常數", errorCount, repo.loadCloudSyncConfig().lastSyncErrorCount)
         val message = result.exceptionOrNull()?.message.orEmpty()
         assertTrue("$label：$message", "無法寫入" in message)
         assertNothingLost(label)
         assertEquals(label, emptyList<String>(), cloud.deletions)
         assertArrayEquals("$label：雲端紀錄", record, stateBytes())
-        assertEquals("$label：異常數", errorCount, repo.loadCloudSyncConfig().lastSyncErrorCount)
         assertEquals(label, SyncStripKind.ERROR, reopened().kind)
         assertTrue(reopened().primaryText, reopened().primaryText.startsWith("上次同步有 $errorCount 項異常 · "))
     }
