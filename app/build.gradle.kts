@@ -146,6 +146,9 @@ dependencies {
     implementation("com.github.omicronapps:7-Zip-JBinding-4Android:Release-16.02-2.03")
 
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.robolectric:robolectric:4.16.1")
+    testImplementation("org.robolectric:robolectric:4.16.1") {
+        // 160 MB for drawing and SQLite, which no test uses.
+        exclude(group = "org.robolectric", module = "nativeruntime-dist-compat")
+    }
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
