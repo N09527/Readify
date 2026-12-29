@@ -1,11 +1,11 @@
 package com.inkflow.reader.sync
 
 import com.inkflow.reader.data.AppRepository
+import com.inkflow.reader.data.StateSaveException
 import com.inkflow.reader.extensions.ExtensionManager
 import com.inkflow.reader.extensions.OnlineChapterProgress
 import com.inkflow.reader.extensions.OnlineChapterRecord
 import com.inkflow.reader.extensions.OnlineLibraryRepository
-import com.inkflow.reader.extensions.OnlineLibrarySaveException
 import com.inkflow.reader.extensions.OnlineWorkRecord
 import com.inkflow.reader.model.*
 import com.inkflow.reader.parser.BookParser
@@ -331,10 +331,10 @@ class CloudSyncManager(
         onProgress: suspend (String) -> Unit
     ): Result<SyncReport> = withContext(Dispatchers.IO) {
         syncMutex.withLock {
+            val errors = mutableListOf<String>()
             runCatching {
                 val effectiveSyncBookFiles = syncBookFilesOverride ?: config.syncBookFiles
                 val client = createClient(config, onConfigUpdated)
-                val errors = mutableListOf<String>()
                 var uploadedBooks = 0
                 var downloadedBooks = 0
                 var deletedCloudFiles = 0
@@ -582,6 +582,7 @@ class CloudSyncManager(
                 )
                 val effectiveSettingsUpdatedAt = deviceSettingsMerge.effectiveUpdatedAtMs
                 val settingsSynced = deviceSettingsMerge.appliedFromRemote
+                deviceSettingsMerge.saveFailures.forEach { errors.add(it.message.orEmpty()) }
 
                 val (mergedOnlineWorks, mergedDeletedOnlineKeys) = mergeOnlineWorks(
                     localWorks = localOnlineWorks,
@@ -651,26 +652,21 @@ class CloudSyncManager(
                 }
 
                 // Local data may have changed since baseSnapshot was read, so merge with what is on disk now.
-                val committed = try {
-                    repository.commitSyncResult(
-                        base = baseSnapshot,
-                        synced = LocalSyncSnapshot(
-                            books = mergedBooks,
-                            deletedBooks = finalMergedDeletedBooks,
-                            bookmarks = mergedBookmarks,
-                            deletedBookmarkIds = mergedDeletedBookmarks,
-                            savedFolders = mergedSavedFolders,
-                            deletedFolders = mergedDeletedFolders,
-                            onlineWorks = mergedOnlineWorks,
-                            deletedOnlineKeys = mergedDeletedOnlineKeys,
-                        ),
-                        bookIdRemap = bookIdRemap,
-                        onlineRepo = onlineRepo,
-                    )
-                } catch (e: OnlineLibrarySaveException) {
-                    saveStoppedSyncResult(config, errors)
-                    throw e
-                }
+                val committed = repository.commitSyncResult(
+                    base = baseSnapshot,
+                    synced = LocalSyncSnapshot(
+                        books = mergedBooks,
+                        deletedBooks = finalMergedDeletedBooks,
+                        bookmarks = mergedBookmarks,
+                        deletedBookmarkIds = mergedDeletedBookmarks,
+                        savedFolders = mergedSavedFolders,
+                        deletedFolders = mergedDeletedFolders,
+                        onlineWorks = mergedOnlineWorks,
+                        deletedOnlineKeys = mergedDeletedOnlineKeys,
+                    ),
+                    bookIdRemap = bookIdRemap,
+                    onlineRepo = onlineRepo,
+                )
                 for (t in committed.deletedBooks) {
                     if (t.remoteFileName.isNotBlank()) explicitRemoteFilesToDelete.add(t.remoteFileName)
                 }
@@ -765,7 +761,7 @@ class CloudSyncManager(
                 onConfigUpdated(refreshedCfg)
 
                 report
-            }
+            }.onFailure { if (it is StateSaveException) saveStoppedSyncResult(config, errors) }
         }
     }
 
@@ -781,7 +777,7 @@ class CloudSyncManager(
             repository.saveCloudSyncConfig(
                 stored.copy(
                     lastSyncTimeMs = System.currentTimeMillis(),
-                    lastSyncSummary = "[${config.activeProvider.label}] 無法寫入這台裝置的線上作品資料，同步已中止 · ${errors.size + 1} 項異常",
+                    lastSyncSummary = "[${config.activeProvider.label}] 無法寫入這台裝置的同步資料，同步已中止 · ${errors.size + 1} 項異常",
                 )
             )
         }

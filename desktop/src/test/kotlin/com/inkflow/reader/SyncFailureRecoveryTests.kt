@@ -603,7 +603,7 @@ class SyncFailureRecoveryTests {
         assertEquals(31f, setup.repo.loadSettings().fontSizeSp)
     }
 
-    /** Nothing in the cloud record depends on these files, so the books are still synced. */
+    /** The sync works without these files, so the books are still synced. */
     @ParameterizedTest
     @ValueSource(strings = ["device_settings_profiles.json", "device_identity.json"])
     fun `a device settings file that cannot be written is an error of a finished sync`(file: String, @TempDir root: File) {
@@ -656,6 +656,23 @@ class SyncFailureRecoveryTests {
         setup.assertRecovers()
         assertEquals(0, setup.repo.loadCloudSyncConfig().lastSyncErrorCount)
         assertEquals(SyncStripKind.SYNCED, setup.reopenedStrip().kind)
+    }
+
+    @Test
+    fun `restoring a backup reports extension records that cannot be written`(@TempDir root: File) {
+        val setup = Setup(root)
+        setup.openOnlineLibrary()
+        val extensions = setup.openExtensions()
+        val backup = File(root, "backup.json").apply {
+            writeText("""{"books":[],"bookmarks":[],"extensionsBackup":{"sourceBrowse":{"pinnedSources":{"42":5000}}}}""")
+        }
+        fun restore() = runBlocking { CloudSyncManager(setup.repo).importLocalBackupFile(backup) {} }
+        setup.block("extension_backup_meta.json")
+        assertTrue(restore().isFailure, "寫入失敗沒有回報")
+        assertTrue("L.txt" in setup.shelf())
+        setup.unblock("extension_backup_meta.json")
+        restore().getOrThrow()
+        assertEquals(setOf("42"), extensions.pinnedSourcesFlow.value)
     }
 
     // ---------------- Half a sync ----------------

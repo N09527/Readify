@@ -55,6 +55,8 @@ class AppRepository(private val context: Context) {
         val effectiveUpdatedAtMs: Long,
         val appliedFromRemote: Boolean,
         val mergedProfilesJson: JSONObject,
+        /** Files of this device that could not be saved and that the sync works without. */
+        val saveFailures: List<Throwable> = emptyList(),
     )
 
     private data class FolderFileCandidate(
@@ -1403,7 +1405,11 @@ class AppRepository(private val context: Context) {
         }.getOrDefault(local)
     }
 
+    /** Why the id [getDeviceSettingsIdentity] last had to make up is not on disk, if it is not. */
+    private var identitySaveFailure: Throwable? = null
+
     fun getDeviceSettingsIdentity(): DeviceSettingsIdentity = synchronized(ioLock) {
+        identitySaveFailure = null
         val secureAndroidId = runCatching {
             Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
                 ?.trim()
@@ -1419,9 +1425,9 @@ class AppRepository(private val context: Context) {
             } else ""
             existing.ifBlank {
                 UUID.randomUUID().toString().lowercase().also { generated ->
-                    runCatching {
+                    identitySaveFailure = runCatching {
                         SafeJsonFile.write(deviceIdentityFile, JSONObject().put("rawId", generated).toString(2))
-                    }
+                    }.exceptionOrNull()
                 }
             }
         }
@@ -1450,7 +1456,7 @@ class AppRepository(private val context: Context) {
         return runCatching { JSONObject(deviceProfilesCacheFile.readText()) }.getOrDefault(JSONObject())
     }
 
-    fun saveCachedDeviceSettingsProfilesJson(profilesObj: JSONObject) = synchronized(ioLock) {
+    fun saveCachedDeviceSettingsProfilesJson(profilesObj: JSONObject): Result<Unit> = synchronized(ioLock) {
         runCatching { SafeJsonFile.write(deviceProfilesCacheFile, profilesObj.toString(2)) }
     }
 
@@ -1512,12 +1518,13 @@ class AppRepository(private val context: Context) {
             val outObj = JSONObject().apply {
                 mergedMap.forEach { (k, v) -> put(k, v) }
             }
-            saveCachedDeviceSettingsProfilesJson(outObj)
+            val cacheSaved = saveCachedDeviceSettingsProfilesJson(outObj)
             return DeviceSettingsMergeResult(
                 effectiveSettings = currentLocalSettings,
                 effectiveUpdatedAtMs = currentLocalUpdatedAt,
                 appliedFromRemote = false,
                 mergedProfilesJson = outObj,
+                saveFailures = listOfNotNull(cacheSaved.exceptionOrNull()),
             )
         }
 
@@ -1588,13 +1595,14 @@ class AppRepository(private val context: Context) {
         val outObj = JSONObject().apply {
             mergedMap.forEach { (k, v) -> put(k, v) }
         }
-        saveCachedDeviceSettingsProfilesJson(outObj)
+        val cacheSaved = saveCachedDeviceSettingsProfilesJson(outObj)
 
         DeviceSettingsMergeResult(
             effectiveSettings = effectiveSettings,
             effectiveUpdatedAtMs = myTimestamp,
             appliedFromRemote = appliedFromRemote,
             mergedProfilesJson = outObj,
+            saveFailures = listOfNotNull(identitySaveFailure, cacheSaved.exceptionOrNull()),
         )
     }
 

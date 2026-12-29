@@ -542,7 +542,7 @@ class SyncFailureRecoveryTest {
         assertEquals(31f, repo.loadSettings().fontSizeSp)
     }
 
-    /** Nothing in the cloud record depends on these files, so the books are still synced. */
+    /** The sync works without these files, so the books are still synced. */
     private fun assertCountedByAFinishedSync(file: String) {
         // An id that many devices share, so this device has to make up its own and remember it.
         Settings.Secure.putString(app.contentResolver, Settings.Secure.ANDROID_ID, "9774d56d682e549c")
@@ -598,6 +598,20 @@ class SyncFailureRecoveryTest {
     @Test
     fun `extension records that cannot be written stop the sync and count as an error`() =
         assertExtensionFileStopsAndIsCounted("extension_backup_meta.json")
+
+    @Test
+    fun `restoring a backup reports extension records that cannot be written`() {
+        val backup = temp.newFile("backup.json").apply {
+            writeText("""{"books":[],"bookmarks":[],"extensionsBackup":{"sourceBrowse":{"pinnedSources":{"42":5000}}}}""")
+        }
+        fun restore() = runBlocking { CloudSyncManager(repo).importLocalBackupUri(Uri.fromFile(backup)) {} }
+        block("extension_backup_meta.json")
+        assertTrue("寫入失敗沒有回報", restore().isFailure)
+        assertTrue("L" in shelf())
+        unblock("extension_backup_meta.json")
+        restore().getOrThrow()
+        assertEquals(setOf("42"), ExtensionManager.getInstance(app).pinnedSourceIdsFlow.value)
+    }
 
     // ---------------- Half a sync ----------------
 

@@ -2,7 +2,7 @@ package com.inkflow.reader.sync
 
 import android.net.Uri
 import com.inkflow.reader.data.AppRepository
-import com.inkflow.reader.extensions.OnlineLibrarySaveException
+import com.inkflow.reader.data.StateSaveException
 import com.inkflow.reader.model.*
 import com.inkflow.reader.parser.BookParser
 import kotlinx.coroutines.Dispatchers
@@ -339,10 +339,10 @@ class CloudSyncManager(
         onProgress: suspend (String) -> Unit
     ): Result<SyncReport> = withContext(Dispatchers.IO) {
         syncMutex.withLock {
+            val errors = mutableListOf<String>()
             runCatching {
                 val effectiveSyncBookFiles = syncBookFilesOverride ?: config.syncBookFiles
                 val client = createClient(config, onConfigUpdated)
-                val errors = mutableListOf<String>()
                 var uploadedBooks = 0
                 var downloadedBooks = 0
                 var deletedCloudFiles = 0
@@ -606,6 +606,7 @@ class CloudSyncManager(
             )
             val effectiveSettingsUpdatedAt = deviceSettingsMerge.effectiveUpdatedAtMs
             val settingsSynced = deviceSettingsMerge.appliedFromRemote
+            deviceSettingsMerge.saveFailures.forEach { errors.add(it.message.orEmpty()) }
 
             // Step E: Merge Online Extension Works & Per-Chapter Progress
             val (mergedOnlineWorks, mergedDeletedOnlineKeys) = mergeOnlineWorks(
@@ -697,12 +698,7 @@ class CloudSyncManager(
             repository.saveDeletedFolderTimestamps(mergedDeletedFolders)
             repository.saveDeletedBookTombstones(finalMergedDeletedBooks)
             repository.saveBooks(mergedBooks)
-            try {
-                onlineRepo.replaceSyncedState(mergedOnlineWorks, mergedDeletedOnlineKeys, repository)
-            } catch (e: OnlineLibrarySaveException) {
-                saveStoppedSyncResult(config, errors)
-                throw e
-            }
+            onlineRepo.replaceSyncedState(mergedOnlineWorks, mergedDeletedOnlineKeys, repository)
             repository.saveAllBookmarksPublic(mergedBookmarks)
             repository.saveDeletedBookmarkIds(mergedDeletedBookmarks)
 
@@ -791,7 +787,7 @@ class CloudSyncManager(
             onConfigUpdated(refreshedCfg)
 
             report
-            }
+            }.onFailure { if (it is StateSaveException) saveStoppedSyncResult(config, errors) }
         }
     }
 
@@ -807,7 +803,7 @@ class CloudSyncManager(
             repository.saveCloudSyncConfig(
                 stored.copy(
                     lastSyncTimeMs = System.currentTimeMillis(),
-                    lastSyncSummary = "[${config.activeProvider.label}] 無法寫入這台裝置的線上作品資料，同步已中止 · ${errors.size + 1} 項異常",
+                    lastSyncSummary = "[${config.activeProvider.label}] 無法寫入這台裝置的同步資料，同步已中止 · ${errors.size + 1} 項異常",
                 )
             )
         }
