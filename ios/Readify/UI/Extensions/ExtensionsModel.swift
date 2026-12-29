@@ -103,11 +103,11 @@ final class ExtensionsModel: ObservableObject {
         Self.loadMetaFromDisk(url: metaFileURL)
     }
 
-    private func saveMeta(_ meta: ExtensionBackupMetaPayload) {
-        if let data = try? JSONEncoder().encode(meta) {
-            try? data.write(to: metaFileURL, options: .atomic)
-        }
+    @discardableResult
+    private func saveMeta(_ meta: ExtensionBackupMetaPayload) -> Result<Void, Error> {
+        let saved = Result { try JSONEncoder().encode(meta).write(to: metaFileURL, options: .atomic) }
         pinnedSourceIds = Self.computeEffectivePinnedIds(from: meta)
+        return saved
     }
 
     private func updateMeta(_ transform: (inout ExtensionBackupMetaPayload) -> Void) {
@@ -650,14 +650,15 @@ final class ExtensionsModel: ObservableObject {
         ]
     }
 
+    /// `saved` tells whether the merged records could be saved on this device. Only restoring a backup checks it.
     func mergeAndApplySyncedExtensionsDict(
         remoteObj: [String: Any]?,
         allowAutoInstallPackages: Bool,
         downloadFallbackApk: @escaping @Sendable (String) async -> URL?,
         onProgress: @escaping @Sendable (String) async -> Void
-    ) async -> ([String: Any], [String]) {
+    ) async -> (backup: [String: Any], warnings: [String], saved: Result<Void, Error>) {
         guard let remoteObj else {
-            return (await exportBackupDict(), [])
+            return (await exportBackupDict(), [], .success(()))
         }
 
         var warnings: [String] = []
@@ -822,7 +823,7 @@ final class ExtensionsModel: ObservableObject {
             }
         }
 
-        saveMeta(meta)
+        let saved = saveMeta(meta)
 
         // Check whether we need to interact with the embedded JVM runtime
         let knownRepoKeys = Set((repos.isEmpty ? meta.cachedRepos : repos).compactMap { Self.normalizeRepoBaseUrl($0.indexUrl)?.lowercased() })
@@ -834,14 +835,14 @@ final class ExtensionsModel: ObservableObject {
             !pendingPrefImports.isEmpty
 
         guard state != .notIncluded, (state == .ready || hasRepoDiff || hasExtDiff) else {
-            return (await exportBackupDict(), warnings)
+            return (await exportBackupDict(), warnings, saved)
         }
 
         do {
             try await ensureReady()
         } catch {
             warnings.append("擴充執行環境啟動失敗：\(error.localizedDescription)")
-            return (await exportBackupDict(), warnings)
+            return (await exportBackupDict(), warnings, saved)
         }
 
         // 4. Apply Repository Sync in JVM Host
@@ -987,9 +988,9 @@ final class ExtensionsModel: ObservableObject {
             _ = try? await client.importPreferences(pendingPrefImports)
         }
 
-        saveMeta(meta)
+        let resultSaved = saveMeta(meta)
         await reload()
-        return (await exportBackupDict(), warnings)
+        return (await exportBackupDict(), warnings, saved.flatMap { resultSaved })
     }
 
     private func waitForExtensionInstall(pkgName: String, timeoutSeconds: Double) async -> InstalledExtension? {

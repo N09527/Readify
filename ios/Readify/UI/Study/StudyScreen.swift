@@ -573,6 +573,8 @@ struct StudyScreen: View {
                 await MainActor.run {
                     statusIsError = true
                     statusMessage = "還原備份失敗：\(error.localizedDescription)"
+                    // Part of the backup may have been restored.
+                    onSyncCompleted()
                     isWorking = false
                 }
             }
