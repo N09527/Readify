@@ -144,6 +144,7 @@ final class ReaderPositionTests: XCTestCase {
     }
 
     /// The saved position once the reader has opened the book and saved nothing new for a while.
+    /// On a slow CI runner a new layout can take more than a second, during which the old position is still saved.
     private func settledOffset() async throws -> Int {
         var last = -1
         var unchanged = 0
@@ -152,7 +153,7 @@ final class ReaderPositionTests: XCTestCase {
             let now = repo.loadBooks().first?.hasStartedReading == true ? savedOffset : -1
             unchanged = now == last ? unchanged + 1 : 0
             last = now
-            if now >= 0 && unchanged >= 8 { return now }
+            if now >= 0 && unchanged >= 30 { return now }
         }
         XCTFail("the reader did not settle")
         return last
