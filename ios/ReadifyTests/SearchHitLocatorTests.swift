@@ -66,4 +66,47 @@ final class SearchHitLocatorTests: XCTestCase {
             })
         }.joined(separator: "\n")
     }
+
+    /// Reproduces the chapter-end short-tail boundary (1...12 chars remaining, where indent expansion
+    /// up to 6 chars can push offsets past `fullText.count`). Expected to fail before the fix.
+    func testSingleParagraphTailAndLastCharacterOpenTheExactPage() {
+        for title in ["", "序"] {
+            for mode in WritingMode.allCases {
+                for indent in [0, 2, 4] {
+                    for rawIndent in ["", "　　"] {
+                        for length in 1...12 {
+                            var next: UInt32 = 0x6000
+                            let content = rawIndent + String((0..<length).map { _ -> Character in
+                                defer { next += 1 }
+                                return Character(UnicodeScalar(next)!)
+                            })
+                            let pages = TextPaginator.paginate(
+                                chapterTitle: title, chapterContent: content, writingMode: mode,
+                                contentWidthPt: 110, contentHeightPt: 90, font: .systemFont(ofSize: 20),
+                                needsSyntheticBold: false, lineSpacingMultiplier: 1.2,
+                                letterSpacingEm: 0, paragraphSpacingEm: 0.2, paragraphIndentChars: indent
+                            )
+                            var shown: [Character: Int] = [:]
+                            for page in pages {
+                                for line in page.lines where !line.isTitleLine {
+                                    for char in line.text where char != "　" { shown[char] = page.pageIndex }
+                                }
+                            }
+                            for (index, char) in content.enumerated() where !char.isWhitespace {
+                                let textBefore = String(content.prefix(index))
+                                let offset = SearchHitLocator.paginatedOffset(
+                                    chapterTitle: title, textBefore: textBefore, paragraphIndentChars: indent
+                                )
+                                let anchor = SearchHitLocator.anchor(for: offset, in: pages)
+                                let single = ReadingAnchor.pageIndex(in: pages, for: anchor, dual: false)
+                                let spread = ReadingAnchor.pageIndex(in: pages, for: anchor, dual: true)
+                                XCTAssertEqual(single, shown[char], "offset locator failed for title='\(title)' indent=\(indent) idx=\(index)")
+                                XCTAssertEqual(spread, single / 2 * 2)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
