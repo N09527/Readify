@@ -3,6 +3,8 @@ package com.inkflow.reader
 import com.inkflow.reader.data.AppRepository
 import com.inkflow.reader.desktop.ui.SyncStripKind
 import com.inkflow.reader.desktop.ui.resolveSyncStripModel
+import com.inkflow.reader.extensions.OnlineLibraryRepository
+import com.inkflow.reader.extensions.OnlineWorkRecord
 import com.inkflow.reader.sync.CloudStorageClient
 import com.inkflow.reader.sync.CloudSyncCoordinator
 import com.inkflow.reader.sync.CloudSyncManager
@@ -13,6 +15,7 @@ import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -169,7 +172,20 @@ class SyncFailureRecoveryTests {
             assertArrayEquals(localBytes, File(repo.loadBooks().single { it.id == localId }.localPath).readBytes(), "$label：本機的 L")
         }
 
+        /** The strip as it is after the app is reopened. */
+        fun reopenedStrip() = resolveSyncStripModel(
+            syncState = CloudSyncCoordinator.UiState(),
+            config = repo.loadCloudSyncConfig().copy(webDav = SyncOverwriteWindowTests.CONFIG.webDav),
+            storageNotices = emptyMap(),
+        )
+
         fun localFile(name: String) = File(dataDir, name)
+
+        /** The shared instance keeps the first folder it sees. This one uses the folder of this device. */
+        fun openOnlineLibrary(): OnlineLibraryRepository {
+            forgetOnlineLibrary()
+            return OnlineLibraryRepository.getInstance(dataDir)
+        }
 
         /** Makes writing [file] fail before it is replaced, which is what a full disk does. */
         fun block(file: String) = localFile("$file.tmp/occupied").mkdirs()
@@ -199,6 +215,9 @@ class SyncFailureRecoveryTests {
             return moments
         }
     }
+
+    @AfterEach
+    fun forgetTheOnlineLibraryOfThisTest() = forgetOnlineLibrary()
 
     @ParameterizedTest
     @EnumSource(FailurePoint::class)
@@ -252,11 +271,7 @@ class SyncFailureRecoveryTests {
     @Test
     fun `errors of the last sync are visible on the strip after the app is reopened`(@TempDir root: File) {
         val setup = Setup(root)
-        fun reopened() = resolveSyncStripModel(
-            syncState = CloudSyncCoordinator.UiState(),
-            config = setup.repo.loadCloudSyncConfig().copy(webDav = SyncOverwriteWindowTests.CONFIG.webDav),
-            storageNotices = emptyMap(),
-        )
+        fun reopened() = setup.reopenedStrip()
         setup.cloud.failure = FailurePoint.ONE_BOOK_DOWNLOAD
         setup.sync()
         assertEquals(SyncStripKind.ERROR, reopened().kind)
@@ -453,6 +468,79 @@ class SyncFailureRecoveryTests {
         setup.assertRecovers()
     }
 
+    private fun assertStoppedByOnlineLibrary(setup: Setup, label: String, errorCount: Int) {
+        val record = setup.fake.stateBytes()
+        val result = setup.sync()
+        assertTrue(result.isFailure, "$label：寫入失敗沒有回報")
+        val message = result.exceptionOrNull()?.message.orEmpty()
+        assertTrue("無法寫入" in message, "$label：$message")
+        setup.assertNothingLost(label)
+        assertEquals(emptyList<String>(), setup.cloud.deletions, label)
+        assertArrayEquals(record, setup.fake.stateBytes(), "$label：雲端紀錄")
+        assertEquals(errorCount, setup.repo.loadCloudSyncConfig().lastSyncErrorCount, "$label：異常數")
+        val strip = setup.reopenedStrip()
+        assertEquals(SyncStripKind.ERROR, strip.kind, label)
+        assertTrue(strip.primaryText.startsWith("上次同步有 $errorCount 項異常 · "), strip.primaryText)
+    }
+
+    @Test
+    fun `online works that cannot be written stop the sync and count as an error`(@TempDir root: File) {
+        val setup = Setup(root)
+        setup.repo.saveCloudSyncConfig(SyncOverwriteWindowTests.CONFIG)
+        setup.openOnlineLibrary()
+        setup.block("online_library.json")
+        repeat(2) { assertStoppedByOnlineLibrary(setup, "第 ${it + 1} 輪", errorCount = 1) }
+        setup.unblock("online_library.json")
+        setup.assertRecovers()
+        assertEquals(0, setup.repo.loadCloudSyncConfig().lastSyncErrorCount)
+        assertEquals(SyncStripKind.SYNCED, setup.reopenedStrip().kind)
+    }
+
+    @Test
+    fun `online works that cannot be written are counted on top of the other errors of that sync`(@TempDir root: File) {
+        val setup = Setup(root)
+        setup.repo.saveCloudSyncConfig(SyncOverwriteWindowTests.CONFIG)
+        setup.openOnlineLibrary()
+        setup.cloud.failure = FailurePoint.ONE_BOOK_DOWNLOAD
+        setup.block("online_library.json")
+        assertStoppedByOnlineLibrary(setup, "另有一本下載失敗", errorCount = 2)
+        setup.unblock("online_library.json")
+        setup.cloud.failure = null
+        setup.assertRecovers()
+    }
+
+    @Test
+    fun `an online work stays on the shelf when the works cannot be written and reaches the cloud later`(@TempDir root: File) {
+        val setup = Setup(root)
+        setup.repo.saveCloudSyncConfig(SyncOverwriteWindowTests.CONFIG)
+        val work = OnlineWorkRecord(sourceId = "1", sourceName = "來源", workUrl = "/w", title = "線上作品", inShelf = true)
+        setup.openOnlineLibrary().upsertWork(work, setup.repo)
+        setup.block("online_library.json")
+        repeat(2) {
+            assertStoppedByOnlineLibrary(setup, "第 ${it + 1} 輪", errorCount = 1)
+            assertTrue(setup.repo.loadBooks().any { it.id == work.bookId }, "線上作品不在書架上")
+        }
+        setup.unblock("online_library.json")
+        setup.openOnlineLibrary()
+        assertEquals(emptyList<String>(), setup.sync().getOrThrow().errors)
+        assertTrue(setup.repo.loadBooks().any { it.id == work.bookId })
+        assertEquals(1, setup.fake.state().getJSONArray("onlineWorks").length())
+        setup.assertNothingLost("恢復後")
+    }
+
+    @Test
+    fun `restoring a backup reports online works that cannot be written`(@TempDir root: File) {
+        val setup = Setup(root)
+        setup.openOnlineLibrary()
+        val backup = File(root, "backup.json").apply { writeText("""{"books":[],"bookmarks":[]}""") }
+        fun restore() = runBlocking { CloudSyncManager(setup.repo).importLocalBackupFile(backup) {} }
+        setup.block("online_library.json")
+        assertTrue(restore().isFailure, "寫入失敗沒有回報")
+        assertTrue("L.txt" in setup.shelf())
+        setup.unblock("online_library.json")
+        restore().getOrThrow()
+    }
+
     // ---------------- Half a sync ----------------
 
     /** What Google Drive clients report when the question for the record gets an unreadable answer. */
@@ -498,6 +586,9 @@ class SyncFailureRecoveryTests {
     }
 
     private companion object {
+        fun forgetOnlineLibrary() =
+            OnlineLibraryRepository::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
+
         const val EMPTY_LIST = "<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\"></d:multistatus>"
     }
 }

@@ -18,12 +18,17 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import java.io.File
+import java.io.IOException
 
 @Serializable
 private data class OnlineLibraryDiskState(
     val works: List<OnlineWorkRecord> = emptyList(),
     val deletedWorkKeys: Set<String> = emptySet(),
 )
+
+/** The online works could not be saved on this device. The file still holds what it held before. */
+class OnlineLibrarySaveException(cause: Throwable) :
+    IOException("無法寫入這台裝置的線上作品資料：${cause.message ?: cause.javaClass.simpleName}", cause)
 
 class OnlineLibraryRepository private constructor(private val stateFile: File) {
 
@@ -92,19 +97,18 @@ class OnlineLibraryRepository private constructor(private val stateFile: File) {
         if (!isWritePaused) writeToDiskLocked()
     }
 
-    private fun saveToDiskLocked() {
+    /** Only [replaceSyncedState] checks the result; a change made in the app stays in memory until the next save. */
+    private fun saveToDiskLocked(): Result<Unit> {
         retryIfPausedLocked()
-        writeToDiskLocked()
+        return writeToDiskLocked()
     }
 
-    private fun writeToDiskLocked() {
-        runCatching {
-            val payload = OnlineLibraryDiskState(
-                works = _worksFlow.value.values.sortedBy { it.workKey },
-                deletedWorkKeys = deletedWorkKeys,
-            )
-            SafeJsonFile.write(stateFile, json.encodeToString(payload))
-        }
+    private fun writeToDiskLocked(): Result<Unit> = runCatching {
+        val payload = OnlineLibraryDiskState(
+            works = _worksFlow.value.values.sortedBy { it.workKey },
+            deletedWorkKeys = deletedWorkKeys,
+        )
+        SafeJsonFile.write(stateFile, json.encodeToString(payload))
     }
 
     /** Runs [block] under the library lock. Take this before AppRepository's file lock, never after. */
@@ -321,15 +325,20 @@ class OnlineLibraryRepository private constructor(private val stateFile: File) {
         }
     }
 
+    /**
+     * Throws [OnlineLibrarySaveException] if the works cannot be saved. The shelf gets its online books back even then,
+     * because the caller has just saved it without them.
+     */
     fun replaceSyncedState(
         mergedWorks: List<OnlineWorkRecord>,
         mergedDeletedSyncKeys: Set<String>,
         appRepository: AppRepository,
-    ) = synchronized(lock) {
+    ): Unit = synchronized(lock) {
         _worksFlow.value = mergedWorks.associateBy { it.workKey }
         deletedWorkKeys = mergedDeletedSyncKeys
-        saveToDiskLocked()
+        val saved = saveToDiskLocked()
         reconcileAllWithBookshelf(appRepository)
+        saved.onFailure { throw OnlineLibrarySaveException(it) }
     }
 
     fun reconcileAllWithBookshelf(appRepository: AppRepository) = synchronized(lock) {

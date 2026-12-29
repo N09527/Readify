@@ -5,6 +5,7 @@ import com.inkflow.reader.extensions.ExtensionManager
 import com.inkflow.reader.extensions.OnlineChapterProgress
 import com.inkflow.reader.extensions.OnlineChapterRecord
 import com.inkflow.reader.extensions.OnlineLibraryRepository
+import com.inkflow.reader.extensions.OnlineLibrarySaveException
 import com.inkflow.reader.extensions.OnlineWorkRecord
 import com.inkflow.reader.model.*
 import com.inkflow.reader.parser.BookParser
@@ -650,21 +651,26 @@ class CloudSyncManager(
                 }
 
                 // Local data may have changed since baseSnapshot was read, so merge with what is on disk now.
-                val committed = repository.commitSyncResult(
-                    base = baseSnapshot,
-                    synced = LocalSyncSnapshot(
-                        books = mergedBooks,
-                        deletedBooks = finalMergedDeletedBooks,
-                        bookmarks = mergedBookmarks,
-                        deletedBookmarkIds = mergedDeletedBookmarks,
-                        savedFolders = mergedSavedFolders,
-                        deletedFolders = mergedDeletedFolders,
-                        onlineWorks = mergedOnlineWorks,
-                        deletedOnlineKeys = mergedDeletedOnlineKeys,
-                    ),
-                    bookIdRemap = bookIdRemap,
-                    onlineRepo = onlineRepo,
-                )
+                val committed = try {
+                    repository.commitSyncResult(
+                        base = baseSnapshot,
+                        synced = LocalSyncSnapshot(
+                            books = mergedBooks,
+                            deletedBooks = finalMergedDeletedBooks,
+                            bookmarks = mergedBookmarks,
+                            deletedBookmarkIds = mergedDeletedBookmarks,
+                            savedFolders = mergedSavedFolders,
+                            deletedFolders = mergedDeletedFolders,
+                            onlineWorks = mergedOnlineWorks,
+                            deletedOnlineKeys = mergedDeletedOnlineKeys,
+                        ),
+                        bookIdRemap = bookIdRemap,
+                        onlineRepo = onlineRepo,
+                    )
+                } catch (e: OnlineLibrarySaveException) {
+                    saveStoppedSyncResult(config, errors)
+                    throw e
+                }
                 for (t in committed.deletedBooks) {
                     if (t.remoteFileName.isNotBlank()) explicitRemoteFilesToDelete.add(t.remoteFileName)
                 }
@@ -760,6 +766,24 @@ class CloudSyncManager(
 
                 report
             }
+        }
+    }
+
+    /**
+     * Counts a sync that stopped because its result could not be saved together with the [errors] it already had, so that
+     * it is still visible after the app is reopened, unless that cannot be saved either.
+     */
+    private fun saveStoppedSyncResult(config: CloudSyncConfig, errors: List<String>) {
+        runCatching {
+            val stored = repository.loadCloudSyncConfig()
+            // An unreadable configuration loads as an empty one. Saving that would erase the sign-in.
+            if (!stored.isActiveProviderConfigured) return
+            repository.saveCloudSyncConfig(
+                stored.copy(
+                    lastSyncTimeMs = System.currentTimeMillis(),
+                    lastSyncSummary = "[${config.activeProvider.label}] 無法寫入這台裝置的線上作品資料，同步已中止 · ${errors.size + 1} 項異常",
+                )
+            )
         }
     }
 
