@@ -21,6 +21,38 @@ struct DeviceSettingsMergeResult {
     var profilesSaved: Result<Void, Error> = .success(())
 }
 
+/// Where the id of this device is kept so that it survives a reinstallation. Tests replace it.
+struct DeviceIdKeychain {
+    var load: () -> String?
+    /// Returns whether the id was saved.
+    var save: (String) -> Bool
+
+    static var system: DeviceIdKeychain {
+        let item: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.inkflow.reader.device",
+            kSecAttrAccount as String: "device_profile_id"
+        ]
+        return DeviceIdKeychain(
+            load: {
+                var query = item
+                query[kSecReturnData as String] = true
+                query[kSecMatchLimit as String] = kSecMatchLimitOne
+                var found: CFTypeRef?
+                guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess,
+                      let data = found as? Data else { return nil }
+                return String(data: data, encoding: .utf8)
+            },
+            save: { id in
+                var new = item
+                new[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+                new[kSecValueData as String] = Data(id.utf8)
+                return SecItemAdd(new as CFDictionary, nil) == errSecSuccess
+            }
+        )
+    }
+}
+
 final class AppRepository: @unchecked Sendable {
     static let shared = AppRepository()
 
@@ -37,6 +69,7 @@ final class AppRepository: @unchecked Sendable {
     private let deviceIdentityURL: URL
     private let deviceProfilesCacheURL: URL
     private let ioLock = NSRecursiveLock()
+    private let deviceIdKeychain: DeviceIdKeychain
 
     private struct FolderFileCandidate {
         var url: URL
@@ -45,7 +78,8 @@ final class AppRepository: @unchecked Sendable {
         var relativePath: String
     }
 
-    init() {
+    init(deviceIdKeychain: DeviceIdKeychain = .system) {
+        self.deviceIdKeychain = deviceIdKeychain
         let fm = FileManager.default
         self.documentsDir = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let baseSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -1622,21 +1656,7 @@ final class AppRepository: @unchecked Sendable {
     }
 
     private func loadOrCreatePersistentDeviceRawId() -> String {
-        let service = "com.inkflow.reader.device"
-        let account = "device_profile_id"
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        if status == errSecSuccess,
-           let data = item as? Data,
-           let existing = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !existing.isEmpty {
+        if let existing = deviceIdKeychain.load()?.trimmingCharacters(in: .whitespacesAndNewlines), !existing.isEmpty {
             return existing
         }
 
@@ -1644,28 +1664,16 @@ final class AppRepository: @unchecked Sendable {
            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            let fileId = (obj["rawId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
            !fileId.isEmpty {
-            saveRawIdToKeychain(fileId, service: service, account: account)
+            _ = deviceIdKeychain.save(fileId)
             return fileId
         }
 
         let generated = UUID().uuidString.lowercased()
-        saveRawIdToKeychain(generated, service: service, account: account)
+        _ = deviceIdKeychain.save(generated)
         if let fileData = try? JSONSerialization.data(withJSONObject: ["rawId": generated], options: [.prettyPrinted]) {
             try? fileData.write(to: deviceIdentityURL, options: .atomic)
         }
         return generated
-    }
-
-    private func saveRawIdToKeychain(_ value: String, service: String, account: String) {
-        guard let data = value.data(using: .utf8) else { return }
-        let addQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-            kSecValueData as String: data
-        ]
-        _ = SecItemAdd(addQuery as CFDictionary, nil)
     }
 
     func getDeviceSettingsIdentity() -> DeviceSettingsIdentity {
