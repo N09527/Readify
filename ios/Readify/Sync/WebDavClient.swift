@@ -119,7 +119,11 @@ final class WebDavClient: CloudStorageClient {
         guard (200...299).contains(code) else {
             throw CloudSyncError("PROPFIND 失敗 (HTTP \(code))：\(SyncHttpUtils.extractErrorText(data))")
         }
+        return try Self.parseListing(data, targetURL: targetURL)
+    }
 
+    /// Reads the answer to a PROPFIND on the folder `targetURL`.
+    static func parseListing(_ data: Data, targetURL: URL) throws -> [RemoteFileEntry] {
         let reqPath = (targetURL.path.removingPercentEncoding ?? targetURL.path)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             .lowercased()

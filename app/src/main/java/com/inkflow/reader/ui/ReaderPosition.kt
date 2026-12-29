@@ -28,6 +28,15 @@ class ReaderPosition {
         pageIndex = ReadingAnchor.pageIndexFor(chapterPages, targetCharOffset, dual)
     }
 
+    /** Remembers the page of [chapterPages] on screen as the target, unless the target is on it already. */
+    fun keepTarget(chapterPages: List<PageContent>, dual: Boolean) {
+        targetCharOffset = ReadingAnchor.retain(
+            anchor = targetCharOffset,
+            first = chapterPages[pageIndex],
+            second = if (dual) chapterPages.getOrNull(pageIndex + 1) else null,
+        )
+    }
+
     /**
      * Bookmark and search jumps. [currentPages] are the pages of the chapter being left. Staying in that chapter
      * restarts no pagination effect, so the page is set here.

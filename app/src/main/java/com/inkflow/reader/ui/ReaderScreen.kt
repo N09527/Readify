@@ -111,10 +111,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.inkflow.reader.data.AppRepository
 import com.inkflow.reader.data.FontManager
-import com.inkflow.reader.engine.PageContent
 import com.inkflow.reader.engine.ReaderCanvasView
 import com.inkflow.reader.engine.ReaderLayoutMetrics
-import com.inkflow.reader.engine.ReadingAnchor
 import com.inkflow.reader.engine.SearchHitLocator
 import com.inkflow.reader.engine.SpreadSnapshot
 import com.inkflow.reader.engine.TextPaginator
@@ -139,7 +137,6 @@ import com.inkflow.reader.ui.theme.ReadifyReaderTheme
 import com.inkflow.reader.ui.theme.TapZoneGridEditor
 import java.io.File
 import java.util.UUID
-import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -150,11 +147,6 @@ class ReaderVolumeController {
     var onVolumeNext: (() -> Unit)? = null
     var onVolumePrev: (() -> Unit)? = null
 }
-
-private data class PaginatedChapterData(
-    val title: String,
-    val pages: List<PageContent>,
-)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -218,7 +210,8 @@ fun ReaderScreen(
     val contentWidthPx = layoutMetrics?.contentWidthPx ?: 0f
     val contentHeightPx = layoutMetrics?.contentHeightPx ?: 0f
 
-    var chapterCache by remember(book.id) { mutableStateOf<Map<Int, PaginatedChapterData>>(emptyMap()) }
+    val chapterPages = remember(book.id) { ReaderChapterPages(position) }
+    val chapterCache by chapterPages::cache
     var currentPageIndex by position::pageIndex
 
     var showMenu by remember(book.id) { mutableStateOf(false) }
@@ -309,38 +302,12 @@ fun ReaderScreen(
         settings.chineseConvertMode,
     ) {
         if (rawChapters.isEmpty() || contentWidthPx <= 0f || contentHeightPx <= 0f) return@LaunchedEffect
-        val curData = paginateChapterIndex(currentChapterIndex) ?: return@LaunchedEffect
-        // Publish the page index together with the pages it refers to; pairing it with the previous layout's
-        // pages would move targetCharOffset to an unrelated position.
-        chapterCache = chapterCache + (currentChapterIndex to curData)
-        position.showTarget(curData.pages, isDualPage)
-
-        val nextData = if (currentChapterIndex + 1 in rawChapters.indices) paginateChapterIndex(currentChapterIndex + 1) else null
-        val prevData = if (currentChapterIndex - 1 in rawChapters.indices) paginateChapterIndex(currentChapterIndex - 1) else null
-
-        val newMap = mutableMapOf(currentChapterIndex to curData)
-        if (nextData != null) newMap[currentChapterIndex + 1] = nextData
-        if (prevData != null) newMap[currentChapterIndex - 1] = prevData
-        chapterCache = newMap
+        chapterPages.relayout(rawChapters.indices, isDualPage, ::paginateChapterIndex)
     }
 
     LaunchedEffect(currentChapterIndex) {
         if (rawChapters.isEmpty() || contentWidthPx <= 0f || contentHeightPx <= 0f) return@LaunchedEffect
-        val updated = chapterCache.toMutableMap()
-        if (!updated.containsKey(currentChapterIndex)) {
-            paginateChapterIndex(currentChapterIndex)?.let { updated[currentChapterIndex] = it }
-        }
-        val curPages = updated[currentChapterIndex]?.pages.orEmpty()
-        if (curPages.isNotEmpty()) {
-            position.showTarget(curPages, isDualPage)
-        }
-        if (currentChapterIndex + 1 in rawChapters.indices && !updated.containsKey(currentChapterIndex + 1)) {
-            paginateChapterIndex(currentChapterIndex + 1)?.let { updated[currentChapterIndex + 1] = it }
-        }
-        if (currentChapterIndex - 1 in rawChapters.indices && !updated.containsKey(currentChapterIndex - 1)) {
-            paginateChapterIndex(currentChapterIndex - 1)?.let { updated[currentChapterIndex - 1] = it }
-        }
-        chapterCache = updated.filterKeys { abs(it - currentChapterIndex) <= 2 }
+        chapterPages.openChapter(rawChapters.indices, isDualPage, ::paginateChapterIndex)
     }
 
     val currentChapterData = chapterCache[currentChapterIndex]
@@ -421,11 +388,7 @@ fun ReaderScreen(
 
     LaunchedEffect(currentChapterIndex, currentPageIndex, pages, isDualPage, chapterPrefixChars) {
         val (charOffset, progressFraction) = computeCurrentProgress() ?: return@LaunchedEffect
-        targetCharOffset = ReadingAnchor.retain(
-            anchor = targetCharOffset,
-            first = pages[currentPageIndex],
-            second = if (isDualPage) pages.getOrNull(currentPageIndex + 1) else null,
-        )
+        position.keepTarget(pages, isDualPage)
 
         withContext(Dispatchers.IO) {
             repository.updateBookProgress(book.id, currentChapterIndex, charOffset, progressFraction)

@@ -2,6 +2,11 @@ package com.inkflow.reader.sync
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.Request
 import okhttp3.RequestBody
@@ -89,20 +94,7 @@ class GoogleDriveClient(
                     "&fields=${URLEncoder.encode("files(id,name,size,mimeType)", "UTF-8")}" +
                     "&pageSize=1000"
                 val body = executeJsonGet(token, url)
-                val filesArr = JSONObject(body).optJSONArray("files") ?: JSONArray()
-                val result = mutableListOf<RemoteFileEntry>()
-                for (i in 0 until filesArr.length()) {
-                    val obj = filesArr.getJSONObject(i)
-                    result.add(
-                        RemoteFileEntry(
-                            name = obj.optString("name"),
-                            sizeBytes = obj.optString("size", "0").toLongOrNull() ?: 0L,
-                            isDirectory = obj.optString("mimeType") == "application/vnd.google-apps.folder",
-                            remoteId = obj.optString("id")
-                        )
-                    )
-                }
-                result
+                parseFiles(body)
             }
         }
     }
@@ -297,10 +289,7 @@ class GoogleDriveClient(
         val q = "name = '$escaped' and mimeType = 'application/vnd.google-apps.folder' and trashed = false$parentClause"
         val url = "https://www.googleapis.com/drive/v3/files?q=${URLEncoder.encode(q, "UTF-8")}&fields=files(id,name)&pageSize=5"
         val body = executeJsonGet(token, url)
-        val arr = JSONObject(body).optJSONArray("files")
-        if (arr != null && arr.length() > 0) {
-            return arr.getJSONObject(0).getString("id")
-        }
+        parseFiles(body).firstOrNull()?.let { return it.remoteId }
 
         val meta = JSONObject().apply {
             put("name", name)
@@ -332,8 +321,7 @@ class GoogleDriveClient(
         val q = "name = '$escaped' and '$folderId' in parents and trashed = false"
         val url = "https://www.googleapis.com/drive/v3/files?q=${URLEncoder.encode(q, "UTF-8")}&fields=files(id)&pageSize=5"
         val body = executeJsonGet(token, url)
-        val arr = JSONObject(body).optJSONArray("files")
-        return if (arr != null && arr.length() > 0) arr.getJSONObject(0).getString("id") else null
+        return parseFiles(body).firstOrNull()?.remoteId
     }
 
     private suspend fun initiateResumableSession(
@@ -393,6 +381,23 @@ class GoogleDriveClient(
                     throw IllegalStateException("Google Drive API 錯誤 (HTTP ${resp.code})：${body.take(220)}")
                 }
                 body
+            }
+        }
+    }
+
+    companion object {
+        /** Reads the answer to a file query. */
+        internal fun parseFiles(body: String): List<RemoteFileEntry> {
+            val files = Json.parseToJsonElement(body).jsonObject["files"] as? JsonArray ?: return emptyList()
+            return files.map { file ->
+                val obj = file.jsonObject
+                fun text(key: String) = (obj[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                RemoteFileEntry(
+                    name = text("name"),
+                    sizeBytes = text("size").toLongOrNull() ?: 0L,
+                    isDirectory = text("mimeType") == "application/vnd.google-apps.folder",
+                    remoteId = text("id")
+                )
             }
         }
     }

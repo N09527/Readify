@@ -82,44 +82,7 @@ class WebDavClient(private val config: WebDavConfig) : CloudStorageClient {
                 throw IllegalStateException("PROPFIND 失敗 (HTTP ${resp.statusCode})：${resp.bodyText.take(200)}")
             }
 
-            val reqPath = URI.create(targetUrl).toURL().path.trimEnd('/').lowercase()
-            val doc = Jsoup.parse(resp.bodyText, "", Parser.xmlParser())
-            val entries = mutableListOf<RemoteFileEntry>()
-
-            for (node in doc.select("response, *|response")) {
-                val rawHref = node.selectFirst("href, *|href")?.text()?.trim().orEmpty()
-                if (rawHref.isBlank()) continue
-                val hrefPath = runCatching {
-                    if (rawHref.startsWith("http://") || rawHref.startsWith("https://")) URI.create(rawHref).toURL().path else rawHref
-                }.getOrDefault(rawHref)
-
-                val decodedPath = runCatching { URLDecoder.decode(hrefPath, "UTF-8") }.getOrDefault(hrefPath)
-                val normalizedHref = decodedPath.trimEnd('/')
-                val normalizedReq = runCatching { URLDecoder.decode(reqPath, "UTF-8") }.getOrDefault(reqPath)
-
-                if (normalizedHref.equals(normalizedReq, ignoreCase = true)) continue
-
-                val isDir = node.select("resourcetype collection, *|resourcetype *|collection").isNotEmpty() ||
-                    decodedPath.endsWith("/")
-                val name = normalizedHref.substringAfterLast('/').ifBlank {
-                    node.selectFirst("displayname, *|displayname")?.text()?.trim().orEmpty()
-                }
-                if (name.isBlank()) continue
-
-                val size = node.selectFirst("getcontentlength, *|getcontentlength")
-                    ?.text()?.trim()?.toLongOrNull() ?: 0L
-
-                entries.add(
-                    RemoteFileEntry(
-                        name = name,
-                        sizeBytes = size,
-                        modifiedMs = 0L,
-                        isDirectory = isDir,
-                        remoteId = normalizedHref
-                    )
-                )
-            }
-            entries
+            parseListing(resp.bodyText, targetUrl)
         }
     }
 
@@ -365,5 +328,49 @@ class WebDavClient(private val config: WebDavConfig) : CloudStorageClient {
             pos += safeLen + 2
         }
         return out.toByteArray()
+    }
+
+    companion object {
+        /** Reads the answer to a PROPFIND on the folder [targetUrl]. */
+        internal fun parseListing(body: String, targetUrl: String): List<RemoteFileEntry> {
+            val reqPath = URI.create(targetUrl).toURL().path.trimEnd('/').lowercase()
+            val doc = Jsoup.parse(body, "", Parser.xmlParser())
+            val entries = mutableListOf<RemoteFileEntry>()
+
+            for (node in doc.select("response, *|response")) {
+                val rawHref = node.selectFirst("href, *|href")?.text()?.trim().orEmpty()
+                if (rawHref.isBlank()) continue
+                val hrefPath = runCatching {
+                    if (rawHref.startsWith("http://") || rawHref.startsWith("https://")) URI.create(rawHref).toURL().path else rawHref
+                }.getOrDefault(rawHref)
+
+                val decodedPath = runCatching { URLDecoder.decode(hrefPath, "UTF-8") }.getOrDefault(hrefPath)
+                val normalizedHref = decodedPath.trimEnd('/')
+                val normalizedReq = runCatching { URLDecoder.decode(reqPath, "UTF-8") }.getOrDefault(reqPath)
+
+                if (normalizedHref.equals(normalizedReq, ignoreCase = true)) continue
+
+                val isDir = node.select("resourcetype collection, *|resourcetype *|collection").isNotEmpty() ||
+                    decodedPath.endsWith("/")
+                val name = normalizedHref.substringAfterLast('/').ifBlank {
+                    node.selectFirst("displayname, *|displayname")?.text()?.trim().orEmpty()
+                }
+                if (name.isBlank()) continue
+
+                val size = node.selectFirst("getcontentlength, *|getcontentlength")
+                    ?.text()?.trim()?.toLongOrNull() ?: 0L
+
+                entries.add(
+                    RemoteFileEntry(
+                        name = name,
+                        sizeBytes = size,
+                        modifiedMs = 0L,
+                        isDirectory = isDir,
+                        remoteId = normalizedHref
+                    )
+                )
+            }
+            return entries
+        }
     }
 }

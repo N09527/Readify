@@ -78,6 +78,11 @@ final class GoogleDriveClient: CloudStorageClient {
             "&pageSize=1000"
 
         let data = try await executeDataGet(token: token, urlStr: urlStr)
+        return try Self.parseFiles(data)
+    }
+
+    /// Reads the answer to a file query.
+    static func parseFiles(_ data: Data) throws -> [RemoteFileEntry] {
         guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let filesArr = obj["files"] as? [[String: Any]] else {
             return []
