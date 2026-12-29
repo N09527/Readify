@@ -11,6 +11,8 @@ import com.inkflow.reader.sync.WebDavClient
 import com.inkflow.reader.sync.WebDavConfig
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -222,6 +224,29 @@ class SyncFailureRecoveryTests {
         assertEquals(setOf("B.txt", "L.txt"), setup.shelf())
         setup.cloud.failure = null
         setup.assertRecovers()
+    }
+
+    /** A deletion the other device has recorded while its own record of the book is still in the state. */
+    @Test
+    fun `an unreadable list deletes only books deleted elsewhere`(@TempDir root: File) {
+        val setup = Setup(root)
+        val state = setup.fake.state()
+        val books = state.getJSONArray("books")
+        val b = (0 until books.length()).map { books.getJSONObject(it) }.single { it.getString("sourceFileName") == "B.txt" }
+        val fileOfB = b.getString("remoteFileName")
+        val deletion = JSONObject().put("id", b.getString("id")).put("remoteFileName", fileOfB)
+            .put("deletedAtMs", b.getLong("addedTime") + 1000)
+        state.put("deletedBooks", JSONArray().put(deletion))
+        File(setup.cloudDir, "sync_state.json").writeText(state.toString())
+        val before = setup.fake.bookFiles()
+
+        setup.cloud.failure = FailurePoint.LIST
+        repeat(2) { setup.sync().getOrThrow() }
+        setup.cloud.failure = null
+        setup.sync().getOrThrow()
+        assertEquals(setOf("books/$fileOfB"), setup.cloud.deletions.toSet())
+        assertEquals(before - fileOfB, before intersect setup.fake.bookFiles())
+        assertEquals(setOf("A.txt", "L.txt"), setup.shelf())
     }
 
     @Test
