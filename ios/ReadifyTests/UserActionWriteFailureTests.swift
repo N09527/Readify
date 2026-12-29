@@ -1,0 +1,600 @@
+import XCTest
+@testable import Readify
+
+/// What is left on this device, and what the next sync makes of it, when something the user does cannot be saved.
+/// None of these actions reports the failure, so every test looks at the shelf and the cloud instead.
+/// Tests named KnownDefect record what happens today, not what should happen; whoever fixes it has to change them.
+@MainActor
+final class UserActionWriteFailureTests: XCTestCase {
+    private let repo = AppRepository.shared
+    private var extensions: ExtensionsModel { .shared }
+    private var cloud = FakeCloud()
+    private var originals: [String: Data] = [:]
+    private var bookFilesBefore: Set<String> = []
+
+    private nonisolated static let meta = "sync_meta.json"
+    private nonisolated static let shelf = "bookshelf.json"
+    private nonisolated static let bookmarks = "bookmarks.json"
+    private nonisolated static let onlineLibrary = "online_library.json"
+    private nonisolated static let settings = "reader_settings.json"
+    private nonisolated static let syncConfig = "cloud_sync_config.json"
+    private nonisolated static let profiles = "device_settings_profiles.json"
+    private nonisolated static let extensionMeta = "extension_backup_meta.json"
+    private nonisolated static let stateFiles = [meta, shelf, bookmarks, onlineLibrary]
+    private nonisolated static let otherFiles = [settings, syncConfig, profiles, extensionMeta]
+
+    override func setUp() async throws {
+        for file in Self.otherFiles { originals[file] = try? Data(contentsOf: url(file)) }
+        clear()
+        bookFilesBefore = bookFiles()
+    }
+
+    override func tearDown() async throws {
+        clear()
+        for source in extensions.pinnedSourceIds where source.hasPrefix("test-") { extensions.togglePinSource(source) }
+        for file in Self.otherFiles {
+            try? FileManager.default.removeItem(at: url(file))
+            try originals[file]?.write(to: url(file))
+        }
+        for file in bookFiles().subtracting(bookFilesBefore) {
+            try? FileManager.default.removeItem(at: repo.booksDir.appendingPathComponent(file))
+        }
+    }
+
+    // MARK: - One device, one cloud
+
+    private func url(_ file: String) -> URL { repo.appSupportDir.appendingPathComponent(file) }
+    private func bookURL(_ id: String) -> URL { repo.booksDir.appendingPathComponent("\(id).txt") }
+    private func text(_ name: String) -> Data { Data(String(repeating: "第一章 \(name)\n內文\n", count: 40).utf8) }
+
+    private func bookFiles() -> Set<String> {
+        Set((try? FileManager.default.contentsOfDirectory(atPath: repo.booksDir.path)) ?? [])
+    }
+
+    private func setBlocked(_ file: String, _ isBlocked: Bool) {
+        try? FileManager.default.setAttributes([.immutable: isBlocked], ofItemAtPath: url(file).path)
+    }
+
+    /// While `action` runs, `files` can be read but not replaced. Everything else can still be written.
+    private func blocking(_ files: [String], _ action: () async throws -> Void) async throws {
+        defer { for file in files { setBlocked(file, false) } }
+        for file in files {
+            let content = (try? Data(contentsOf: url(file))) ?? Data("{}".utf8)
+            try content.write(to: url(file), options: .atomic)
+            setBlocked(file, true)
+            XCTAssertThrowsError(try content.write(to: url(file), options: .atomic), "\(file) is not blocked")
+        }
+        try await action()
+    }
+
+    private func clear() {
+        for file in Self.stateFiles + Self.otherFiles { setBlocked(file, false) }
+        repo.saveBooks([])
+        repo.saveAllBookmarks([])
+        repo.saveDeletedBookmarkIds([])
+        repo.saveDeletedBookTombstones([])
+        repo.saveSavedFolderTimestamps([:])
+        repo.saveDeletedFolderTimestamps([:])
+        OnlineLibraryStore.shared.replaceSyncedState(mergedWorks: [], mergedDeletedSyncKeys: [], repository: repo)
+        repo.saveCloudSyncConfig(CloudSyncConfig())
+        for id in ["A", "keep"] { try? FileManager.default.removeItem(at: bookURL(id)) }
+        cloud = FakeCloud()
+    }
+
+    private func sync(_ change: (inout CloudSyncConfig) -> Void = { _ in }) async throws -> SyncReport {
+        let cloud = self.cloud
+        return try await CloudSyncManager(repository: repo, clientFactory: { _ in cloud })
+            .syncNow(config: config(change), onConfigUpdated: { _ in }, onProgress: { _ in })
+    }
+
+    private func config(_ change: (inout CloudSyncConfig) -> Void = { _ in }) -> CloudSyncConfig {
+        var config = CloudSyncConfig()
+        config.autoSyncOnBookOpenClose = false
+        config.syncReaderSettings = false
+        config.syncExtensions = false
+        config.webDav.serverUrl = "https://dav.example.com"
+        change(&config)
+        return config
+    }
+
+    /// Books A and "keep" with a bookmark in A, all of it synced.
+    private func syncedShelf(folder: String = "") async throws {
+        clear()
+        repo.saveCloudSyncConfig(config())
+        let books: [BookItem] = try ["A", "keep"].map { id in
+            try text(id).write(to: bookURL(id))
+            var book = BookItem(id: id, title: "書 \(id)", format: .TXT, localPath: "Books/\(id).txt")
+            book.folderPath = folder
+            book.addedTime = 1000
+            book.lastReadTime = 1000
+            book.sourceFileName = "\(id).txt"
+            book.fileSizeBytes = Int64(text(id).count)
+            book.contentHash = repo.computeFastFingerprint(fileURL: bookURL(id))
+            return book
+        }
+        repo.saveBooks(books)
+        if !folder.isEmpty { repo.createFolder(folder) }
+        repo.addBookmark(bookmark("mark"))
+        try await assertSyncs("seed")
+        XCTAssertEqual(try recordedIds("books"), ["A", "keep"])
+        XCTAssertEqual(try recordedIds("bookmarks"), ["mark"])
+        cloud.writes = []
+    }
+
+    private func bookmark(_ id: String) -> BookmarkItem {
+        BookmarkItem(id: id, bookId: "A", chapterIndex: 0, chapterTitle: "第一章", charOffset: 5, preview: id, createdAt: 1000)
+    }
+
+    /// A sync that finds nothing wrong, neither now nor after the app is reopened.
+    private func assertSyncs(_ label: String) async throws {
+        let report = try await sync()
+        XCTAssertEqual(report.errors, [], label)
+        XCTAssertEqual(repo.loadCloudSyncConfig().lastSyncErrorCount, 0, label)
+    }
+
+    private func record() throws -> [String: Any] {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(cloud.files["sync_state.json"])) as? [String: Any])
+    }
+
+    private func recordedIds(_ key: String) throws -> Set<String> {
+        Set((try record()[key] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String })
+    }
+
+    private func shelfIds() -> Set<String> { Set(repo.loadBooks().map(\.id)) }
+    private func bookmarkIds() -> Set<String> { Set(repo.loadAllBookmarks().map(\.id)) }
+    private func book(_ id: String) -> BookItem? { repo.loadBooks().first { $0.id == id } }
+
+    private func assertBookAIsBack(_ label: String) throws {
+        XCTAssertEqual(shelfIds(), ["A", "keep"], label)
+        XCTAssertEqual(try Data(contentsOf: bookURL("A")), text("A"), label)
+        XCTAssertEqual(bookmarkIds(), ["mark"], label)
+        XCTAssertEqual(try recordedIds("books"), ["A", "keep"], label)
+        XCTAssertEqual(cloud.deletions, [], label)
+    }
+
+    private func assertBookAIsGoneEverywhere(_ label: String) throws {
+        XCTAssertEqual(shelfIds(), ["keep"], label)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: bookURL("A").path), label)
+        XCTAssertEqual(bookmarkIds(), [], label)
+        XCTAssertEqual(try recordedIds("books"), ["keep"], label)
+        XCTAssertEqual(try recordedIds("bookmarks"), [], label)
+        XCTAssertEqual(cloud.deletions, ["deleteFile books/A.txt"], label)
+        XCTAssertNotNil(cloud.files["books/keep.txt"], label)
+    }
+
+    // MARK: - Deleting a book
+
+    func testADeletedBookStaysDeleted() async throws {
+        try await syncedShelf()
+        repo.deleteBook("A")
+        for round in 1...2 {
+            try await assertSyncs("\(round)")
+            try assertBookAIsGoneEverywhere("\(round)")
+        }
+    }
+
+    func testKnownDefectABookComesBackIfItsDeletionCannotBeRecorded() async throws {
+        for files in [[Self.meta], Self.stateFiles] {
+            let label = "\(files)"
+            try await syncedShelf()
+            try await blocking(files) { repo.deleteBook("A") }
+            // To the user, the book is deleted.
+            XCTAssertEqual(shelfIds(), ["keep"], label)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: bookURL("A").path), label)
+            XCTAssertEqual(repo.loadDeletedBookTombstones(), [], label)
+
+            let report = try await sync()
+            XCTAssertEqual(report.errors, [], label)
+            XCTAssertEqual(report.downloadedBooks, 1, label)
+            try assertBookAIsBack(label)
+            try await assertSyncs(label)
+            try assertBookAIsBack("\(label), one more sync")
+
+            // Deleting it again works.
+            repo.deleteBook("A")
+            try await assertSyncs(label)
+            try assertBookAIsGoneEverywhere(label)
+        }
+    }
+
+    /// The app starts a sync right after a deletion, so the file usually still cannot be written then.
+    func testKnownDefectEverySyncDownloadsTheBookAgainWhileTheDeletionStillCannotBeRecorded() async throws {
+        try await syncedShelf()
+        let recordBefore = cloud.files["sync_state.json"]
+        var downloads = 0
+        cloud.onCall = { call, isDone in
+            if isDone && call == "downloadFile books/A.txt" { downloads += 1 }
+        }
+        try await blocking([Self.meta]) {
+            repo.deleteBook("A")
+            for round in 1...2 {
+                do {
+                    _ = try await sync()
+                    XCTFail("\(round): not reported")
+                } catch {
+                    XCTAssertTrue(error.localizedDescription.contains("無法寫入"), error.localizedDescription)
+                }
+                XCTAssertEqual(repo.loadCloudSyncConfig().lastSyncErrorCount, 1)
+                XCTAssertEqual(downloads, round)
+                XCTAssertTrue(FileManager.default.fileExists(atPath: bookURL("A").path), "\(round)")
+                XCTAssertEqual(cloud.files["sync_state.json"], recordBefore)
+                XCTAssertEqual(cloud.writes, [])
+            }
+        }
+        cloud.onCall = { _, _ in }
+        try await assertSyncs("written again")
+        try assertBookAIsBack("written again")
+    }
+
+    /// Without book files, as when a book is opened, the book stays away until the next sync with book files.
+    func testKnownDefectASyncWithoutBookFilesLeavesTheBookInTheCloud() async throws {
+        try await syncedShelf()
+        try await blocking([Self.meta]) { repo.deleteBook("A") }
+        for _ in 1...2 {
+            let report = try await sync { $0.syncBookFiles = false }
+            XCTAssertEqual(report.errors, [])
+            XCTAssertEqual(shelfIds(), ["keep"])
+            XCTAssertEqual(try recordedIds("books"), ["A", "keep"])
+            XCTAssertNotNil(cloud.files["books/A.txt"])
+        }
+        try await assertSyncs("with book files")
+        try assertBookAIsBack("with book files")
+    }
+
+    /// The deletion is recorded, and that is enough.
+    func testADeletionThatOnlyTheShelfOrTheBookmarksMissIsCompletedByTheNextSync() async throws {
+        for file in [Self.shelf, Self.bookmarks] {
+            try await syncedShelf()
+            try await blocking([file]) { repo.deleteBook("A") }
+            XCTAssertEqual(shelfIds(), ["keep"], file)
+            try await assertSyncs(file)
+            try assertBookAIsGoneEverywhere(file)
+        }
+    }
+
+    /// No write has to fail for this one: the file is deleted first and the deletion recorded afterwards.
+    func testKnownDefectABookComesBackIfTheAppIsClosedBeforeItsDeletionIsRecorded() async throws {
+        try await syncedShelf()
+        try FileManager.default.removeItem(at: bookURL("A"))
+        XCTAssertEqual(shelfIds(), ["keep"])
+        try await assertSyncs("reopened")
+        try assertBookAIsBack("reopened")
+    }
+
+    /// Nor for this one: the sync saves what it read before the deletion.
+    func testKnownDefectABookDeletedDuringASyncComesBack() async throws {
+        try await syncedShelf()
+        let repo = self.repo
+        var isDeleted = false
+        cloud.onCall = { call, isDone in
+            guard isDone, !isDeleted, call == "downloadBytes sync_state.json" else { return }
+            isDeleted = true
+            repo.deleteBook("A")
+        }
+        try await assertSyncs("during")
+        cloud.onCall = { _, _ in }
+        XCTAssertTrue(isDeleted)
+        XCTAssertEqual(shelfIds(), ["keep"])
+        XCTAssertEqual(repo.loadDeletedBookTombstones(), [], "the sync has overwritten the deletion")
+        try await assertSyncs("after")
+        try assertBookAIsBack("after")
+    }
+
+    // MARK: - Bookmarks
+
+    func testKnownDefectADeletedBookmarkComesBackIfItsDeletionCannotBeRecorded() async throws {
+        try await syncedShelf()
+        try await blocking([Self.meta]) { repo.deleteBookmark("mark") }
+        XCTAssertEqual(bookmarkIds(), [])
+        try await assertSyncs("bookmark")
+        XCTAssertEqual(bookmarkIds(), ["mark"])
+    }
+
+    func testABookmarkWhoseDeletionIsRecordedIsDeletedByTheNextSync() async throws {
+        try await syncedShelf()
+        try await blocking([Self.bookmarks]) { repo.deleteBookmark("mark") }
+        XCTAssertEqual(bookmarkIds(), ["mark"], "still shown")
+        try await assertSyncs("bookmark")
+        XCTAssertEqual(bookmarkIds(), [])
+        XCTAssertEqual(try recordedIds("bookmarks"), [])
+    }
+
+    func testKnownDefectANewBookmarkThatCannotBeWrittenIsLost() async throws {
+        try await syncedShelf()
+        try await blocking([Self.bookmarks]) { repo.addBookmark(bookmark("new")) }
+        try await assertSyncs("bookmark")
+        XCTAssertEqual(bookmarkIds(), ["mark"])
+        XCTAssertEqual(try recordedIds("bookmarks"), ["mark"])
+    }
+
+    // MARK: - Progress, status, tags and folders
+
+    func testKnownDefectChangesToABookThatCannotBeWrittenAreLost() async throws {
+        let repo = self.repo
+        let changes: [(String, () -> Void)] = [
+            ("text progress", { repo.updateBookProgress(bookId: "A", chapterIndex: 0, charOffset: 50, progressFraction: 0.5) }),
+            ("page progress", { repo.updateVisualBookProgress(bookId: "A", pageIndex: 3, progressFraction: 0.5) }),
+            ("read", { repo.setBookReadStatus(bookId: "A", isRead: true) }),
+            ("tags", { repo.updateBookTags(bookId: "A", newTags: ["標籤"]) }),
+            ("content type", { repo.updateBookContentType(bookId: "A", newType: .COMIC) })
+        ]
+        for (label, change) in changes {
+            try await syncedShelf()
+            let before = try XCTUnwrap(book("A"), label)
+            try await blocking([Self.shelf]) { change() }
+            XCTAssertEqual(book("A"), before, label)
+            try await assertSyncs(label)
+            XCTAssertEqual(book("A"), before, "\(label), after a sync")
+
+            change()
+            XCTAssertNotEqual(book("A"), before, "\(label), written")
+        }
+    }
+
+    func testKnownDefectANewFolderThatCannotBeWrittenIsLost() async throws {
+        try await syncedShelf()
+        try await blocking([Self.meta]) { XCTAssertEqual(repo.createFolder("新"), "新", "looks created to the caller") }
+        XCTAssertEqual(repo.loadSavedFolders(), [])
+        try await assertSyncs("folder")
+        XCTAssertEqual(repo.loadSavedFolders(), [])
+    }
+
+    func testKnownDefectMovingABookThatCannotBeWrittenLeavesAnEmptyFolder() async throws {
+        try await syncedShelf()
+        try await blocking([Self.shelf]) { repo.moveBooksToFolder(["A"], targetFolderPath: "新") }
+        try await assertSyncs("move")
+        XCTAssertEqual(book("A")?.folderPath, "")
+        XCTAssertEqual(repo.loadSavedFolders(), ["新"])
+    }
+
+    /// The books follow, but the old folder stays, empty.
+    func testKnownDefectTheOldFolderStaysIfTheFoldersCannotBeWritten() async throws {
+        let repo = self.repo
+        let actions: [(String, String, Set<String>, () -> Void)] = [
+            ("rename", "新", ["舊", "新"], { repo.renameFolder(oldFolderPath: "舊", newSegmentName: "新") }),
+            ("dissolve", "", ["舊"], { repo.deleteFolder("舊", deleteBooksInside: false) })
+        ]
+        for (label, folder, folders, action) in actions {
+            try await syncedShelf(folder: "舊")
+            try await blocking([Self.meta]) { action() }
+            for round in 1...2 {
+                try await assertSyncs(label)
+                XCTAssertEqual(book("A")?.folderPath, folder, "\(label) \(round)")
+                XCTAssertEqual(repo.loadSavedFolders(), folders, "\(label) \(round)")
+            }
+        }
+    }
+
+    /// The other way round: the new folder exists, but the books are still in the old one, which therefore comes back.
+    func testKnownDefectARenamedFolderComesBackIfTheShelfCannotBeWritten() async throws {
+        try await syncedShelf(folder: "舊")
+        try await blocking([Self.shelf]) { repo.renameFolder(oldFolderPath: "舊", newSegmentName: "新") }
+        XCTAssertEqual(repo.loadSavedFolders(), ["新"])
+        try await assertSyncs("rename")
+        XCTAssertEqual(book("A")?.folderPath, "舊")
+        XCTAssertEqual(repo.loadSavedFolders(), ["舊", "新"])
+    }
+
+    func testKnownDefectAFolderDeletedWithItsBooksComesBackWithThem() async throws {
+        try await syncedShelf(folder: "舊")
+        try await blocking([Self.meta]) { repo.deleteFolder("舊", deleteBooksInside: true) }
+        XCTAssertEqual(shelfIds(), [])
+        let report = try await sync()
+        XCTAssertEqual(report.errors, [])
+        XCTAssertEqual(report.downloadedBooks, 2)
+        try assertBookAIsBack("folder")
+        XCTAssertEqual(book("A")?.folderPath, "舊")
+        XCTAssertEqual(repo.loadSavedFolders(), ["舊"])
+    }
+
+    // MARK: - Settings
+
+    /// The font size in the record of this device in the cloud.
+    private func recordedFontSize() throws -> Float? {
+        let profiles = try record()["deviceSettingsProfiles"] as? [String: Any]
+        let profile = profiles?[repo.getDeviceSettingsIdentity().deviceId] as? [String: Any]
+        return ((profile?["settings"] as? [String: Any])?["fontSizeSp"] as? NSNumber)?.floatValue
+    }
+
+    func testKnownDefectReaderSettingsThatCannotBeWrittenAreLost() async throws {
+        try await syncedShelf()
+        var changed = ReaderSettings()
+        repo.saveSettings(changed)
+        let before = changed.fontSizeSp
+        changed.fontSizeSp = before + 3
+        try await blocking([Self.settings]) { repo.saveSettings(changed) }
+        let report = try await sync { $0.syncReaderSettings = true }
+        XCTAssertEqual(report.errors, [])
+        XCTAssertEqual(repo.loadSettings().fontSizeSp, before)
+        XCTAssertEqual(try recordedFontSize(), before)
+    }
+
+    /// Only the time of the change is lost. The settings are kept, here and in the cloud.
+    func testReaderSettingsWhoseTimeCannotBeWrittenAreKept() async throws {
+        try await syncedShelf()
+        var changed = ReaderSettings()
+        repo.saveSettings(changed)
+        _ = try await sync { $0.syncReaderSettings = true }
+        changed.fontSizeSp += 3
+        try await blocking([Self.meta]) { repo.saveSettings(changed) }
+        let report = try await sync { $0.syncReaderSettings = true }
+        XCTAssertEqual(report.errors, [])
+        XCTAssertEqual(repo.loadSettings().fontSizeSp, changed.fontSizeSp)
+        XCTAssertEqual(try recordedFontSize(), changed.fontSizeSp)
+    }
+
+    /// The next sync reads the configuration from this file, so it still uses the old one.
+    func testKnownDefectACloudConfigurationThatCannotBeWrittenIsLost() async throws {
+        repo.saveCloudSyncConfig(config())
+        let changed = config {
+            $0.webDav.serverUrl = "https://new.example.com"
+            $0.syncBookFiles = false
+        }
+        try await blocking([Self.syncConfig]) {
+            guard case .failure = repo.saveCloudSyncConfig(changed) else { return XCTFail("not blocked") }
+        }
+        XCTAssertEqual(repo.loadCloudSyncConfig(), config())
+    }
+
+    // MARK: - Importing books
+
+    private func importBook(_ content: Data) async throws -> BatchImportResult {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("新書.txt")
+        try content.write(to: file)
+        return await repo.importBooksFromURLs([file]) { _, _, _ in }
+    }
+
+    /// The import counts as a success. The book file stays in the app's folder without an entry on the shelf.
+    func testKnownDefectAnImportedBookThatCannotBePutOnTheShelfIsReportedAsImported() async throws {
+        try await syncedShelf()
+        let filesBefore = bookFiles()
+        try await blocking([Self.shelf]) {
+            let result = try await importBook(text("新書"))
+            XCTAssertEqual(result.importedCount, 1)
+            XCTAssertEqual(result.failedCount, 0)
+        }
+        XCTAssertEqual(shelfIds(), ["A", "keep"])
+        XCTAssertEqual(bookFiles().subtracting(filesBefore).count, 1)
+        try await assertSyncs("import")
+        XCTAssertEqual(shelfIds(), ["A", "keep"])
+        XCTAssertEqual(cloud.writes.filter { $0.hasPrefix("uploadFile") }, [])
+
+        // Importing it again works, but the first file stays as well.
+        let again = try await importBook(text("新書"))
+        XCTAssertEqual(again.importedCount, 1)
+        XCTAssertEqual(shelfIds().count, 3)
+        XCTAssertEqual(bookFiles().subtracting(filesBefore).count, 2)
+    }
+
+    /// This import moves the file, so the user no longer finds it where they put it.
+    func testKnownDefectAFileDroppedIntoTheAppFolderDisappearsIfItCannotBePutOnTheShelf() async throws {
+        try await syncedShelf()
+        let filesBefore = bookFiles()
+        let dropped = repo.documentsDir.appendingPathComponent("放進來的書.txt")
+        defer { try? FileManager.default.removeItem(at: dropped) }
+        try text("放進來的書").write(to: dropped)
+        try await blocking([Self.shelf]) {
+            let count = await repo.scanDroppedFilesInDocuments()
+            XCTAssertEqual(count, 1)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dropped.path))
+        XCTAssertEqual(shelfIds(), ["A", "keep"])
+        XCTAssertEqual(bookFiles().subtracting(filesBefore).count, 1)
+        let secondCount = await repo.scanDroppedFilesInDocuments()
+        XCTAssertEqual(secondCount, 0, "not found again")
+        XCTAssertEqual(shelfIds(), ["A", "keep"])
+    }
+
+    /// The record that the book was deleted cannot be taken back, but the imported book is newer than it.
+    func testABookImportedAgainAfterItsDeletionIsNotDeletedByTheNextSync() async throws {
+        try await syncedShelf()
+        repo.deleteBook("A")
+        try await blocking([Self.meta]) { _ = try await importBook(text("A")) }
+        XCTAssertEqual(repo.loadDeletedBookTombstones().map(\.id), ["A"])
+        let imported = shelfIds()
+        XCTAssertEqual(imported.count, 2)
+        for round in 1...2 {
+            try await assertSyncs("\(round)")
+            XCTAssertEqual(shelfIds(), imported, "\(round)")
+            XCTAssertEqual(try recordedIds("books"), imported, "\(round)")
+        }
+    }
+
+    // MARK: - Extensions
+
+    /// The pins shown are those of the file as it would have been. The next sync shows those of the file.
+    func testKnownDefectPinningASourceThatCannotBeWrittenIsUndoneByTheNextSync() async throws {
+        try await syncedShelf()
+        extensions.togglePinSource("test-old")
+        _ = try await sync { $0.syncExtensions = true }
+        for (source, wasPinned) in [("test-new", false), ("test-old", true)] {
+            XCTAssertEqual(extensions.pinnedSourceIds.contains(source), wasPinned, source)
+            try await blocking([Self.extensionMeta]) { extensions.togglePinSource(source) }
+            XCTAssertEqual(extensions.pinnedSourceIds.contains(source), !wasPinned, "\(source) looks changed")
+            let report = try await sync { $0.syncExtensions = true }
+            XCTAssertEqual(report.errors, [], source)
+            XCTAssertEqual(extensions.pinnedSourceIds.contains(source), wasPinned, "\(source) after a sync")
+        }
+    }
+
+    // MARK: - Online works
+
+    private let work = OnlineWorkRecord(sourceId: "1", sourceName: "來源", workUrl: "/work", title: "線上作品")
+
+    private struct OnlineLibraryFile: Decodable {
+        var works: [OnlineWorkRecord]
+        var deletedWorkKeys: Set<String>
+    }
+
+    /// What reopening the app does: it reads the works from the file and makes the shelf agree with them.
+    private func reopenOnlineLibrary() throws {
+        let file = try JSONDecoder().decode(OnlineLibraryFile.self, from: Data(contentsOf: url(Self.onlineLibrary)))
+        OnlineLibraryStore.shared.replaceSyncedState(
+            mergedWorks: file.works, mergedDeletedSyncKeys: file.deletedWorkKeys, repository: repo
+        )
+    }
+
+    private func putWorkOnShelf() {
+        OnlineLibraryStore.shared.setInShelf(work: work, inShelf: true, repository: repo)
+    }
+
+    /// The app keeps the works in memory, so a sync before it is closed still saves them.
+    func testKnownDefectAnOnlineWorkThatCannotBeWrittenIsLostWhenTheAppIsReopened() async throws {
+        for syncsFirst in [false, true] {
+            let label = "syncs first: \(syncsFirst)"
+            try await syncedShelf()
+            try await blocking([Self.onlineLibrary]) { putWorkOnShelf() }
+            XCTAssertTrue(shelfIds().contains(work.bookId), label)
+            if syncsFirst { try await assertSyncs(label) }
+            try reopenOnlineLibrary()
+            XCTAssertEqual(shelfIds().contains(work.bookId), syncsFirst, label)
+        }
+    }
+
+    func testKnownDefectADeletedOnlineWorkComesBackWhenTheAppIsReopened() async throws {
+        for syncsFirst in [false, true] {
+            let label = "syncs first: \(syncsFirst)"
+            try await syncedShelf()
+            putWorkOnShelf()
+            try await assertSyncs(label)
+            try await blocking([Self.onlineLibrary]) { repo.deleteBook(work.bookId) }
+            XCTAssertFalse(shelfIds().contains(work.bookId), label)
+            if syncsFirst { try await assertSyncs(label) }
+            try reopenOnlineLibrary()
+            XCTAssertEqual(shelfIds().contains(work.bookId), !syncsFirst, label)
+            try await assertSyncs(label)
+            XCTAssertEqual(shelfIds().contains(work.bookId), !syncsFirst, "\(label), after a sync")
+        }
+    }
+
+    /// Whatever only the shelf misses is put right when the app is reopened.
+    func testChangesToOnlineWorksThatOnlyTheShelfMissesAreCompletedWhenTheAppIsReopened() async throws {
+        try await syncedShelf()
+        try await blocking([Self.shelf]) { putWorkOnShelf() }
+        XCTAssertFalse(shelfIds().contains(work.bookId))
+        try reopenOnlineLibrary()
+        XCTAssertTrue(shelfIds().contains(work.bookId))
+
+        try await blocking([Self.shelf]) { repo.deleteBook(work.bookId) }
+        XCTAssertTrue(shelfIds().contains(work.bookId), "still shown")
+        try reopenOnlineLibrary()
+        XCTAssertFalse(shelfIds().contains(work.bookId))
+    }
+
+    func testKnownDefectProgressInAnOnlineWorkThatCannotBeWrittenIsLostWhenTheAppIsReopened() async throws {
+        try await syncedShelf()
+        putWorkOnShelf()
+        try await blocking([Self.onlineLibrary]) {
+            OnlineLibraryStore.shared.saveChapterProgress(
+                workKey: work.workKey, chapterUrl: "/1", pageIndex: 3, pageCount: 10, repository: repo
+            )
+        }
+        XCTAssertEqual(OnlineLibraryStore.shared.getWork(work.workKey)?.chapterProgress["/1"]?.lastPageRead, 3)
+        try reopenOnlineLibrary()
+        XCTAssertNotNil(OnlineLibraryStore.shared.getWork(work.workKey))
+        XCTAssertNil(OnlineLibraryStore.shared.getWork(work.workKey)?.chapterProgress["/1"])
+    }
+}
