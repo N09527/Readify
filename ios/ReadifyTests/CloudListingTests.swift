@@ -76,6 +76,16 @@ final class CloudListingTests: XCTestCase {
                 XCTFail("\(label): read as \(data == nil ? "a missing file" : "a file")")
             } catch {}
 
+            // The same question before the record is replaced: it must not be stored a second time.
+            DriveStub.requests = []
+            DriveStub.answers = ["{\"files\":[{\"id\":\"root\"}]}", "{\"files\":[{\"id\":\"books\"}]}", body]
+            let writer = GoogleDriveClient(initialConfig: GoogleDriveConfig(accessToken: "token")) { _ in }
+            do {
+                try await writer.uploadBytes(remotePath: "sync_state.json", data: Data("{}".utf8), contentType: "application/json")
+                XCTFail("\(label): uploaded without knowing whether the file exists")
+            } catch {}
+            XCTAssertEqual(DriveStub.requests, ["GET", "GET", "GET"], label)
+
             // Without an answer about the folder no second folder may be created.
             DriveStub.requests = []
             DriveStub.answers = [body]
