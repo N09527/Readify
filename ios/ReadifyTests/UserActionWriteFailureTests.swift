@@ -546,10 +546,10 @@ final class UserActionWriteFailureTests: XCTestCase {
     /// Neither the folder nor its books may change alone: one of the two folders would be empty.
     func testAFolderStaysAsItWasIfItsNewPlaceCannotBeWritten() async throws {
         let repo = self.repo
-        let actions: [(String, () -> Void)] = [
-            ("rename", { repo.renameFolder(oldFolderPath: "舊", newSegmentName: "新") }),
-            ("move", { repo.moveFolder(oldFolderPath: "舊", newParentFolderPath: "上層") }),
-            ("dissolve", { repo.deleteFolder("舊", deleteBooksInside: false) })
+        let actions: [(String, () -> Bool)] = [
+            ("rename", { repo.renameFolder(oldFolderPath: "舊", newSegmentName: "新") == "舊" }),
+            ("move", { repo.moveFolder(oldFolderPath: "舊", newParentFolderPath: "上層") == "舊" }),
+            ("dissolve", { repo.deleteFolder("舊", deleteBooksInside: false).isFailure })
         ]
         for file in [Self.meta, Self.shelf] {
             for (action, change) in actions {
@@ -557,7 +557,7 @@ final class UserActionWriteFailureTests: XCTestCase {
                 try await syncedShelf(folder: "舊")
                 putWorkOnShelf(folder: "舊")
                 try await assertSyncs(label)
-                try await blocking([file]) { change() }
+                try await blocking([file]) { XCTAssertTrue(change(), "\(label): looks changed to the caller") }
                 for round in 1...2 {
                     XCTAssertEqual(repo.loadBooks().map(\.folderPath), ["舊", "舊", "舊"], "\(label) \(round)")
                     XCTAssertEqual(OnlineLibraryStore.shared.getWork(work.workKey)?.folderPath, "舊", "\(label) \(round)")

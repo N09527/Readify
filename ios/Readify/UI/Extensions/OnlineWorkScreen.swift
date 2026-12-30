@@ -22,6 +22,7 @@ struct OnlineWorkScreen: View {
     @State private var isSynopsisExpanded = false
     @State private var downloadingChapterUrl: String?
     @State private var downloadStatusText: String?
+    @State private var showRemovalError = false
 
     init(
         initialWork: OnlineWorkRecord,
@@ -112,6 +113,11 @@ struct OnlineWorkScreen: View {
             SourceWebBrowserSheet(target: target) {
                 Task { await refreshWorkFromSource() }
             }
+        }
+        .alert("沒有移出書架", isPresented: $showRemovalError) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(WorkRemovalNotSavedError().localizedDescription)
         }
     }
 
@@ -271,6 +277,7 @@ struct OnlineWorkScreen: View {
                             inShelf: false,
                             repository: repository
                         )
+                        showRemovalError = work.inShelf
                         onBookshelfChanged()
                     } else {
                         Task {

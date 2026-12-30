@@ -235,6 +235,11 @@ private struct OnlineLibraryDiskPayload: Codable {
     var deletedWorkKeys: Set<String> = []
 }
 
+/// Nothing was removed, because it would have been back when the app is reopened.
+struct WorkRemovalNotSavedError: LocalizedError {
+    var errorDescription: String? { "線上書庫沒有存到，請確認儲存空間後再試一次" }
+}
+
 final class OnlineLibraryStore: @unchecked Sendable {
     static let shared = OnlineLibraryStore()
 
@@ -262,6 +267,16 @@ final class OnlineLibraryStore: @unchecked Sendable {
             deletedWorkKeys: deletedKeys
         )
         return Result { try JSONEncoder().encode(payload).write(to: fileURL, options: .atomic) }
+    }
+
+    /// Takes back what `change` did if it cannot be saved, so that nothing looks removed that is still in the file.
+    private func removeLocked(_ change: () -> Void) -> Result<Void, Error> {
+        let before = (worksByKey, deletedKeys)
+        change()
+        return saveLocked().mapError { _ in
+            (worksByKey, deletedKeys) = before
+            return WorkRemovalNotSavedError()
+        }
     }
 
     /// Nothing else can change the works while `action` runs.
@@ -300,6 +315,7 @@ final class OnlineLibraryStore: @unchecked Sendable {
         return work
     }
 
+    /// If a removal cannot be saved, returns `work` as it was, still on the shelf.
     @discardableResult
     func setInShelf(
         work: OnlineWorkRecord,
@@ -329,15 +345,19 @@ final class OnlineLibraryStore: @unchecked Sendable {
         }
         updated.lastReadTime = max(work.lastReadTime, now)
 
-        lock.withLock {
-            worksByKey[updated.workKey] = updated
-            if inShelf {
-                deletedKeys.remove(updated.syncKey)
-            } else {
-                deletedKeys.insert(updated.syncKey)
+        let removed = lock.withLock { () -> Result<Void, Error> in
+            guard inShelf else {
+                return removeLocked {
+                    worksByKey[updated.workKey] = updated
+                    deletedKeys.insert(updated.syncKey)
+                }
             }
+            worksByKey[updated.workKey] = updated
+            deletedKeys.remove(updated.syncKey)
             saveLocked()
+            return .success(())
         }
+        guard case .success = removed else { return work }
 
         if inShelf, let coverData, !coverData.isEmpty {
             let coverURL = repository.coversDir.appendingPathComponent("\(updated.bookId).img")
@@ -419,19 +439,20 @@ final class OnlineLibraryStore: @unchecked Sendable {
         return updated
     }
 
-    func handleShelfBooksDeleted(_ deletedBookIds: Set<String>) {
-        guard !deletedBookIds.isEmpty else { return }
+    /// If this cannot be saved, the works stay on the shelf.
+    func handleShelfBooksDeleted(_ deletedBookIds: Set<String>) -> Result<Void, Error> {
         lock.withLock {
-            var changed = false
-            for (key, var work) in worksByKey where deletedBookIds.contains(work.bookId) && work.inShelf {
-                work.inShelf = false
-                work.folderPath = ""
-                work.lastReadTime = BookItem.nowMs()
-                worksByKey[key] = work
-                deletedKeys.insert(work.syncKey)
-                changed = true
+            let removed = worksByKey.filter { deletedBookIds.contains($1.bookId) && $1.inShelf }
+            guard !removed.isEmpty else { return .success(()) }
+            return removeLocked {
+                for (key, var work) in removed {
+                    work.inShelf = false
+                    work.folderPath = ""
+                    work.lastReadTime = BookItem.nowMs()
+                    worksByKey[key] = work
+                    deletedKeys.insert(work.syncKey)
+                }
             }
-            if changed { saveLocked() }
         }
     }
 

@@ -496,16 +496,24 @@ struct ContentView: View {
                 openBookWithOptionalAutoSync(book)
             },
             onDeleteBook: { book in
-                repository.deleteBook(book.id)
+                let result = repository.deleteBook(book.id)
                 reloadShelfState()
+                if case .failure(let error) = result {
+                    importStatus = "沒有刪除「\(book.title)」：\(error.localizedDescription)"
+                    return
+                }
                 let autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true)
                 importStatus = autoSynced
                     ? "已刪除「\(book.title)」· 已於背景啟動雲端同步刪除"
                     : "已刪除「\(book.title)」"
             },
             onBatchDeleteBooks: { ids in
-                repository.deleteBooks(ids)
+                let result = repository.deleteBooks(ids)
                 reloadShelfState()
+                if case .failure(let error) = result {
+                    importStatus = "沒有刪除這 \(ids.count) 本書：\(error.localizedDescription)"
+                    return
+                }
                 let autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true)
                 importStatus = autoSynced
                     ? "已刪除 \(ids.count) 本書 · 已於背景啟動雲端同步刪除"
@@ -544,7 +552,9 @@ struct ContentView: View {
             onRenameFolder: { oldPath, newName in
                 let renamed = repository.renameFolder(oldFolderPath: oldPath, newSegmentName: newName)
                 reloadShelfState()
-                importStatus = "已將資料夾重新命名為「📁 \(renamed)」"
+                importStatus = (renamed != oldPath)
+                    ? "已將資料夾重新命名為「📁 \(renamed)」"
+                    : "資料夾名稱未變更"
             },
             onMoveFolder: { oldPath, newParent in
                 let moved = repository.moveFolder(oldFolderPath: oldPath, newParentFolderPath: newParent)
@@ -554,8 +564,12 @@ struct ContentView: View {
                     : "資料夾位置未變更"
             },
             onDeleteFolder: { path, deleteBooksInside in
-                repository.deleteFolder(path, deleteBooksInside: deleteBooksInside)
+                let result = repository.deleteFolder(path, deleteBooksInside: deleteBooksInside)
                 reloadShelfState()
+                if case .failure(let error) = result {
+                    importStatus = "沒有刪除資料夾「\(path)」：\(error.localizedDescription)"
+                    return
+                }
                 let autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true)
                 let baseMsg = deleteBooksInside
                     ? "已刪除資料夾「\(path)」及內部書籍"

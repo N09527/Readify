@@ -55,6 +55,15 @@ struct DeviceIdKeychain {
     }
 }
 
+struct FolderNotDeletedError: LocalizedError {
+    /// Whether books inside have been deleted all the same.
+    var hasDeletedBooks: Bool
+
+    var errorDescription: String? {
+        "\(hasDeletedBooks ? "內部書籍已刪除，但資料夾還在" : "資料夾還在")，請確認儲存空間後再試一次"
+    }
+}
+
 final class AppRepository: @unchecked Sendable {
     static let shared = AppRepository()
 
@@ -764,9 +773,13 @@ final class AppRepository: @unchecked Sendable {
         deleteBooks([bookId])
     }
 
+    /// Fails, and deletes none of the books, if there are online works among them whose removal cannot be saved.
     @discardableResult
     func deleteBooks(_ bookIds: Set<String>) -> Result<Void, Error> {
         guard !bookIds.isEmpty else { return .success(()) }
+        // First, because the shelf is made from the works when the app is reopened.
+        let worksRemoved = OnlineLibraryStore.shared.handleShelfBooksDeleted(bookIds)
+        guard case .success = worksRemoved else { return worksRemoved }
         let fm = FileManager.default
         let cachesDir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let current = loadBooks()
@@ -811,7 +824,6 @@ final class AppRepository: @unchecked Sendable {
             recordDeletedBookTombstones(newTombstones)
         }
         saveBooks(current.filter { !bookIds.contains($0.id) })
-        OnlineLibraryStore.shared.handleShelfBooksDeleted(bookIds)
         let allBm = loadAllBookmarks()
         let removedBmIds = Set(allBm.filter { bookIds.contains($0.bookId) }.map { $0.id })
         if !removedBmIds.isEmpty {
@@ -1055,6 +1067,17 @@ final class AppRepository: @unchecked Sendable {
         return saveSyncMetaDict(meta)
     }
 
+    /// Both in a single write: a folder that is gone here without a record of its deletion comes back with the next sync.
+    private func saveFolderTimestamps(saved: [String: Int64], deleted: [String: Int64]) -> Result<Void, Error> {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        var meta = loadSyncMetaDict()
+        meta["savedFolderTimestamps"] = saved
+        meta["deletedFolderTimestamps"] = deleted
+        meta.removeValue(forKey: "savedFolders")
+        return saveSyncMetaDict(meta)
+    }
+
     func loadSavedFolders() -> Set<String> {
         Set(loadSavedFolderTimestamps().keys)
     }
@@ -1086,9 +1109,6 @@ final class AppRepository: @unchecked Sendable {
     func moveBooksToFolder(_ bookIds: Set<String>, targetFolderPath: String) {
         guard !bookIds.isEmpty else { return }
         let normTarget = FolderPaths.normalize(targetFolderPath)
-        if !normTarget.isEmpty {
-            registerFolders([normTarget])
-        }
         let now = BookItem.nowMs()
         let updated = loadBooks().map { book -> BookItem in
             guard bookIds.contains(book.id) else { return book }
@@ -1097,10 +1117,13 @@ final class AppRepository: @unchecked Sendable {
             copy.lastReadTime = now
             return copy
         }
-        saveBooks(updated)
+        // The folder comes second. Without the books it would be empty, while books show their folder without its record.
+        guard case .success = saveBooks(updated) else { return }
+        registerFolders([normTarget])
         OnlineLibraryStore.shared.handleShelfBookFoldersUpdated(bookIds, repository: self)
     }
 
+    /// Returns where the folder is now, which is still `oldFolderPath` if the change cannot be saved.
     @discardableResult
     func renameFolder(oldFolderPath: String, newSegmentName: String) -> String {
         let oldNorm = FolderPaths.normalize(oldFolderPath)
@@ -1108,10 +1131,11 @@ final class AppRepository: @unchecked Sendable {
         guard !oldNorm.isEmpty && !cleanSeg.isEmpty else { return oldNorm }
         let newNorm = FolderPaths.joinSegment(FolderPaths.parentOf(oldNorm), cleanSeg)
         guard newNorm != oldNorm else { return oldNorm }
-        rewriteFolderPrefixInternal(oldNorm: oldNorm, newNorm: newNorm)
+        guard case .success = rewriteFolderPrefixInternal(oldNorm: oldNorm, newNorm: newNorm) else { return oldNorm }
         return newNorm
     }
 
+    /// Returns where the folder is now, which is still `oldFolderPath` if the change cannot be saved.
     @discardableResult
     func moveFolder(oldFolderPath: String, newParentFolderPath: String) -> String {
         let oldNorm = FolderPaths.normalize(oldFolderPath)
@@ -1122,18 +1146,19 @@ final class AppRepository: @unchecked Sendable {
         }
         let newNorm = FolderPaths.joinSegment(parentNorm, FolderPaths.nameOf(oldNorm))
         guard newNorm != oldNorm else { return oldNorm }
-        rewriteFolderPrefixInternal(oldNorm: oldNorm, newNorm: newNorm)
+        guard case .success = rewriteFolderPrefixInternal(oldNorm: oldNorm, newNorm: newNorm) else { return oldNorm }
         return newNorm
     }
 
+    /// Fails if the folder is still there, with or without the books inside.
     @discardableResult
     func deleteFolder(_ folderPath: String, deleteBooksInside: Bool) -> Result<Void, Error> {
         let oldNorm = FolderPaths.normalize(folderPath)
         guard !oldNorm.isEmpty else { return .success(()) }
         if !deleteBooksInside {
             let parentNorm = FolderPaths.parentOf(oldNorm)
-            rewriteFolderPrefixInternal(oldNorm: oldNorm, newNorm: parentNorm)
-            return .success(())
+            return rewriteFolderPrefixInternal(oldNorm: oldNorm, newNorm: parentNorm)
+                .mapError { _ in FolderNotDeletedError(hasDeletedBooks: false) }
         }
         let currentBooks = loadBooks()
         let targetBookIds = Set(
@@ -1141,29 +1166,34 @@ final class AppRepository: @unchecked Sendable {
                 .filter { FolderPaths.isInsideOrEqual($0.folderPath, oldNorm) }
                 .map(\.id)
         )
-        if !targetBookIds.isEmpty {
-            deleteBooks(targetBookIds)
+        func removeFolder() -> Result<Void, Error> {
+            ioLock.lock()
+            defer { ioLock.unlock() }
+            let now = BookItem.nowMs()
+            var saved = loadSavedFolderTimestamps()
+            var deleted = loadDeletedFolderTimestamps()
+            let allKnown = Set(
+                Array(saved.keys) +
+                    currentBooks.flatMap { FolderPaths.ancestorsAndSelf($0.folderPath) } +
+                    [oldNorm]
+            ).filter { FolderPaths.isInsideOrEqual($0, oldNorm) }
+            for f in allKnown {
+                saved.removeValue(forKey: f)
+                deleted[f] = now
+            }
+            return saveFolderTimestamps(saved: saved, deleted: deleted)
         }
-        ioLock.lock()
-        defer { ioLock.unlock() }
-        let now = BookItem.nowMs()
-        var saved = loadSavedFolderTimestamps()
-        var deleted = loadDeletedFolderTimestamps()
-        let allKnown = Set(
-            Array(saved.keys) +
-                currentBooks.flatMap { FolderPaths.ancestorsAndSelf($0.folderPath) } +
-                [oldNorm]
-        ).filter { FolderPaths.isInsideOrEqual($0, oldNorm) }
-        for f in allKnown {
-            saved.removeValue(forKey: f)
-            deleted[f] = now
-        }
-        saveSavedFolderTimestamps(saved)
-        saveDeletedFolderTimestamps(deleted)
-        return .success(())
+        let booksDeleted = deleteBooks(targetBookIds)
+        guard case .success = booksDeleted else { return booksDeleted }
+        // Deleting the books may just have made room for it.
+        if case .success = removeFolder() { return .success(()) }
+        return removeFolder().mapError { _ in FolderNotDeletedError(hasDeletedBooks: !targetBookIds.isEmpty) }
     }
 
-    private func rewriteFolderPrefixInternal(oldNorm: String, newNorm: String) {
+    /// Changes either both the books and the folders or neither: if only one of them moved, a folder would be left empty.
+    private func rewriteFolderPrefixInternal(oldNorm: String, newNorm: String) -> Result<Void, Error> {
+        ioLock.lock()
+        defer { ioLock.unlock() }
         let now = BookItem.nowMs()
         let currentBooks = loadBooks()
         var affectedIds: Set<String> = []
@@ -1176,12 +1206,11 @@ final class AppRepository: @unchecked Sendable {
             return copy
         }
         if !affectedIds.isEmpty {
-            saveBooks(updatedBooks)
+            let booksSaved = saveBooks(updatedBooks)
+            guard case .success = booksSaved else { return booksSaved }
             OnlineLibraryStore.shared.handleShelfBookFoldersUpdated(affectedIds, repository: self)
         }
 
-        ioLock.lock()
-        defer { ioLock.unlock() }
         var saved = loadSavedFolderTimestamps()
         var deleted = loadDeletedFolderTimestamps()
         let previousSubtree = Set(
@@ -1205,8 +1234,12 @@ final class AppRepository: @unchecked Sendable {
             saved[anc] = now + 1
             deleted.removeValue(forKey: anc)
         }
-        saveSavedFolderTimestamps(saved)
-        saveDeletedFolderTimestamps(deleted)
+        let foldersSaved = saveFolderTimestamps(saved: saved, deleted: deleted)
+        if case .failure = foldersSaved, !affectedIds.isEmpty {
+            saveBooks(currentBooks)
+            OnlineLibraryStore.shared.handleShelfBookFoldersUpdated(affectedIds, repository: self)
+        }
+        return foldersSaved
     }
 
     // MARK: - Bookmarks
