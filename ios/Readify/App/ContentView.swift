@@ -241,15 +241,19 @@ struct ContentView: View {
             }
             settings = loadedSettings
             Task {
-                let importedDropped = await repository.scanDroppedFilesInDocuments()
+                let dropped = await repository.scanDroppedFilesInDocuments()
+                let importedDropped = dropped.importedCount
                 let repairedMobi = await repository.repairMissingMobiCovers()
-                if importedDropped > 0 || repairedMobi {
+                if importedDropped > 0 || dropped.shelfNotSaved || repairedMobi {
                     await MainActor.run {
                         reloadShelfState()
                         if importedDropped > 0 {
                             let autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true)
                             let baseMsg = "已自動匯入 Readify 資料夾內的 \(importedDropped) 本新書籍"
+                                + droppedFailureSuffix(dropped)
                             importStatus = autoSynced ? "\(baseMsg) · 已於背景啟動雙向同步" : baseMsg
+                        } else if dropped.shelfNotSaved {
+                            importStatus = droppedFailureMessage(dropped)
                         }
                     }
                 }
@@ -880,18 +884,29 @@ struct ContentView: View {
 
     private func triggerScanDroppedFiles(showFeedbackWhenZero: Bool) {
         Task {
-            let count = await repository.scanDroppedFilesInDocuments()
+            let res = await repository.scanDroppedFilesInDocuments()
+            let count = res.importedCount
             await MainActor.run {
                 if count > 0 {
                     books = repository.loadBooks()
                     let autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true)
-                    let baseMsg = "已從「檔案 → Readify」匯入 \(count) 本書"
+                    let baseMsg = "已從「檔案 → Readify」匯入 \(count) 本書" + droppedFailureSuffix(res)
                     importStatus = autoSynced ? "\(baseMsg) · 已於背景啟動雙向同步" : baseMsg
+                } else if res.shelfNotSaved {
+                    importStatus = droppedFailureMessage(res)
                 } else if showFeedbackWhenZero {
                     importStatus = "「檔案 → Readify」根目錄目前沒有待匯入的新書檔"
                 }
             }
         }
+    }
+
+    private func droppedFailureMessage(_ res: BatchImportResult) -> String {
+        "「檔案 → Readify」有 \(res.failedCount) 個檔案沒有存到書架，已放回原處，請確認儲存空間"
+    }
+
+    private func droppedFailureSuffix(_ res: BatchImportResult) -> String {
+        res.shelfNotSaved ? "；另有 \(res.failedCount) 個沒有存到書架，已放回原處，請確認儲存空間" : ""
     }
 
     private func formatBatchSummary(prefix: String, res: BatchImportResult) -> String {
@@ -906,6 +921,7 @@ struct ContentView: View {
         if res.skippedDuplicateCount > 0 { parts.append("略過重複 \(res.skippedDuplicateCount) 本") }
         if res.unsupportedCount > 0 { parts.append("不支援格式 \(res.unsupportedCount) 個") }
         if res.failedCount > 0 { parts.append("失敗 \(res.failedCount) 個") }
-        return "\(prefix)完成：\(parts.joined(separator: "、"))"
+        let summary = "\(prefix)完成：\(parts.joined(separator: "、"))"
+        return res.shelfNotSaved ? "\(summary)。沒有存到書架，請確認儲存空間" : summary
     }
 }

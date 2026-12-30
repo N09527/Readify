@@ -681,9 +681,7 @@ final class OnlineLibraryStore: @unchecked Sendable {
             fileSizeBytes: fileSize,
             contentHash: repository.computeFastFingerprint(fileURL: cbzURL)
         )
-        var allBooks = repository.loadBooks()
-        allBooks.insert(newBook, at: 0)
-        repository.saveBooks(allBooks)
+        try repository.addNewBook(newBook)
         return newBook
     }
 

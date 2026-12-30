@@ -274,6 +274,8 @@ struct BatchImportResult: Equatable {
     var unsupportedCount: Int
     var failedCount: Int
     var lastImportedTitle: String? = nil
+    /// Whether some of the failed books could not be put on the shelf.
+    var shelfNotSaved: Bool = false
 }
 
 struct LocalFontItem: Identifiable, Equatable {
