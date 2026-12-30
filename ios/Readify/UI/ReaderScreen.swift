@@ -445,7 +445,7 @@ struct ReaderScreen: View {
                     setMenuVisible(false)
                 },
                 onDeleteBookmark: { bmId in
-                    repository.deleteBookmark(bmId)
+                    repository.deleteBookmarks([bmId])
                     bookmarks = repository.loadBookmarksForBook(book.id)
                 }
             )
@@ -1039,9 +1039,7 @@ struct ReaderScreen: View {
     private func toggleCurrentPageBookmark() {
         let existing = currentSpreadBookmarks
         if !existing.isEmpty {
-            for bm in existing {
-                repository.deleteBookmark(bm.id)
-            }
+            repository.deleteBookmarks(Set(existing.map(\.id)))
             bookmarks = repository.loadBookmarksForBook(book.id)
             showToast("已移除此頁書籤")
             return

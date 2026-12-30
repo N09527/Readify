@@ -72,6 +72,7 @@ final class AppRepository: @unchecked Sendable {
     private let deviceProfilesCacheURL: URL
     private let ioLock = NSRecursiveLock()
     private let deviceIdKeychain: DeviceIdKeychain
+    private let stateWriter: (Data, URL) throws -> Void
 
     private struct FolderFileCandidate {
         var url: URL
@@ -80,8 +81,13 @@ final class AppRepository: @unchecked Sendable {
         var relativePath: String
     }
 
-    init(deviceIdKeychain: DeviceIdKeychain = .system) {
+    /// Tests replace how the state files are written to see what a full disk does.
+    init(
+        deviceIdKeychain: DeviceIdKeychain = .system,
+        stateWriter: @escaping (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }
+    ) {
         self.deviceIdKeychain = deviceIdKeychain
+        self.stateWriter = stateWriter
         let fm = FileManager.default
         self.documentsDir = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let baseSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -207,7 +213,7 @@ final class AppRepository: @unchecked Sendable {
     private func writeState(_ object: Any, to url: URL) -> Result<Void, Error> {
         Result {
             let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted])
-            try data.write(to: url, options: .atomic)
+            try stateWriter(data, url)
         }
     }
 
@@ -745,12 +751,14 @@ final class AppRepository: @unchecked Sendable {
         return "\(book.id).\(ext)"
     }
 
-    func deleteBook(_ bookId: String) {
+    @discardableResult
+    func deleteBook(_ bookId: String) -> Result<Void, Error> {
         deleteBooks([bookId])
     }
 
-    func deleteBooks(_ bookIds: Set<String>) {
-        guard !bookIds.isEmpty else { return }
+    @discardableResult
+    func deleteBooks(_ bookIds: Set<String>) -> Result<Void, Error> {
+        guard !bookIds.isEmpty else { return .success(()) }
         let fm = FileManager.default
         let cachesDir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let current = loadBooks()
@@ -802,6 +810,7 @@ final class AppRepository: @unchecked Sendable {
             saveDeletedBookmarkIds(loadDeletedBookmarkIds().union(removedBmIds))
         }
         saveAllBookmarks(allBm.filter { !bookIds.contains($0.bookId) })
+        return .success(())
     }
 
     func updateBookProgress(bookId: String, chapterIndex: Int, charOffset: Int, progressFraction: Float) {
@@ -1109,13 +1118,14 @@ final class AppRepository: @unchecked Sendable {
         return newNorm
     }
 
-    func deleteFolder(_ folderPath: String, deleteBooksInside: Bool) {
+    @discardableResult
+    func deleteFolder(_ folderPath: String, deleteBooksInside: Bool) -> Result<Void, Error> {
         let oldNorm = FolderPaths.normalize(folderPath)
-        guard !oldNorm.isEmpty else { return }
+        guard !oldNorm.isEmpty else { return .success(()) }
         if !deleteBooksInside {
             let parentNorm = FolderPaths.parentOf(oldNorm)
             rewriteFolderPrefixInternal(oldNorm: oldNorm, newNorm: parentNorm)
-            return
+            return .success(())
         }
         let currentBooks = loadBooks()
         let targetBookIds = Set(
@@ -1142,6 +1152,7 @@ final class AppRepository: @unchecked Sendable {
         }
         saveSavedFolderTimestamps(saved)
         saveDeletedFolderTimestamps(deleted)
+        return .success(())
     }
 
     private func rewriteFolderPrefixInternal(oldNorm: String, newNorm: String) {
@@ -1253,9 +1264,11 @@ final class AppRepository: @unchecked Sendable {
         saveAllBookmarks(list)
     }
 
-    func deleteBookmark(_ bookmarkId: String) {
-        saveDeletedBookmarkIds(loadDeletedBookmarkIds().union([bookmarkId]))
-        saveAllBookmarks(loadAllBookmarks().filter { $0.id != bookmarkId })
+    @discardableResult
+    func deleteBookmarks(_ bookmarkIds: Set<String>) -> Result<Void, Error> {
+        saveDeletedBookmarkIds(loadDeletedBookmarkIds().union(bookmarkIds))
+        saveAllBookmarks(loadAllBookmarks().filter { !bookmarkIds.contains($0.id) })
+        return .success(())
     }
 
     // MARK: - Sync Metadata (Tombstones & Settings Timestamp)
