@@ -504,6 +504,10 @@ struct ContentView: View {
             onDeleteBook: { book in
                 let saved = repository.deleteBook(book.id)
                 reloadShelfState()
+                if case .failure(let error as DeletionNotRecordedError) = saved {
+                    importStatus = "沒有刪除「\(book.title)」：\(error.localizedDescription)"
+                    return
+                }
                 let autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true)
                 report(saved, autoSynced
                     ? "已刪除「\(book.title)」· 已於背景啟動雲端同步刪除"
@@ -512,6 +516,10 @@ struct ContentView: View {
             onBatchDeleteBooks: { ids in
                 let saved = repository.deleteBooks(ids)
                 reloadShelfState()
+                if case .failure(let error as DeletionNotRecordedError) = saved {
+                    importStatus = "沒有刪除這 \(ids.count) 本書：\(error.localizedDescription)"
+                    return
+                }
                 let autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true)
                 report(saved, autoSynced
                     ? "已刪除 \(ids.count) 本書 · 已於背景啟動雲端同步刪除"
@@ -561,6 +569,10 @@ struct ContentView: View {
             onDeleteFolder: { path, deleteBooksInside in
                 let saved = repository.deleteFolder(path, deleteBooksInside: deleteBooksInside)
                 reloadShelfState()
+                if case .failure(let error as DeletionNotRecordedError) = saved {
+                    importStatus = "沒有刪除資料夾「\(path)」及內部書籍：\(error.localizedDescription)"
+                    return
+                }
                 let autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true)
                 let baseMsg = deleteBooksInside
                     ? "已刪除資料夾「\(path)」及內部書籍"

@@ -1,9 +1,11 @@
 package com.inkflow.reader.extensions
 
 import com.inkflow.reader.data.AppRepository
+import com.inkflow.reader.data.BooksNotDeletedException
 import com.inkflow.reader.data.DesktopPaths
 import com.inkflow.reader.data.SafeJsonFile
 import com.inkflow.reader.data.StorageHealth
+import com.inkflow.reader.data.StoragePausedException
 import com.inkflow.reader.model.BookContentType
 import com.inkflow.reader.model.BookFormat
 import com.inkflow.reader.model.BookItem
@@ -92,18 +94,35 @@ class OnlineLibraryRepository private constructor(private val stateFile: File) {
         if (!isWritePaused) writeToDiskLocked()
     }
 
-    /** Only [replaceSyncedState] checks the result; a change made in the app stays in memory until the next save. */
+    /**
+     * Only [replaceSyncedState] checks the result; a change made in the app stays in memory until the next save.
+     * Deletions use [saveDeletionLocked] instead.
+     */
     private fun saveToDiskLocked(): Result<Unit> {
         retryIfPausedLocked()
         return writeToDiskLocked()
     }
 
-    private fun writeToDiskLocked(): Result<Unit> = runCatching {
+    private fun writeToDiskLocked(
+        works: Map<String, OnlineWorkRecord> = _worksFlow.value,
+        deletedKeys: Set<String> = deletedWorkKeys,
+    ): Result<Unit> = runCatching {
         val payload = OnlineLibraryDiskState(
-            works = _worksFlow.value.values.sortedBy { it.workKey },
-            deletedWorkKeys = deletedWorkKeys,
+            works = works.values.sortedBy { it.workKey },
+            deletedWorkKeys = deletedKeys,
         )
         SafeJsonFile.write(stateFile, json.encodeToString(payload))
+    }
+
+    /** Takes [removed] off the shelf only if that is saved, or they would be back after the next start. */
+    private fun saveDeletionLocked(removed: List<OnlineWorkRecord>): Result<Unit> {
+        if (isWritePaused) return Result.failure(StoragePausedException())
+        val works = _worksFlow.value + removed.associateBy { it.workKey }
+        val deletedKeys = deletedWorkKeys + removed.map { it.syncKey }
+        return writeToDiskLocked(works, deletedKeys).onSuccess {
+            _worksFlow.value = works
+            deletedWorkKeys = deletedKeys
+        }
     }
 
     /** Runs [block] under the library lock. Take this before AppRepository's file lock, never after. */
@@ -136,6 +155,7 @@ class OnlineLibraryRepository private constructor(private val stateFile: File) {
         work
     }
 
+    /** Throws [BooksNotDeletedException] if the work stays on the shelf because its removal cannot be saved. */
     fun setInShelf(
         work: OnlineWorkRecord,
         inShelf: Boolean,
@@ -153,15 +173,14 @@ class OnlineLibraryRepository private constructor(private val stateFile: File) {
             addedTime = if (inShelf && !work.inShelf) now else work.addedTime,
             lastReadTime = maxOf(work.lastReadTime, now),
         )
-        val nextMap = _worksFlow.value.toMutableMap()
-        nextMap[updated.workKey] = updated
         if (inShelf) {
             deletedWorkKeys = deletedWorkKeys - updated.syncKey
+            _worksFlow.value = _worksFlow.value + (updated.workKey to updated)
+            saveToDiskLocked()
         } else {
-            deletedWorkKeys = deletedWorkKeys + updated.syncKey
+            retryIfPausedLocked()
+            saveDeletionLocked(listOf(updated)).onFailure { throw BooksNotDeletedException(1, 0, it) }
         }
-        _worksFlow.value = nextMap
-        saveToDiskLocked()
 
         if (inShelf && coverBytes != null && coverBytes.isNotEmpty()) {
             runCatching {
@@ -241,20 +260,15 @@ class OnlineLibraryRepository private constructor(private val stateFile: File) {
         updated
     }
 
-    fun handleShelfBooksDeleted(deletedBookIds: Set<String>) = synchronized(lock) {
-        if (deletedBookIds.isEmpty()) return
-        var changed = false
-        val nextMap = _worksFlow.value.mapValues { (_, work) ->
-            if (work.bookId in deletedBookIds && work.inShelf) {
-                changed = true
-                deletedWorkKeys = deletedWorkKeys + work.syncKey
-                work.copy(inShelf = false, folderPath = "", lastReadTime = System.currentTimeMillis())
-            } else work
-        }
-        if (changed) {
-            _worksFlow.value = nextMap
-            saveToDiskLocked()
-        }
+    /** Changes nothing if it fails. */
+    fun handleShelfBooksDeleted(deletedBookIds: Set<String>): Result<Unit> = synchronized(lock) {
+        if (deletedBookIds.isEmpty()) return Result.success(Unit)
+        retryIfPausedLocked()
+        val now = System.currentTimeMillis()
+        val removed = _worksFlow.value.values
+            .filter { it.bookId in deletedBookIds && it.inShelf }
+            .map { it.copy(inShelf = false, folderPath = "", lastReadTime = now) }
+        if (removed.isEmpty() && !isWritePaused) Result.success(Unit) else saveDeletionLocked(removed)
     }
 
     fun handleShelfBookTagsUpdated(bookIds: Set<String>, appRepository: AppRepository) = synchronized(lock) {
