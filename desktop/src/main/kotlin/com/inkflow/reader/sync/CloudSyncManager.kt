@@ -27,6 +27,8 @@ import java.util.zip.ZipOutputStream
 
 class CloudSyncManager(
     private val repository: AppRepository,
+    /** Only tests replace it. */
+    private val onlineCoverFetcher: (suspend (sourceId: String, url: String) -> ByteArray?)? = null,
     private val clientFactory: ((CloudSyncConfig, (CloudSyncConfig) -> Unit) -> CloudStorageClient)? = null,
 ) {
 
@@ -97,7 +99,7 @@ class CloudSyncManager(
     ): Result<BookItem> = withCloudLibrary(config, onConfigUpdated) { client, library ->
         val entry = library.require(book)
         val downloaded = if (entry.record != null) {
-            downloadBook(client, entry.record).getOrThrow()
+            downloadBook(client, entry.record).getOrThrow()?.book
         } else {
             downloadUnrecordedBook(client, entry.book)
         } ?: throw IllegalStateException("雲端沒有這本書的書檔")
@@ -244,7 +246,7 @@ class CloudSyncManager(
             isRead = false,
             hasStartedReading = false
         )
-        val downloaded = downloadBook(client, record, recorded = false).getOrThrow() ?: return null
+        val downloaded = downloadBook(client, record, recorded = false).getOrThrow()?.book ?: return null
         val now = repository.resolveImportTimestampAndPruneTombstones(
             id = downloaded.id,
             contentHash = downloaded.contentHash,
@@ -274,6 +276,24 @@ class CloudSyncManager(
         true
     }
 
+    /** The book can be read without its cover, so a cover that cannot be written does not undo the download. */
+    private class DownloadedBook(val book: BookItem, val coverError: Throwable?)
+
+    /** Replaces the whole file or nothing. A cut off cover would look like a complete one and never be fetched again. */
+    private fun saveCover(bookId: String, bytes: ByteArray): Result<File> = runCatching {
+        val coverFile = File(repository.getCoversDir(), "$bookId.img")
+        val tmpFile = File("${coverFile.path}.tmp")
+        try {
+            tmpFile.writeBytes(bytes)
+            Files.move(tmpFile.toPath(), coverFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            tmpFile.delete()
+        }
+        coverFile
+    }
+
+    private fun coverErrorMessage(title: String, error: Throwable) = "無法寫入「$title」的封面圖：${error.message}"
+
     /**
      * Downloads the file of [remote] and builds the shelf entry. null if the file is not in the cloud.
      * @param recorded false if [remote] was made up from a file name, so that the book file knows better
@@ -284,7 +304,7 @@ class CloudSyncManager(
         remote: RemoteBookRecord,
         recorded: Boolean = true,
         existingFile: File? = null
-    ): Result<BookItem?> {
+    ): Result<DownloadedBook?> {
         val ext = remote.ext.ifBlank { remote.format.name.lowercase() }
         val remoteFileName = remote.remoteFileName.ifBlank { "${remote.id}.$ext" }
         val destFile = existingFile ?: File(repository.getBooksDir(), "${remote.id}.$ext")
@@ -309,38 +329,31 @@ class CloudSyncManager(
             BookParser.parseMetadataAndCover(destFile, remote.format, remote.title.ifBlank { remote.sourceFileName })
         }.getOrNull()
 
-        var coverPath: String? = null
-        val coverBytes = parsed?.coverBytes
-        if (coverBytes != null && coverBytes.isNotEmpty()) {
-            val coverFile = File(repository.getCoversDir(), "${remote.id}.img")
-            coverFile.writeBytes(coverBytes)
-            coverPath = coverFile.absolutePath
-        }
+        val savedCover = parsed?.coverBytes?.takeIf { it.isNotEmpty() }?.let { saveCover(remote.id, it) }
 
-        return Result.success(
-            BookItem(
-                id = remote.id,
-                title = remote.title.ifBlank { parsed?.title ?: remote.sourceFileName },
-                author = remote.author.ifBlank { parsed?.author ?: "未知作者" },
-                format = remote.format,
-                contentType = if (recorded) remote.contentType else parsed?.contentType ?: remote.contentType,
-                localPath = destFile.absolutePath,
-                coverPath = coverPath,
-                tags = remote.tags,
-                folderPath = remote.folderPath,
-                lastChapterIndex = remote.lastChapterIndex,
-                lastCharOffset = remote.lastCharOffset,
-                lastPageIndex = remote.lastPageIndex,
-                lastReadTime = remote.lastReadTime,
-                addedTime = remote.addedTime,
-                sourceFileName = remote.sourceFileName,
-                fileSizeBytes = destFile.length(),
-                contentHash = remote.contentHash.ifBlank { repository.computeFastFingerprint(destFile) },
-                readingProgress = remote.readingProgress,
-                isRead = remote.isRead,
-                hasStartedReading = remote.hasStartedReading
-            )
+        val book = BookItem(
+            id = remote.id,
+            title = remote.title.ifBlank { parsed?.title ?: remote.sourceFileName },
+            author = remote.author.ifBlank { parsed?.author ?: "未知作者" },
+            format = remote.format,
+            contentType = if (recorded) remote.contentType else parsed?.contentType ?: remote.contentType,
+            localPath = destFile.absolutePath,
+            coverPath = savedCover?.getOrNull()?.absolutePath,
+            tags = remote.tags,
+            folderPath = remote.folderPath,
+            lastChapterIndex = remote.lastChapterIndex,
+            lastCharOffset = remote.lastCharOffset,
+            lastPageIndex = remote.lastPageIndex,
+            lastReadTime = remote.lastReadTime,
+            addedTime = remote.addedTime,
+            sourceFileName = remote.sourceFileName,
+            fileSizeBytes = destFile.length(),
+            contentHash = remote.contentHash.ifBlank { repository.computeFastFingerprint(destFile) },
+            readingProgress = remote.readingProgress,
+            isRead = remote.isRead,
+            hasStartedReading = remote.hasStartedReading
         )
+        return Result.success(DownloadedBook(book, savedCover?.exceptionOrNull()))
     }
 
     suspend fun syncNow(
@@ -383,6 +396,7 @@ class CloudSyncManager(
                 onProgress("正在掃描本機書架與計算書籍指紋…")
                 val onlineRepo = OnlineLibraryRepository.getInstance()
                 val extManager = ExtensionManager.getInstance()
+                val fetchOnlineCover = onlineCoverFetcher ?: extManager::fetchImageBytesForUrl
                 val baseSnapshot = repository.readSyncSnapshot(onlineRepo)
                 val localBooks = baseSnapshot.books
                     .map { book ->
@@ -565,9 +579,10 @@ class CloudSyncManager(
                         .onFailure { errors.add("重新下載「${bookItem.title}」失敗：${it.message}") }
                         .getOrNull() ?: continue
                     mergedBooks[mergedBooks.indexOfFirst { it.id == bookItem.id }] = bookItem.copy(
-                        fileSizeBytes = repaired.fileSizeBytes,
-                        coverPath = repaired.coverPath ?: bookItem.coverPath
+                        fileSizeBytes = repaired.book.fileSizeBytes,
+                        coverPath = repaired.book.coverPath ?: bookItem.coverPath
                     )
+                    repaired.coverError?.let { errors.add(coverErrorMessage(bookItem.title, it)) }
                     // Holds pages of the incomplete file.
                     runCatching { File(repository.getCacheDir(), "cbr_cache/${bookItem.id}").deleteRecursively() }
                     downloadedBooks++
@@ -585,10 +600,11 @@ class CloudSyncManager(
                     onProgress("正在從雲端下載 (${dlIdx + 1} / $totalDownloads)：${remote.title}…")
                     val dlRes = downloadBook(client, remote)
                     dlRes.onFailure { errors.add("下載「${remote.title}」失敗：${it.message}") }
-                    val newLocal = dlRes.getOrNull()
-                    if (newLocal != null) {
-                        mergedBooks.add(newLocal)
+                    val downloaded = dlRes.getOrNull()
+                    if (downloaded != null) {
+                        mergedBooks.add(downloaded.book)
                         downloadedBooks++
+                        downloaded.coverError?.let { errors.add(coverErrorMessage(downloaded.book.title, it)) }
                     } else {
                         // Not in the cloud (e.g. the other device disabled syncBookFiles) or not downloaded: keep its record.
                         preservedRemoteOnlyRecords.add(remote)
@@ -700,9 +716,9 @@ class CloudSyncManager(
                     if (ow.inShelf && !ow.thumbnailUrl.isNullOrBlank()) {
                         val coverFile = File(repository.getCoversDir(), "${ow.bookId}.img")
                         if (!coverFile.exists() || coverFile.length() == 0L) {
-                            val bytes = extManager.fetchImageBytesForUrl(ow.sourceId, ow.thumbnailUrl)
+                            val bytes = fetchOnlineCover(ow.sourceId, ow.thumbnailUrl)
                             if (bytes != null && bytes.isNotEmpty()) {
-                                runCatching { coverFile.writeBytes(bytes) }
+                                saveCover(ow.bookId, bytes).onFailure { errors.add(coverErrorMessage(ow.title, it)) }
                             }
                         }
                     }
