@@ -14,8 +14,11 @@ import com.inkflow.reader.sync.CloudProviderType
 import com.inkflow.reader.sync.CloudSyncConfig
 import com.inkflow.reader.sync.DeletedBookTombstone
 import com.inkflow.reader.sync.GoogleDriveConfig
+import com.inkflow.reader.sync.LocalSyncSnapshot
 import com.inkflow.reader.sync.OneDriveConfig
+import com.inkflow.reader.sync.SyncCommitAbortedException
 import com.inkflow.reader.sync.WebDavConfig
+import com.inkflow.reader.sync.mergeForCommit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -31,6 +34,13 @@ class AppRepository(private val context: Context) {
     companion object {
         private val ioLock = Any()
     }
+
+    /**
+     * Holds both locks for a change that touches the shelf and the online library.
+     * The order is always online library lock, then [ioLock]; the reverse can deadlock.
+     */
+    private fun <T> withShelfLock(block: () -> T): T =
+        OnlineLibraryRepository.getInstance(context).withLibraryLock { synchronized(ioLock, block) }
 
     private val booksDir = File(context.filesDir, "books").apply { mkdirs() }
     private val coversDir = File(context.filesDir, "covers").apply { mkdirs() }
@@ -508,8 +518,7 @@ class AppRepository(private val context: Context) {
             val info = BookParser.inspectEpubComic(File(book.localPath), book.title)
             if (info.isComic) {
                 val updatedBook = book.copy(contentType = BookContentType.COMIC)
-                val updatedList = loadBooks().map { if (it.id == book.id) updatedBook else it }
-                saveBooks(updatedList)
+                updateBookContentType(book.id, BookContentType.COMIC)
                 return@withContext updatedBook
             }
         }
@@ -530,7 +539,7 @@ class AppRepository(private val context: Context) {
      */
     fun deleteBooks(bookIds: Set<String>) {
         if (bookIds.isEmpty()) return
-        deleteBooks(bookIds, folder = null)
+        withShelfLock { deleteBooks(bookIds, folder = null) }
     }
 
     /** [folder] is deleted together with [bookIds], which are the books inside it. */
@@ -710,32 +719,34 @@ class AppRepository(private val context: Context) {
 
     fun setBooksReadStatus(bookIds: Set<String>, isRead: Boolean) {
         if (bookIds.isEmpty()) return
-        val now = System.currentTimeMillis()
-        val updated = loadBooks().map { book ->
-            if (book.id in bookIds) {
-                if (isRead) {
-                    book.copy(
-                        isRead = true,
-                        hasStartedReading = true,
-                        readingProgress = 1f,
-                        lastReadTime = now
-                    )
-                } else {
-                    book.copy(
-                        isRead = false,
-                        hasStartedReading = false,
-                        readingProgress = 0f,
-                        lastChapterIndex = 0,
-                        lastCharOffset = 0,
-                        lastPageIndex = 0,
-                        lastReadTime = now
-                    )
-                }
-            } else book
+        withShelfLock {
+            val now = System.currentTimeMillis()
+            val updated = loadBooks().map { book ->
+                if (book.id in bookIds) {
+                    if (isRead) {
+                        book.copy(
+                            isRead = true,
+                            hasStartedReading = true,
+                            readingProgress = 1f,
+                            lastReadTime = now
+                        )
+                    } else {
+                        book.copy(
+                            isRead = false,
+                            hasStartedReading = false,
+                            readingProgress = 0f,
+                            lastChapterIndex = 0,
+                            lastCharOffset = 0,
+                            lastPageIndex = 0,
+                            lastReadTime = now
+                        )
+                    }
+                } else book
+            }
+            saveBooks(updated)
+            com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(context)
+                .handleShelfBookReadStatusUpdated(bookIds, isRead)
         }
-        saveBooks(updated)
-        com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(context)
-            .handleShelfBookReadStatusUpdated(bookIds, isRead)
     }
 
     /**
@@ -775,43 +786,51 @@ class AppRepository(private val context: Context) {
     fun updateBookTags(bookId: String, newTags: List<String>) {
         val clean = sanitizeTags(newTags)
         val now = System.currentTimeMillis()
-        val updated = loadBooks().map { book ->
-            if (book.id == bookId) book.copy(tags = clean, lastReadTime = now) else book
+        withShelfLock {
+            val updated = loadBooks().map { book ->
+                if (book.id == bookId) book.copy(tags = clean, lastReadTime = now) else book
+            }
+            saveBooks(updated)
+            com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(context)
+                .handleShelfBookTagsUpdated(setOf(bookId), this)
         }
-        saveBooks(updated)
-        com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(context)
-            .handleShelfBookTagsUpdated(setOf(bookId), this)
     }
 
     fun addTagsToBooks(bookIds: Set<String>, tagsToAdd: Collection<String>) {
         val clean = sanitizeTags(tagsToAdd)
         if (bookIds.isEmpty() || clean.isEmpty()) return
         val now = System.currentTimeMillis()
-        val updated = loadBooks().map { book ->
-            if (book.id in bookIds) book.copy(tags = sanitizeTags(book.tags + clean), lastReadTime = now) else book
+        withShelfLock {
+            val updated = loadBooks().map { book ->
+                if (book.id in bookIds) book.copy(tags = sanitizeTags(book.tags + clean), lastReadTime = now) else book
+            }
+            saveBooks(updated)
+            com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(context)
+                .handleShelfBookTagsUpdated(bookIds, this)
         }
-        saveBooks(updated)
-        com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(context)
-            .handleShelfBookTagsUpdated(bookIds, this)
     }
 
     fun removeTagsFromBooks(bookIds: Set<String>, tagsToRemove: Collection<String>) {
         val removeSet = sanitizeTags(tagsToRemove).toSet()
         if (bookIds.isEmpty() || removeSet.isEmpty()) return
         val now = System.currentTimeMillis()
-        val updated = loadBooks().map { book ->
-            if (book.id in bookIds) book.copy(tags = book.tags.filterNot { it in removeSet }, lastReadTime = now) else book
+        withShelfLock {
+            val updated = loadBooks().map { book ->
+                if (book.id in bookIds) book.copy(tags = book.tags.filterNot { it in removeSet }, lastReadTime = now) else book
+            }
+            saveBooks(updated)
+            com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(context)
+                .handleShelfBookTagsUpdated(bookIds, this)
         }
-        saveBooks(updated)
-        com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(context)
-            .handleShelfBookTagsUpdated(bookIds, this)
     }
 
     fun updateBookContentType(bookId: String, newType: BookContentType) {
-        val updated = loadBooks().map { book ->
-            if (book.id == bookId) book.copy(contentType = newType) else book
+        synchronized(ioLock) {
+            val updated = loadBooks().map { book ->
+                if (book.id == bookId) book.copy(contentType = newType) else book
+            }
+            saveBooks(updated)
         }
-        saveBooks(updated)
     }
 
     // ---------------- Bookshelf Multi-Level Folders ----------------
@@ -914,16 +933,18 @@ class AppRepository(private val context: Context) {
             registerFolders(listOf(normTarget))
         }
         val now = System.currentTimeMillis()
-        val updated = loadBooks().map { book ->
-            if (book.id in bookIds) {
-                book.copy(folderPath = normTarget, lastReadTime = now)
-            } else {
-                book
+        withShelfLock {
+            val updated = loadBooks().map { book ->
+                if (book.id in bookIds) {
+                    book.copy(folderPath = normTarget, lastReadTime = now)
+                } else {
+                    book
+                }
             }
+            saveBooks(updated)
+            com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(context)
+                .handleShelfBookFoldersUpdated(bookIds, this)
         }
-        saveBooks(updated)
-        com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(context)
-            .handleShelfBookFoldersUpdated(bookIds, this)
     }
 
     fun renameFolder(oldFolderPath: String, newSegmentName: String): String {
@@ -957,57 +978,61 @@ class AppRepository(private val context: Context) {
             rewriteFolderPrefixInternal(oldNorm, parentNorm)
             return
         }
-        val booksInside = loadBooks().filter { FolderPaths.isInsideOrEqual(it.folderPath, oldNorm) }
-        deleteBooks(booksInside.map { it.id }.toSet(), folder = oldNorm)
+        withShelfLock {
+            val booksInside = loadBooks().filter { FolderPaths.isInsideOrEqual(it.folderPath, oldNorm) }
+            deleteBooks(booksInside.map { it.id }.toSet(), folder = oldNorm)
+        }
     }
 
     private fun rewriteFolderPrefixInternal(oldNorm: String, newNorm: String) {
-        val now = System.currentTimeMillis()
-        val currentBooks = loadBooks()
-        val affectedBookIds = mutableSetOf<String>()
-        val updatedBooks = currentBooks.map { book ->
-            if (FolderPaths.isInsideOrEqual(book.folderPath, oldNorm)) {
-                affectedBookIds.add(book.id)
-                book.copy(
-                    folderPath = FolderPaths.rewritePrefix(book.folderPath, oldNorm, newNorm),
-                    lastReadTime = now
-                )
-            } else {
-                book
+        withShelfLock {
+            val now = System.currentTimeMillis()
+            val currentBooks = loadBooks()
+            val affectedBookIds = mutableSetOf<String>()
+            val updatedBooks = currentBooks.map { book ->
+                if (FolderPaths.isInsideOrEqual(book.folderPath, oldNorm)) {
+                    affectedBookIds.add(book.id)
+                    book.copy(
+                        folderPath = FolderPaths.rewritePrefix(book.folderPath, oldNorm, newNorm),
+                        lastReadTime = now
+                    )
+                } else {
+                    book
+                }
             }
-        }
-        if (affectedBookIds.isNotEmpty()) {
-            saveBooks(updatedBooks)
-            com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(context)
-                .handleShelfBookFoldersUpdated(affectedBookIds, this)
-        }
-
-        synchronized(ioLock) {
-            val saved = loadSavedFolderTimestamps().toMutableMap()
-            val deleted = loadDeletedFolderTimestamps().toMutableMap()
-            val previousSubtree = (
-                saved.keys +
-                    currentBooks.flatMap { FolderPaths.ancestorsAndSelf(it.folderPath) } +
-                    listOf(oldNorm)
-                ).filter { FolderPaths.isInsideOrEqual(it, oldNorm) }.distinct()
-
-            for (f in previousSubtree) {
-                saved.remove(f)
-                deleted[f] = now
+            if (affectedBookIds.isNotEmpty()) {
+                saveBooks(updatedBooks)
+                com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(context)
+                    .handleShelfBookFoldersUpdated(affectedBookIds, this)
             }
-            for (f in previousSubtree) {
-                val rewritten = FolderPaths.rewritePrefix(f, oldNorm, newNorm)
-                for (anc in FolderPaths.ancestorsAndSelf(rewritten)) {
+
+            synchronized(ioLock) {
+                val saved = loadSavedFolderTimestamps().toMutableMap()
+                val deleted = loadDeletedFolderTimestamps().toMutableMap()
+                val previousSubtree = (
+                    saved.keys +
+                        currentBooks.flatMap { FolderPaths.ancestorsAndSelf(it.folderPath) } +
+                        listOf(oldNorm)
+                    ).filter { FolderPaths.isInsideOrEqual(it, oldNorm) }.distinct()
+
+                for (f in previousSubtree) {
+                    saved.remove(f)
+                    deleted[f] = now
+                }
+                for (f in previousSubtree) {
+                    val rewritten = FolderPaths.rewritePrefix(f, oldNorm, newNorm)
+                    for (anc in FolderPaths.ancestorsAndSelf(rewritten)) {
+                        saved[anc] = now + 1L
+                        deleted.remove(anc)
+                    }
+                }
+                for (anc in FolderPaths.ancestorsAndSelf(newNorm)) {
                     saved[anc] = now + 1L
                     deleted.remove(anc)
                 }
+                saveSavedFolderTimestamps(saved)
+                saveDeletedFolderTimestamps(deleted)
             }
-            for (anc in FolderPaths.ancestorsAndSelf(newNorm)) {
-                saved[anc] = now + 1L
-                deleted.remove(anc)
-            }
-            saveSavedFolderTimestamps(saved)
-            saveDeletedFolderTimestamps(deleted)
         }
     }
 
@@ -1245,6 +1270,59 @@ class AppRepository(private val context: Context) {
         val meta = loadSyncMetaJson()
         meta.put("settingsUpdatedAtMs", ts)
         saveSyncMetaJson(meta)
+    }
+
+    // ---------------- Sync Snapshot & Commit ----------------
+
+    /** Reads everything a sync works on in one consistent step. */
+    fun readSyncSnapshot(onlineRepo: OnlineLibraryRepository): LocalSyncSnapshot = onlineRepo.withLibraryLock {
+        synchronized(ioLock) {
+            LocalSyncSnapshot(
+                books = loadBooks().filter { it.format != BookFormat.ONLINE },
+                deletedBooks = loadDeletedBookTombstones(),
+                bookmarks = loadAllBookmarksPublic(),
+                deletedBookmarkIds = loadDeletedBookmarkIds(),
+                savedFolders = loadSavedFolderTimestamps(),
+                deletedFolders = loadDeletedFolderTimestamps(),
+                onlineWorks = onlineRepo.getAllWorks(),
+                deletedOnlineKeys = onlineRepo.getDeletedWorkKeys(),
+                replacementCount = replacementCount(onlineRepo),
+            ).also { requireStateReadable(onlineRepo) }
+        }
+    }
+
+    private fun replacementCount(onlineRepo: OnlineLibraryRepository): Int =
+        listOf(booksJsonFile, bookmarksJsonFile, syncMetaFile).sumOf(SafeJsonFile::replacementCount) +
+            onlineRepo.replacementCount
+
+    /**
+     * Writes a sync result without losing local changes made since [base] was read.
+     * Returns what was written, which is also what must go to the cloud.
+     */
+    fun commitSyncResult(
+        base: LocalSyncSnapshot,
+        synced: LocalSyncSnapshot,
+        bookIdRemap: Map<String, String>,
+        onlineRepo: OnlineLibraryRepository,
+    ): LocalSyncSnapshot = onlineRepo.withLibraryLock {
+        synchronized(ioLock) {
+            val current = readSyncSnapshot(onlineRepo)
+            if (current.replacementCount != base.replacementCount) {
+                // Older values from a backup would look like local changes and overwrite newer cloud data.
+                throw SyncCommitAbortedException("同步期間本機資料檔損壞並已處理；已中止同步，請再同步一次")
+            }
+            val merged = mergeForCommit(base, synced, current, bookIdRemap)
+            saveSavedFolderTimestamps(merged.savedFolders)
+            saveDeletedFolderTimestamps(merged.deletedFolders)
+            // Tombstones before the shelf: an interruption in between must not bring deleted books back.
+            saveDeletedBookTombstones(merged.deletedBooks)
+            // Keep the online entries so replaceSyncedState can carry over their last position.
+            saveBooks(loadBooks().filter { it.format == BookFormat.ONLINE } + merged.books)
+            onlineRepo.replaceSyncedState(merged.onlineWorks, merged.deletedOnlineKeys, this)
+            saveAllBookmarksPublic(merged.bookmarks)
+            saveDeletedBookmarkIds(merged.deletedBookmarkIds)
+            merged
+        }
     }
 
     // ---------------- Cloud Sync Config ----------------
