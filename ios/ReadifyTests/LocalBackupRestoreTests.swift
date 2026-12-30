@@ -3,6 +3,7 @@ import XCTest
 
 /// Restoring a local backup when this device cannot save all of it.
 /// The backup holds book A with a cover, a bookmark, a folder and larger text. This device has only "local".
+/// Also restoring while the user, or a sync, changes something.
 @MainActor
 final class LocalBackupRestoreTests: XCTestCase {
     private let repo = AppRepository.shared
@@ -28,6 +29,8 @@ final class LocalBackupRestoreTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        URLProtocol.unregisterClass(CoverRequest.self)
+        CoverRequest.onRequest = {}
         clear()
         repo.saveSettings(originalSettings)
         try? FileManager.default.removeItem(at: url("device_settings_profiles.json"))
@@ -72,7 +75,7 @@ final class LocalBackupRestoreTests: XCTestCase {
         repo.saveSavedFolderTimestamps([:])
         repo.saveDeletedFolderTimestamps([:])
         OnlineLibraryStore.shared.replaceSyncedState(mergedWorks: [], mergedDeletedSyncKeys: [], repository: repo)
-        for id in ["A", "local"] { try? FileManager.default.removeItem(at: bookURL(id)) }
+        for id in ["A", "local", "shared", "new"] { try? FileManager.default.removeItem(at: bookURL(id)) }
         try? FileManager.default.removeItem(at: coverURL)
     }
 
@@ -218,4 +221,215 @@ final class LocalBackupRestoreTests: XCTestCase {
             XCTAssertEqual(Set(repo.loadAllBookmarks().map(\.bookId)), ["A"], file)
         }
     }
+
+    // MARK: - Changes made while a backup is being restored
+
+    /// When the user makes the change: before the file of book A is restored, or while the restore waits for the cover
+    /// of an online work, which is the last thing it waits for.
+    private enum Moment: CaseIterable { case bookFile, cover }
+
+    private let work = OnlineWorkRecord(
+        sourceId: "1", sourceName: "來源", workUrl: "/work", title: "線上作品", thumbnailUrl: "https://cover.test/1.jpg"
+    )
+
+    /// The backup also has "shared", in a folder, and an online work. This device has both as well, but not A.
+    private func resetWithSharedBooks() async throws {
+        clear()
+        try addBook("A", content: text("A"))
+        try addSharedBooks()
+        backup = try await manager.exportLocalBackupZip(includeBookFiles: true, onProgress: { _ in }).0
+        clear()
+        try addBook("local", content: text("本機"))
+        try addSharedBooks()
+    }
+
+    private func addSharedBooks() throws {
+        try addBook("shared", content: text("共用"))
+        OnlineLibraryStore.shared.setInShelf(work: work, inShelf: true, repository: repo)
+        repo.moveBooksToFolder(["shared"], targetFolderPath: "共用")
+    }
+
+    private func restore(changing moment: Moment, _ change: @escaping @Sendable () -> Void) async throws {
+        let once = Once(change)
+        CoverRequest.onRequest = { if moment == .cover { once.run() } }
+        URLProtocol.registerClass(CoverRequest.self)
+        defer { URLProtocol.unregisterClass(CoverRequest.self) }
+        let summary = try await manager.importLocalBackupURL(backup) { message in
+            if moment == .bookFile && message.hasPrefix("正在還原書檔") { once.run() }
+        }
+        XCTAssertTrue(once.hasRun, "\(moment)")
+        XCTAssertTrue(summary.hasPrefix("備份還原完成"), "\(moment): \(summary)")
+        XCTAssertEqual(try? Data(contentsOf: XCTUnwrap(fileOfBook("A"))), text("A"), "\(moment)")
+        assertLocalBookKept("\(moment)")
+    }
+
+    private func book(_ id: String) -> BookItem? { repo.loadBooks().first { $0.id == id } }
+    private func fileOfBook(_ id: String) -> URL? { book(id).map { repo.resolveBookFileURL($0) } }
+    private func bookmarkIds() -> Set<String> { Set(repo.loadAllBookmarks().map(\.id)) }
+
+    func testReadingDuringARestoreIsKept() async throws {
+        let repo = self.repo
+        let work = self.work
+        for moment in Moment.allCases {
+            try await resetWithSharedBooks()
+            try await restore(changing: moment) {
+                repo.updateBookProgress(bookId: "shared", chapterIndex: 0, charOffset: 50, progressFraction: 0.5)
+                OnlineLibraryStore.shared.saveChapterProgress(
+                    workKey: work.workKey, chapterUrl: "/1", pageIndex: 3, pageCount: 10, repository: repo
+                )
+            }
+            XCTAssertEqual(book("shared")?.lastCharOffset, 50, "\(moment)")
+            XCTAssertEqual(book("shared")?.readingProgress, 0.5, "\(moment)")
+            XCTAssertEqual(
+                OnlineLibraryStore.shared.getWork(work.workKey)?.chapterProgress["/1"]?.lastPageRead, 3, "\(moment)"
+            )
+        }
+    }
+
+    func testBookmarksChangedDuringARestoreStayChanged() async throws {
+        let repo = self.repo
+        let new = BookmarkItem(
+            id: "mark-new", bookId: "shared", chapterIndex: 0, chapterTitle: "第一章", charOffset: 5, preview: "new"
+        )
+        for moment in Moment.allCases {
+            try await resetWithSharedBooks()
+            try await restore(changing: moment) {
+                repo.addBookmark(new)
+                repo.deleteBookmark("mark-shared")
+            }
+            XCTAssertEqual(bookmarkIds(), ["mark-A", "mark-local", "mark-new"], "\(moment)")
+        }
+    }
+
+    func testFoldersChangedDuringARestoreStayChanged() async throws {
+        let repo = self.repo
+        for moment in Moment.allCases {
+            try await resetWithSharedBooks()
+            try await restore(changing: moment) {
+                repo.moveBooksToFolder(["shared"], targetFolderPath: "新")
+                repo.createFolder("空")
+            }
+            XCTAssertEqual(book("shared")?.folderPath, "新", "\(moment)")
+            XCTAssertEqual(repo.loadSavedFolders(), ["共用", "新", "空"], "\(moment)")
+        }
+    }
+
+    func testBooksDeletedDuringARestoreStayDeleted() async throws {
+        let repo = self.repo
+        let workId = work.bookId
+        for moment in Moment.allCases {
+            try await resetWithSharedBooks()
+            try await restore(changing: moment) {
+                repo.deleteFolder("共用", deleteBooksInside: true)
+                repo.deleteBook(workId)
+            }
+            XCTAssertEqual(Set(repo.loadBooks().map(\.id)), ["A", "local"], "\(moment)")
+            XCTAssertEqual(repo.loadSavedFolders(), [], "\(moment)")
+            XCTAssertEqual(repo.loadDeletedBookTombstones().map(\.id), ["shared"], "\(moment)")
+            XCTAssertEqual(bookmarkIds(), ["mark-A", "mark-local"], "\(moment)")
+        }
+    }
+
+    private func importBook(_ content: Data) -> @Sendable () -> Void {
+        let repo = self.repo
+        let file = bookURL("new")
+        return {
+            try? content.write(to: file)
+            var book = BookItem(id: "new", title: "new", format: .TXT, localPath: "Books/new.txt")
+            book.contentHash = repo.computeFastFingerprint(fileURL: file)
+            repo.saveBooks([book] + repo.loadBooks())
+        }
+    }
+
+    func testABookImportedDuringARestoreIsKept() async throws {
+        for moment in Moment.allCases {
+            try await resetWithSharedBooks()
+            try await restore(changing: moment, importBook(text("new")))
+            XCTAssertEqual(try? Data(contentsOf: XCTUnwrap(fileOfBook("new"))), text("new"), "\(moment)")
+        }
+    }
+
+    /// It is on the shelf once, and the other file does not stay behind.
+    func testTheBookBeingRestoredCanBeImportedMeanwhile() async throws {
+        for moment in Moment.allCases {
+            try await resetWithSharedBooks()
+            try await restore(changing: moment, importBook(text("A")))
+            XCTAssertEqual(
+                Set(repo.loadBooks().map(\.id)), ["A", "local", "shared", work.bookId], "\(moment)"
+            )
+            let files = ["A", "new"].filter { FileManager.default.fileExists(atPath: bookURL($0).path) }
+            XCTAssertEqual(files.count, 1, "\(moment): \(files)")
+        }
+    }
+
+    /// Both read and save everything, so a sync has to wait until the restore has saved.
+    func testASyncStartedDuringARestoreWaitsForIt() async throws {
+        let repo = self.repo
+        let configBefore = repo.loadCloudSyncConfig()
+        defer { repo.saveCloudSyncConfig(configBefore) }
+        var config = CloudSyncConfig()
+        config.syncReaderSettings = false
+        config.syncExtensions = false
+        config.webDav.serverUrl = "https://dav.example.com"
+        let cloud = FakeCloud()
+        var shelfAtFirstCall: Set<String>?
+        cloud.onCall = { _, _ in
+            if shelfAtFirstCall == nil { shelfAtFirstCall = Set(repo.loadBooks().map(\.id)) }
+        }
+        let started = StartedSync()
+        _ = try await manager.importLocalBackupURL(backup) { [config] message in
+            guard message.hasPrefix("正在還原書檔") else { return }
+            started.sync = Task {
+                try await CloudSyncManager(repository: repo, clientFactory: { _ in cloud })
+                    .syncNow(config: config, onConfigUpdated: { _ in }, onProgress: { _ in })
+            }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        let report = try await XCTUnwrap(started.sync).value
+        XCTAssertEqual(report.errors, [])
+        XCTAssertEqual(shelfAtFirstCall, ["A", "local"])
+        XCTAssertEqual(Set(repo.loadBooks().map(\.id)), ["A", "local"])
+        XCTAssertEqual(Set(cloud.files.keys), ["sync_state.json", "books/A.txt", "books/local.txt"])
+    }
+}
+
+private final class StartedSync: @unchecked Sendable {
+    var sync: Task<SyncReport, Error>?
+}
+
+/// Runs `action` the first time only.
+private final class Once: @unchecked Sendable {
+    private let lock = NSLock()
+    private let action: @Sendable () -> Void
+    private var isDone = false
+
+    init(_ action: @escaping @Sendable () -> Void) { self.action = action }
+
+    var hasRun: Bool { lock.withLock { isDone } }
+
+    func run() {
+        let isFirst = lock.withLock { () -> Bool in
+            defer { isDone = true }
+            return !isDone
+        }
+        if isFirst { action() }
+    }
+}
+
+/// Answers requests for covers, which are not found.
+private final class CoverRequest: URLProtocol {
+    static var onRequest: () -> Void = {}
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "cover.test" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        Self.onRequest()
+        guard let url = request.url,
+              let response = HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil) else { return }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
