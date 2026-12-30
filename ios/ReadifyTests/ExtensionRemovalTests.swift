@@ -323,8 +323,7 @@ final class ExtensionRemovalTests: XCTestCase {
         }
     }
 
-    /// The runtime fails to uninstall what is already gone, and a removal that fails is no longer recorded. So a merge
-    /// must not do it first.
+    /// A merge leaves it to the user's own removal, which is still running.
     func testARemovalThatOutlastsAMergeStaysRecorded() async throws {
         for route in Route.allCases {
             for item in Item.allCases {

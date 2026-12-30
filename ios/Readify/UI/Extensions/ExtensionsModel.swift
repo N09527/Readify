@@ -60,6 +60,8 @@ final class ExtensionsModel: ObservableObject {
     private let extensionApksDir: URL
     private var pendingLocalImportURL: URL?
     private var recentFailedInstalls: [String: String] = [:]
+    private var isWritingPreferences = false
+    private var waitingToWritePreferences: [CheckedContinuation<Void, Never>] = []
 
     private convenience init() {
         self.init(
@@ -179,9 +181,25 @@ final class ExtensionsModel: ObservableObject {
 
     /// Changes a preference of a source in the runtime, and records when, for the next sync.
     func setSourcePreference(_ sourceId: String, index: Int, key: String?, value: JSONValue) async throws -> SourcePreferenceResult {
-        let result = try await client.setPreference(sourceId, index: index, key: key, value: value)
-        if result.accepted { recordSourcePreferencesChanged(sourceId: sourceId, preferences: result.preferences) }
-        return result
+        try await writingPreferences {
+            let result = try await client.setPreference(sourceId, index: index, key: key, value: value)
+            if result.accepted { recordSourcePreferencesChanged(sourceId: sourceId, preferences: result.preferences) }
+            return result
+        }
+    }
+
+    /// The runtime writes preferences concurrently, and a change by the user is recorded only once it answers. So the
+    /// changes by the user and those from a merge take turns, each including its record.
+    private func writingPreferences<Value>(_ write: () async throws -> Value) async rethrows -> Value {
+        if isWritingPreferences {
+            await withCheckedContinuation { waitingToWritePreferences.append($0) }
+        }
+        isWritingPreferences = true
+        defer {
+            // The next one takes over directly, so that nobody gets in between.
+            if waitingToWritePreferences.isEmpty { isWritingPreferences = false } else { waitingToWritePreferences.removeFirst().resume() }
+        }
+        return try await write()
     }
 
     private func recordSourcePreferencesChanged(sourceId: String, preferences: [SourcePreference]) {
@@ -470,7 +488,13 @@ final class ExtensionsModel: ObservableObject {
                     meta.uninstalledExtensions[pkg] = before.uninstalledExtensions[pkg]
                     meta.installedMeta[pkg] = before.installedMeta[pkg]
                 },
-                remove: { try await self.client.uninstall(pkg) }
+                remove: {
+                    do {
+                        try await self.client.uninstall(pkg)
+                    } catch let error as HostError where error.code == "NOT_INSTALLED" {
+                        // A sync that found the record was faster. It is gone, so the record has to stay.
+                    }
+                }
             )
             try? FileManager.default.removeItem(at: self.extensionApksDir.appendingPathComponent("\(pkg).apk"))
             _ = CloudSyncCoordinator.shared.enqueueAutoSyncIfConfigured(fullBookFiles: true)
@@ -610,11 +634,14 @@ final class ExtensionsModel: ObservableObject {
             }
             let liveSources = (try? await client.sources()) ?? sources
             for src in liveSources where src.isConfigurable {
+                let prefName = "source_\(src.id)"
+                let changedAt = loadMeta().sourcePrefTimestamps[prefName]
                 if let prefs = try? await client.preferences(src.id) {
                     let items = Self.extractImportItems(from: prefs)
                     if !items.isEmpty {
-                        let prefName = "source_\(src.id)"
                         updateMeta { meta in
+                            // Changed meanwhile. What was recorded then is newer than this answer.
+                            guard meta.sourcePrefTimestamps[prefName] == changedAt else { return }
                             meta.cachedSourcePrefs[prefName] = items
                             if meta.sourcePrefTimestamps[prefName] == nil {
                                 meta.sourcePrefTimestamps[prefName] = 1
@@ -966,7 +993,7 @@ final class ExtensionsModel: ObservableObject {
             let current = loadMeta()
             let delTs = current.deletedRepos[key] ?? 0
             let addTs = current.repoTimestamps[key] ?? 1
-            // What the user removes meanwhile is left to the user's own removal, which fails if the item is already gone.
+            // What the user removes meanwhile is left to the user's own removal.
             if delTs > addTs && delTs == meta.deletedRepos[key] {
                 try? await client.removeRepo(r.indexUrl)
                 change {
@@ -1076,7 +1103,12 @@ final class ExtensionsModel: ObservableObject {
 
         // 6. Import Source Preferences into JVM Host
         if !pendingPrefImports.isEmpty {
-            _ = try? await client.importPreferences(pendingPrefImports)
+            await writingPreferences {
+                // What the user has changed since the merge above is newer than what the cloud had.
+                let times = loadMeta().sourcePrefTimestamps
+                let imports = pendingPrefImports.filter { times[$0.sourceKey] == meta.sourcePrefTimestamps[$0.sourceKey] }
+                if !imports.isEmpty { _ = try? await client.importPreferences(imports) }
+            }
         }
 
         await reload()
