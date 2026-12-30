@@ -56,8 +56,9 @@ struct DeviceIdKeychain {
 }
 
 extension Result where Success == Void, Failure == Error {
+    /// The first failure of two saves that have both been tried.
     func and(_ other: Result<Void, Error>) -> Result<Void, Error> {
-        .success(())
+        flatMap { other }
     }
 }
 
@@ -811,7 +812,7 @@ final class AppRepository: @unchecked Sendable {
             saveDeletedBookmarkIds(loadDeletedBookmarkIds().union(removedBmIds))
         }
         saveAllBookmarks(allBm.filter { !bookIds.contains($0.bookId) })
-        return .success(()).and(onlineSaved)
+        return onlineSaved
     }
 
     func updateBookProgress(bookId: String, chapterIndex: Int, charOffset: Int, progressFraction: Float) {
@@ -974,7 +975,7 @@ final class AppRepository: @unchecked Sendable {
             copy.contentType = newType
             return copy
         }
-        return saveBooks(updated).and(.success(()))
+        return saveBooks(updated)
     }
 
     // MARK: - Bookshelf Multi-Level Folders
@@ -1265,7 +1266,7 @@ final class AppRepository: @unchecked Sendable {
     func addBookmark(_ bookmark: BookmarkItem) -> Result<Void, Error> {
         var list = loadAllBookmarks()
         list.insert(bookmark, at: 0)
-        return saveAllBookmarks(list).and(.success(()))
+        return saveAllBookmarks(list)
     }
 
     func deleteBookmark(_ bookmarkId: String) {
@@ -1576,7 +1577,7 @@ final class AppRepository: @unchecked Sendable {
         defer { ioLock.unlock() }
         let saved = writeSettings(settings)
         if case .success = saved { saveSettingsUpdatedAtMs(BookItem.nowMs()) }
-        return saved.and(.success(()))
+        return saved
     }
 
     @discardableResult

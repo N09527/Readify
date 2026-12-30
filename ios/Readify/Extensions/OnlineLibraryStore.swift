@@ -345,7 +345,7 @@ final class OnlineLibraryStore: @unchecked Sendable {
                 _ = CloudSyncCoordinator.shared.enqueueAutoSyncIfConfigured(fullBookFiles: true)
             }
         }
-        return (updated, saved.and(.success(())))
+        return (updated, saved)
     }
 
     @discardableResult
@@ -373,7 +373,7 @@ final class OnlineLibraryStore: @unchecked Sendable {
                 current.chapterProgress[$0.url]?.read == true
             }
             worksByKey[workKey] = current
-            return (current, saveLocked().and(.success(())))
+            return (current, saveLocked())
         }
         if let updated = result?.work {
             let chapterIdx = max(0, updated.chapters.firstIndex(where: { $0.url == chapterUrl }) ?? 0)
@@ -405,7 +405,7 @@ final class OnlineLibraryStore: @unchecked Sendable {
                 current.chapterProgress[$0.url]?.read == true
             }
             worksByKey[workKey] = current
-            return (current, saveLocked().and(.success(())))
+            return (current, saveLocked())
         }
         if let updated = result?.work {
             syncToBookshelf(updated, repository: repository)

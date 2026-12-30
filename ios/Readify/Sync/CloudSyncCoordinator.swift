@@ -39,7 +39,8 @@ final class CloudSyncCoordinator: ObservableObject {
 
     func startManualSync(config: CloudSyncConfig) {
         settingsDebounceTask?.cancel()
-        repository.saveCloudSyncConfig(config)
+        // A sync reads the stored configuration, so it would use the old one.
+        guard SaveNotice.shared.check(repository.saveCloudSyncConfig(config)) else { return }
         enqueueInternal(isManual: true, fullBookFiles: true, isSettingsOnly: false)
     }
 

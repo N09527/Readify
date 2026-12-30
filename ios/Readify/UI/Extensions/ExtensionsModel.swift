@@ -106,7 +106,7 @@ final class ExtensionsModel: ObservableObject {
     @discardableResult
     private func saveMeta(_ meta: ExtensionBackupMetaPayload) -> Result<Void, Error> {
         let saved = Result { try JSONEncoder().encode(meta).write(to: metaFileURL, options: .atomic) }
-        pinnedSourceIds = Self.computeEffectivePinnedIds(from: meta)
+        if case .success = saved { pinnedSourceIds = Self.computeEffectivePinnedIds(from: meta) }
         return saved
     }
 
@@ -166,7 +166,7 @@ final class ExtensionsModel: ObservableObject {
                 meta.pinnedSources[sourceId] = now
                 meta.unpinnedSources.removeValue(forKey: sourceId)
             }
-        }.and(.success(()))
+        }
     }
 
     func recordSourcePreferencesChanged(sourceId: String, preferences: [SourcePreference]) {
