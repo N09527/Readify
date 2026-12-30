@@ -35,10 +35,18 @@ final class CloudSyncManager {
     private let repository: AppRepository
     /// Lets tests supply a fake cloud; nil uses the configured provider.
     private let clientFactory: ((CloudSyncConfig) -> CloudStorageClient)?
+    /// Lets tests supply extensions with a fake runtime; nil uses the ones of the app.
+    private let testExtensions: ExtensionsModel?
+    @MainActor private var extensions: ExtensionsModel { testExtensions ?? .shared }
 
-    init(repository: AppRepository, clientFactory: ((CloudSyncConfig) -> CloudStorageClient)? = nil) {
+    init(
+        repository: AppRepository,
+        clientFactory: ((CloudSyncConfig) -> CloudStorageClient)? = nil,
+        extensions: ExtensionsModel? = nil
+    ) {
         self.repository = repository
         self.clientFactory = clientFactory
+        testExtensions = extensions
     }
 
     func createClient(
@@ -672,7 +680,7 @@ final class CloudSyncManager {
         if config.syncExtensions {
             let clientBox = UncheckedSendableClient(client: client)
             let allowPkgInstall = syncBookFilesOverride != false
-            let (mergedExt, extWarnings, extensionsSaved) = await ExtensionsModel.shared.mergeAndApplySyncedExtensionsDict(
+            let (mergedExt, extWarnings, extensionsSaved) = await extensions.mergeAndApplySyncedExtensionsDict(
                 remoteObj: mergedExtensionsObj,
                 allowAutoInstallPackages: allowPkgInstall,
                 downloadFallbackApk: { pkgName in
@@ -695,7 +703,7 @@ final class CloudSyncManager {
             try requireSaved(extensionsSaved, config: config, errors: errors + onlineCoverErrors.values)
 
             if effectiveSyncBookFiles && remoteListSucceeded {
-                let localApkMap = await ExtensionsModel.shared.getLocalExtensionApkFiles()
+                let localApkMap = await extensions.getLocalExtensionApkFiles()
                 for (pkg, apkURL) in localApkMap {
                     let remoteApkName = "\(Self.extApkCloudPrefix)\(pkg).apk"
                     // Versions differ in size, so a smaller file in the cloud is incomplete or another version. Either way
@@ -1767,7 +1775,7 @@ final class CloudSyncManager {
                 return book
             }
 
-        let extDict = await ExtensionsModel.shared.exportBackupDict()
+        let extDict = await extensions.exportBackupDict()
         let onlineWorks = OnlineLibraryStore.shared.getAllWorks()
         let stateObj = buildSyncStateJson(
             books: localBooks.map { toRemoteBookRecord($0) },
@@ -1803,7 +1811,7 @@ final class CloudSyncManager {
         }
 
         var packedExts = 0
-        let extApks = await ExtensionsModel.shared.getLocalExtensionApkFiles()
+        let extApks = await extensions.getLocalExtensionApkFiles()
         for (pkg, apkURL) in extApks {
             if fm.fileExists(atPath: apkURL.path) {
                 await onProgress("正在打包擴充套件：\(pkg)…")
@@ -2111,7 +2119,7 @@ final class CloudSyncManager {
 
         // Merge Extensions, Repos & Source Browse
         let extensionsBackup = backupJson["extensionsBackup"] as? [String: Any]
-        let (_, extWarnings, extensionsSaved) = await ExtensionsModel.shared.mergeAndApplySyncedExtensionsDict(
+        let (_, extWarnings, extensionsSaved) = await extensions.mergeAndApplySyncedExtensionsDict(
             remoteObj: extensionsBackup,
             allowAutoInstallPackages: true,
             downloadFallbackApk: { pkgName in
