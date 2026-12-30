@@ -2153,6 +2153,8 @@ final class CloudSyncManager {
             }
         }
 
+        await onProgress("正在合併備份與這台裝置的資料…")
+
         // The order matters if a save fails and the backup is restored again. Bookmarks come before the shelf: once a
         // book has the id from the backup, nothing tells which bookmarks had its old one. Deletion records go after the
         // shelf: a book is only made newer than its deletion while the record is there.
