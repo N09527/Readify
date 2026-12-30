@@ -815,7 +815,12 @@ final class UserActionWriteFailureTests: XCTestCase {
         try await syncedShelf(folder: "舊")
         putWorkOnShelf()
         repo.moveBooksToFolder([work.bookId], targetFolderPath: "舊")
-        try await blocking([Self.onlineLibrary]) { repo.deleteFolder("舊", deleteBooksInside: true) }
+        try await blocking([Self.onlineLibrary]) {
+            for result in [repo.deleteBook(work.bookId), repo.deleteFolder("舊", deleteBooksInside: true)] {
+                guard case .failure(let error) = result else { return XCTFail("not reported") }
+                XCTAssertTrue(error.localizedDescription.contains("線上書庫沒有存到"), error.localizedDescription)
+            }
+        }
         try await assertSyncs("folder")
         try reopenOnlineLibrary()
         XCTAssertEqual(shelfIds(), ["A", "keep", work.bookId])
