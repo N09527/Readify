@@ -1,7 +1,8 @@
 import XCTest
 @testable import Readify
 
-/// What is left on this device, and what the next sync makes of it, when something the user does cannot be saved.
+/// What is left on this device, and what the next sync makes of it, when something the user does cannot be saved, or is
+/// done while a sync is running.
 /// Actions tested with `assertNotSaved` report the failure; the other tests look at the shelf and the cloud instead.
 /// Tests named KnownDefect record what happens today, not what should happen; whoever fixes it has to change them.
 @MainActor
@@ -91,7 +92,7 @@ final class UserActionWriteFailureTests: XCTestCase {
         repo.saveDeletedFolderTimestamps([:])
         OnlineLibraryStore.shared.replaceSyncedState(mergedWorks: [], mergedDeletedSyncKeys: [], repository: repo)
         repo.saveCloudSyncConfig(CloudSyncConfig())
-        for id in ["A", "keep"] { try? FileManager.default.removeItem(at: bookURL(id)) }
+        for id in ["A", "keep", "new", "old"] { try? FileManager.default.removeItem(at: bookURL(id)) }
         cloud = FakeCloud()
     }
 
@@ -275,44 +276,218 @@ final class UserActionWriteFailureTests: XCTestCase {
         try assertBookAIsBack("reopened")
     }
 
-    /// Nor for this one: the sync saves what it read before the deletion.
-    func testKnownDefectABookDeletedDuringASyncComesBack() async throws {
-        try await syncedShelf()
-        let repo = self.repo
-        var isDeleted = false
-        cloud.onCall = { call, isDone in
-            guard isDone, !isDeleted, call == "downloadBytes sync_state.json" else { return }
-            isDeleted = true
-            repo.deleteBook("A")
+    // MARK: - Changes made while a sync is running
+
+    /// The answers of the cloud during a sync that transfers no book files. After the last one, the result has been saved.
+    private nonisolated static let answers = [
+        "ensureRootFolder", "downloadBytes sync_state.json", "listFiles books", "uploadBytes sync_state.json"
+    ]
+
+    /// One sync during which the user does `change`, as soon as the cloud has answered `call`.
+    private func syncs(_ call: String, during change: @escaping () -> Void) async throws {
+        var isChanged = false
+        cloud.onCall = { answered, isDone in
+            guard isDone, !isChanged, answered == call else { return }
+            isChanged = true
+            change()
         }
-        try await assertSyncs("during")
+        try await assertSyncs("during \(call)")
         cloud.onCall = { _, _ in }
-        XCTAssertTrue(isDeleted)
-        XCTAssertEqual(shelfIds(), ["keep"])
-        XCTAssertEqual(repo.loadDeletedBookTombstones(), [], "the sync has overwritten the deletion")
-        try await assertSyncs("after")
-        try assertBookAIsBack("after")
+        XCTAssertTrue(isChanged, call)
     }
 
-    /// The same with everything else a sync saves.
-    func testKnownDefectChangesMadeDuringASyncAreLost() async throws {
-        try await syncedShelf()
+    /// Changes the record of book A in the cloud, as another device would.
+    private func changeRecordOfBookA(_ changes: [String: Any]) throws {
+        var state = try record()
+        state["books"] = try XCTUnwrap(state["books"] as? [[String: Any]]).map { book in
+            book["id"] as? String == "A" ? book.merging(changes) { $1 } : book
+        }
+        cloud.files["sync_state.json"] = try JSONSerialization.data(withJSONObject: state)
+    }
+
+    /// Takes "keep" off this device without deleting it, so that the next sync downloads it.
+    private func forgetBookKeep() throws {
+        try FileManager.default.removeItem(at: bookURL("keep"))
+        repo.saveBooks(repo.loadBooks())
+        XCTAssertEqual(shelfIds(), ["A"])
+    }
+
+    func testABookDeletedDuringASyncStaysDeleted() async throws {
+        let repo = self.repo
+        for call in Self.answers {
+            try await syncedShelf()
+            try await syncs(call) { repo.deleteBook("A") }
+            XCTAssertEqual(shelfIds(), ["keep"], call)
+            XCTAssertEqual(bookmarkIds(), [], call)
+            XCTAssertEqual(repo.loadDeletedBookTombstones().map(\.id), ["A"], call)
+            for round in 1...2 {
+                try await assertSyncs("\(call) \(round)")
+                try assertBookAIsGoneEverywhere("\(call) \(round)")
+            }
+        }
+    }
+
+    func testABookmarkAddedDuringASyncIsKept() async throws {
         let repo = self.repo
         let new = bookmark("new")
-        var isChanged = false
-        cloud.onCall = { call, isDone in
-            guard isDone, !isChanged, call == "downloadBytes sync_state.json" else { return }
-            isChanged = true
-            repo.addBookmark(new)
-            repo.updateBookProgress(bookId: "A", chapterIndex: 0, charOffset: 50, progressFraction: 0.5)
-            repo.createFolder("新")
+        for call in Self.answers {
+            try await syncedShelf()
+            try await syncs(call) { repo.addBookmark(new) }
+            XCTAssertEqual(bookmarkIds(), ["mark", "new"], call)
+            try await assertSyncs(call)
+            XCTAssertEqual(bookmarkIds(), ["mark", "new"], call)
+            XCTAssertEqual(try recordedIds("bookmarks"), ["mark", "new"], call)
         }
-        try await assertSyncs("during")
-        cloud.onCall = { _, _ in }
-        XCTAssertTrue(isChanged)
-        XCTAssertEqual(bookmarkIds(), ["mark"])
-        XCTAssertEqual(book("A")?.readingProgress, 0)
-        XCTAssertEqual(repo.loadSavedFolders(), [])
+    }
+
+    func testABookmarkDeletedDuringASyncStaysDeleted() async throws {
+        let repo = self.repo
+        for call in Self.answers {
+            try await syncedShelf()
+            try await syncs(call) { repo.deleteBookmark("mark") }
+            XCTAssertEqual(bookmarkIds(), [], call)
+            try await assertSyncs(call)
+            XCTAssertEqual(bookmarkIds(), [], call)
+            XCTAssertEqual(try recordedIds("bookmarks"), [], call)
+        }
+    }
+
+    func testProgressMadeDuringASyncIsKept() async throws {
+        let repo = self.repo
+        for call in Self.answers {
+            try await syncedShelf()
+            // Another device has read less recently than the user does now.
+            try changeRecordOfBookA(["readingProgress": 0.2, "lastReadTime": 2000])
+            try await syncs(call) {
+                repo.updateBookProgress(bookId: "A", chapterIndex: 0, charOffset: 50, progressFraction: 0.5)
+            }
+            for round in 0...1 {
+                XCTAssertEqual(book("A")?.readingProgress, 0.5, "\(call) \(round)")
+                XCTAssertEqual(book("A")?.lastCharOffset, 50, "\(call) \(round)")
+                try await assertSyncs(call)
+            }
+            let recorded = try XCTUnwrap(record()["books"] as? [[String: Any]]).first { $0["id"] as? String == "A" }
+            XCTAssertEqual((recorded?["readingProgress"] as? NSNumber)?.floatValue, 0.5, call)
+        }
+    }
+
+    func testAFolderCreatedDuringASyncIsKept() async throws {
+        let repo = self.repo
+        for call in Self.answers {
+            try await syncedShelf()
+            try await syncs(call) { repo.createFolder("新") }
+            XCTAssertEqual(repo.loadSavedFolders(), ["新"], call)
+            try await assertSyncs(call)
+            XCTAssertEqual(repo.loadSavedFolders(), ["新"], call)
+            XCTAssertEqual(Set(try XCTUnwrap(record()["folderTimestamps"] as? [String: Any]).keys), ["新"], call)
+        }
+    }
+
+    func testAFolderRenamedDuringASyncStaysRenamed() async throws {
+        let repo = self.repo
+        for call in Self.answers {
+            try await syncedShelf(folder: "舊")
+            try await syncs(call) { repo.renameFolder(oldFolderPath: "舊", newSegmentName: "新") }
+            for round in 0...1 {
+                XCTAssertEqual(book("A")?.folderPath, "新", "\(call) \(round)")
+                XCTAssertEqual(repo.loadSavedFolders(), ["新"], "\(call) \(round)")
+                try await assertSyncs(call)
+            }
+        }
+    }
+
+    func testABookImportedDuringASyncIsKeptAndThenUploaded() async throws {
+        let repo = self.repo
+        for call in Self.answers {
+            try await syncedShelf()
+            let content = text("新書")
+            var new = BookItem(id: "new", title: "新書", format: .TXT, localPath: "Books/new.txt")
+            new.contentHash = repo.fingerprint(of: content)
+            let file = bookURL("new")
+            try await syncs(call) {
+                try? content.write(to: file)
+                repo.saveBooks([new] + repo.loadBooks())
+            }
+            XCTAssertEqual(shelfIds(), ["A", "keep", "new"], call)
+            try await assertSyncs(call)
+            XCTAssertEqual(shelfIds(), ["A", "keep", "new"], call)
+            XCTAssertEqual(cloud.files["books/new.txt"], content, call)
+        }
+    }
+
+    func testOnlineWorksChangedDuringASyncStayChanged() async throws {
+        let (repo, work) = (self.repo, self.work)
+        for call in Self.answers {
+            try await syncedShelf()
+            try await syncs(call) {
+                _ = OnlineLibraryStore.shared.setInShelf(work: work, inShelf: true, repository: repo)
+            }
+            XCTAssertTrue(shelfIds().contains(work.bookId), call)
+            try await assertSyncs(call)
+            XCTAssertTrue(shelfIds().contains(work.bookId), call)
+
+            try await syncs(call) { repo.deleteBook(work.bookId) }
+            XCTAssertFalse(shelfIds().contains(work.bookId), call)
+            try await assertSyncs(call)
+            XCTAssertFalse(shelfIds().contains(work.bookId), call)
+        }
+    }
+
+    /// What the sync brings from the cloud and what the user does meanwhile both count.
+    func testASyncStillAppliesTheCloudWhenTheUserChangesSomethingElse() async throws {
+        let repo = self.repo
+        try await syncedShelf()
+        try changeRecordOfBookA(["readingProgress": 0.7, "lastReadTime": 2000])
+        try forgetBookKeep()
+        let new = bookmark("new")
+        try await syncs("downloadFile books/keep.txt") { repo.addBookmark(new) }
+        XCTAssertEqual(shelfIds(), ["A", "keep"])
+        XCTAssertEqual(try Data(contentsOf: bookURL("keep")), text("keep"))
+        XCTAssertEqual(book("A")?.readingProgress, 0.7)
+        XCTAssertEqual(bookmarkIds(), ["mark", "new"])
+        XCTAssertEqual(try recordedIds("bookmarks"), ["mark", "new"])
+    }
+
+    func testABookDeletedWhileAnotherIsDownloadedStaysDeletedAndTheOtherArrives() async throws {
+        let repo = self.repo
+        try await syncedShelf()
+        try forgetBookKeep()
+        try await syncs("downloadFile books/keep.txt") { repo.deleteBook("A") }
+        for round in 0...1 {
+            try assertBookAIsGoneEverywhere("\(round)")
+            try await assertSyncs("\(round)")
+        }
+    }
+
+    /// The downloaded file must not stay behind without an entry on the shelf.
+    func testABookDeletedWhileItsFileIsRepairedLeavesNoFile() async throws {
+        let repo = self.repo
+        try await syncedShelf()
+        try text("A").prefix(100).write(to: bookURL("A"))
+        try await syncs("downloadFile books/A.txt") { repo.deleteBook("A") }
+        for round in 0...1 {
+            try assertBookAIsGoneEverywhere("\(round)")
+            try await assertSyncs("\(round)")
+        }
+    }
+
+    /// The sync gives this device's copy of a book the id it has in the cloud. The reader still uses the old one.
+    func testABookmarkAddedWhileItsBookGetsItsIdFromTheCloudIsKept() async throws {
+        let repo = self.repo
+        try await syncedShelf()
+        try FileManager.default.moveItem(at: bookURL("A"), to: bookURL("old"))
+        var old = try XCTUnwrap(repo.loadBooks().first)
+        old.id = "old"
+        old.localPath = "Books/old.txt"
+        old.sourceFileName = "A.txt"
+        old.contentHash = repo.fingerprint(of: text("A"))
+        repo.saveBooks([old] + repo.loadBooks())
+        var new = bookmark("new")
+        new.bookId = "old"
+        let added = new
+        try await syncs("listFiles books") { repo.addBookmark(added) }
+        XCTAssertEqual(shelfIds(), ["A", "keep"])
+        XCTAssertEqual(Set(repo.loadBookmarksForBook("A").map(\.id)), ["mark", "new"])
     }
 
     // MARK: - Bookmarks

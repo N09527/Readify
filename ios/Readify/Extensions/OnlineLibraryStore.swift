@@ -238,7 +238,7 @@ private struct OnlineLibraryDiskPayload: Codable {
 final class OnlineLibraryStore: @unchecked Sendable {
     static let shared = OnlineLibraryStore()
 
-    private let lock = NSLock()
+    private let lock = NSRecursiveLock()
     private let fileURL: URL
     private var worksByKey: [String: OnlineWorkRecord] = [:]
     private var deletedKeys: Set<String> = []
@@ -262,6 +262,11 @@ final class OnlineLibraryStore: @unchecked Sendable {
             deletedWorkKeys: deletedKeys
         )
         return Result { try JSONEncoder().encode(payload).write(to: fileURL, options: .atomic) }
+    }
+
+    /// Nothing else can change the works while `action` runs.
+    func withWorksLocked<T>(_ action: () throws -> T) rethrows -> T {
+        try lock.withLock(action)
     }
 
     func getAllWorks() -> [OnlineWorkRecord] {

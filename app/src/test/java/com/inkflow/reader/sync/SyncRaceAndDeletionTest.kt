@@ -24,6 +24,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.Collections
+import kotlin.concurrent.thread
 
 /**
  * What becomes of a change made while a sync is running, and of a deletion that cannot be recorded.
@@ -105,37 +107,136 @@ class SyncRaceAndDeletionTest {
 
     private fun same(label: String, expected: Any?, actual: Any?) = assertEquals(label, expected, actual)
 
-    /** The sync saves what it read before the change. */
+    /** The sync reads the local data again right before it saves, and keeps what has changed since it started. */
     @Test
-    fun `KNOWN DEFECT changes made while a sync is running are lost`() {
+    fun `changes made while a sync is running are kept`() {
         for (call in listOf("after read $STATE", "after list books")) {
-            same(call, emptyList<String>(), keptWhenMadeAt(call))
+            same(call, allChanges, keptWhenMadeAt(call))
         }
     }
 
     @Test
-    fun `KNOWN DEFECT a book deleted while a sync is running comes back with its bookmark`() {
+    fun `a book deleted while a sync is running is gone everywhere after that sync`() {
         syncedShelf()
         cloud.onCall = { if (it == "after read $STATE") repo.deleteBook("A") }
         sync("同步中刪書")
         cloud.onCall = {}
-        same("書架", setOf("keep"), shelf())
-        same("刪除紀錄被蓋掉", 0, repo.loadDeletedBookTombstones().size)
-        same("下載", 1, sync("下一次同步").downloadedBooks)
-        assertBookIsBack("下一次同步")
+        assertBookIsGoneEverywhere("同步中刪書")
+        same("刪除紀錄", listOf("A"), repo.loadDeletedBookTombstones().map { it.id })
+        same("下載", 0, sync("下一次同步").downloadedBooks)
+        assertBookIsGoneEverywhere("下一次同步")
     }
 
-    /** The file stays, but nothing on the shelf or in the cloud refers to it. */
     @Test
-    fun `KNOWN DEFECT a book imported while a sync is running leaves only its file`() {
+    fun `a book imported while a sync is running stays and is uploaded by the next sync`() {
         syncedShelf()
         cloud.onCall = { if (it == "after read $STATE") importBook("N") }
         sync("同步中匯入")
         cloud.onCall = {}
+        val imported = repo.loadBooks().single { it.sourceFileName == "N.txt" }.id
+        same("雲端紀錄", setOf("A", "keep", imported), recorded("books"))
+        same("上傳", 1, sync("下一次同步").uploadedBooks)
+        same("書架", setOf("A", "keep", imported), shelf())
+        same("雲端", setOf("A.txt", "keep.txt", "$imported.txt"), File(cloud.root, "books").list().orEmpty().toSet())
+    }
+
+    /** The first sync of a device that has the same books under ids of its own replaces those with the ids in the cloud. */
+    @Test
+    fun `changes made while a sync replaces the book ids are kept`() {
+        syncedShelf()
+        dataDir.listFiles().orEmpty().forEach { it.deleteRecursively() }
+        reopenApp()
+        repo.saveCloudSyncConfig(CONFIG)
+        listOf("A", "keep").forEach(::importBook)
+        fun localId(name: String) = repo.loadBooks().single { it.sourceFileName == "$name.txt" }.id
+        same("自己的 ID", emptySet<String>(), shelf() intersect setOf("A", "keep"))
+
+        cloud.onCall = {
+            if (it == "after read $STATE") {
+                repo.updateBookProgress(localId("A"), 0, 50, 0.5f)
+                repo.addBookmark(bookmark("new").copy(bookId = localId("A")))
+                repo.deleteBook(localId("keep"))
+            }
+        }
+        sync("換 ID")
+        cloud.onCall = {}
+        repeat(2) {
+            same("書架", setOf("A"), shelf())
+            same("進度", 0.5f, book("A")?.readingProgress)
+            same("書籤", mapOf("mark" to "A", "new" to "A"), repo.loadAllBookmarksPublic().associate { it.id to it.bookId })
+            same("雲端紀錄", setOf("A"), recorded("books"))
+            same("雲端書檔", setOf("A.txt"), File(cloud.root, "books").list().orEmpty().toSet())
+            sync("下一次同步")
+        }
+    }
+
+    /** Empty because the file and its backups are damaged, not because the books were deleted. */
+    @Test
+    fun `a sync stops before it saves anything if the shelf was damaged while it was running`() {
+        syncedShelf()
+        val stateBefore = File(cloud.root, STATE).readText()
+        cloud.onCall = {
+            if (it == "after read $STATE") {
+                dataDir.listFiles { f -> f.name.startsWith("$SHELF.bak") }.orEmpty().forEach { f -> f.delete() }
+                File(dataDir, SHELF).writeText("[{\"id\":")
+            }
+        }
+        same("中止", true, trySync().isFailure)
+        cloud.onCall = {}
+        same("沒有寫出空書架", false, File(dataDir, SHELF).exists())
+        same("雲端紀錄", stateBefore, File(cloud.root, STATE).readText())
+        same("雲端刪檔", emptyList<String>(), deletions())
+        same("書檔", true, bookFile("A").exists() && bookFile("keep").exists())
+
         sync("下一次同步")
         same("書架", setOf("A", "keep"), shelf())
-        same("書檔", 3, repo.getBooksDir().list().orEmpty().size)
-        same("雲端", setOf("A.txt", "keep.txt"), File(cloud.root, "books").list().orEmpty().toSet())
+    }
+
+    @Test
+    fun `deleting every book while a sync is running is a deletion and does not stop it`() {
+        syncedShelf()
+        cloud.onCall = { if (it == "after read $STATE") repo.deleteBooks(shelf()) }
+        sync("全部刪除")
+        cloud.onCall = {}
+        sync("下一次同步")
+        same("書架", emptySet<String>(), shelf())
+        same("雲端紀錄", emptySet<String>(), recorded("books"))
+        same("雲端書檔", 0, File(cloud.root, "books").list().orEmpty().size)
+    }
+
+    /** These run in parallel with every step of the syncs, including the one that saves the result. */
+    @Test
+    fun `changes and syncs running at the same time neither block each other nor lose anything`() {
+        syncedShelf()
+        val rounds = 0 until 20
+        // Imported first, because an import saves the shelf it read when it started.
+        rounds.forEach { importBook("temp$it") }
+        val temps = repo.loadBooks().filter { it.sourceFileName.startsWith("temp") }.map { it.id }
+        val failures = Collections.synchronizedList(mutableListOf<Throwable>())
+        val edits = listOf<(Int) -> Unit>(
+            { repo.addTagsToBooks(setOf("A"), listOf("標籤$it")) },
+            { repo.addBookmark(bookmark("new$it")) },
+            { repo.createFolder("資料夾$it") },
+            { repo.moveBooksToFolder(setOf("keep"), "資料夾$it") },
+            { repo.deleteBook(temps[it]) },
+        ).map { edit ->
+            thread(isDaemon = true) { runCatching { rounds.forEach(edit) }.onFailure { failures += it } }
+        }
+        val syncs = thread(isDaemon = true) {
+            runCatching { while (edits.any { it.isAlive }) trySync().getOrThrow() }.onFailure { failures += it }
+        }
+        val deadline = System.currentTimeMillis() + 120_000
+        (edits + syncs).forEach { it.join(maxOf(1L, deadline - System.currentTimeMillis())) }
+        same("卡住", 0, (edits + syncs).count { it.isAlive })
+        same("失敗", emptyList<Throwable>(), failures)
+
+        sync("最後一次同步")
+        same("標籤", rounds.map { "標籤$it" }.toSet(), book("A")?.tags?.toSet())
+        same("書籤", rounds.map { "new$it" }.toSet() + "mark", bookmarks())
+        same("資料夾", rounds.map { "資料夾$it" }.toSet() + "舊", repo.loadSavedFolders())
+        same("移書", "資料夾${rounds.last}", book("keep")?.folderPath)
+        same("書架", setOf("A", "keep"), shelf())
+        same("雲端紀錄", setOf("A", "keep"), recorded("books"))
     }
 
     // ---- From here on the same as in the desktop version ----

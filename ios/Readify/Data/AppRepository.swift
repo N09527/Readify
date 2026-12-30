@@ -218,6 +218,14 @@ final class AppRepository: @unchecked Sendable {
         }
     }
 
+    /// Nothing else can read or save a state file while `action` runs, so what it reads is still true when it saves.
+    /// Take this lock before the one of `OnlineLibraryStore`, never after it.
+    func withStateLocked<T>(_ action: () throws -> T) rethrows -> T {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        return try action()
+    }
+
     // MARK: - Bookshelf Persistence
 
     func loadBooks() -> [BookItem] {
