@@ -1,34 +1,42 @@
 import XCTest
 @testable import Readify
 
-/// Removing a repository or an extension, and what the next sync makes of it.
+/// Removing a repository or an extension, and what the next sync makes of it. Also changing something while a sync, or
+/// the restore of a local backup, is running.
 /// `FakeHost` stands in for the embedded Java runtime, which test builds do not contain. How the real one removes
 /// things is not tested here.
-/// Tests named KnownDefect record what happens today, not what should happen; whoever fixes it has to change them.
 @MainActor
 final class ExtensionRemovalTests: XCTestCase {
     private enum Item: CaseIterable { case repo, ext }
+    /// Both merge the records of this device with others: those in the cloud, or those in a backup file.
+    private enum Route: CaseIterable { case sync, restore }
 
     private let repository = AppRepository.shared
     private let sourcesKey = "readify_extension_sources_cache"
     private var configBefore = CloudSyncConfig()
     private var sourcesBefore: Data?
+    private var settingsBefore = ReaderSettings()
     private var folder = URL(fileURLWithPath: "/")
     private var host: FakeHost!
     private var model: ExtensionsModel!
     private var cloud: [String: Any] = [:]
+    private var route = Route.sync
 
+    private var backupURL: URL { folder.appendingPathComponent("backup.zip") }
     private var metaURL: URL { folder.appendingPathComponent("extension_backup_meta.json") }
     private var packageURL: URL { folder.appendingPathComponent("extension_apks/\(FakeHost.pkgName).apk") }
 
     override func setUp() async throws {
         configBefore = repository.loadCloudSyncConfig()
         sourcesBefore = UserDefaults.standard.data(forKey: sourcesKey)
+        settingsBefore = repository.loadSettings()
     }
 
     override func tearDown() async throws {
         discardFolder()
         repository.saveCloudSyncConfig(configBefore)
+        repository.saveSettings(settingsBefore)
+        try? FileManager.default.removeItem(at: repository.appSupportDir.appendingPathComponent("device_settings_profiles.json"))
         UserDefaults.standard.set(sourcesBefore, forKey: sourcesKey)
     }
 
@@ -58,6 +66,24 @@ final class ExtensionRemovalTests: XCTestCase {
         XCTAssertNil(model.message)
     }
 
+    /// The same, also in a backup file if that is what `route` needs.
+    private func syncedExtensions(_ route: Route) async throws {
+        try await syncedExtensions()
+        self.route = route
+        guard route == .restore else { return }
+        let backup = try await CloudSyncManager(repository: repository, extensions: model)
+            .exportLocalBackupZip(includeBookFiles: false, onProgress: { _ in }).0
+        try FileManager.default.moveItem(at: backup, to: backupURL)
+    }
+
+    /// One sync, or one restore of the backup.
+    private func merge() async throws {
+        guard route == .restore else { return await sync() }
+        let summary = try await CloudSyncManager(repository: repository, extensions: model)
+            .importLocalBackupURL(backupURL, onProgress: { _ in })
+        XCTAssertTrue(summary.hasPrefix("備份還原完成"), summary)
+    }
+
     private func remove(_ item: Item) async throws {
         switch item {
         case .repo: await model.removeRepo(try XCTUnwrap(model.repos.first))
@@ -75,6 +101,10 @@ final class ExtensionRemovalTests: XCTestCase {
         cloud = result.backup
         XCTAssertEqual(result.warnings, [])
         if case let .failure(error) = result.saved { XCTFail("\(error)") }
+    }
+
+    private func isInRuntime(_ item: Item) async -> Bool {
+        item == .repo ? await host.hasRepo : await host.hasExtension
     }
 
     /// Whether the runtime has the item. The screen has to agree.
@@ -103,10 +133,19 @@ final class ExtensionRemovalTests: XCTestCase {
         return records?.isEmpty == false
     }
 
-    /// One sync during which the user does `change`, just before or after the runtime answers its call number `call`.
-    private func syncs(_ moment: Moment, during change: @escaping @MainActor () async throws -> Void) async throws {
+    /// When this device says the item was added.
+    private func timeAdded(_ item: Item) throws -> Int64 {
+        let meta = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: metaURL)) as? [String: Any])
+        let records = try XCTUnwrap(meta[item == .repo ? "repoTimestamps" : "installedMeta"] as? [String: Any])
+        let record = records.values.first
+        return ((record as? [String: Any])?["updatedAtMs"] as? NSNumber ?? record as? NSNumber)?.int64Value ?? 0
+    }
+
+    /// One sync or restore during which the user does `change`, just before or after the runtime answers its call
+    /// number `call`.
+    private func merges(_ moment: Moment, during change: @escaping @MainActor () async throws -> Void) async throws {
         await host.interrupt(at: moment) { do { try await change() } catch { XCTFail("\(moment): \(error)") } }
-        await sync()
+        try await merge()
         let isInterrupted = await host.isInterrupted
         XCTAssertTrue(isInterrupted, "\(moment)")
     }
@@ -228,80 +267,85 @@ final class ExtensionRemovalTests: XCTestCase {
         }
     }
 
-    // MARK: - Changes during a sync
+    // MARK: - Changes during a sync or a restore
 
-    /// What a sync with nothing to do asks the runtime. It reads the records before the first call and saves them after
-    /// the fourth.
+    /// What a merge with nothing to do asks the runtime. After the fourth call it only looks at the result.
     private static let calls = [
         "repo.list", "repo.list", "ext.listInstalled", "ext.listInstalled",
         "repo.list", "ext.listInstalled", "ext.listAvailable", "source.list",
         "repo.list", "ext.listInstalled", "source.list",
     ]
-    private static let callsBeforeSaving = 4
     private static let moments = calls.indices.flatMap { [Moment(call: $0, isAnswered: false), Moment(call: $0, isAnswered: true)] }
 
-    func testTheCallsOfASync() async throws {
-        try await syncedExtensions()
-        await host.forgetCalls()
-        await sync()
-        let calls = await host.calls
-        XCTAssertEqual(calls, Self.calls)
+    func testTheCallsOfAMerge() async throws {
+        for route in Route.allCases {
+            try await syncedExtensions(route)
+            await host.forgetCalls()
+            try await merge()
+            let calls = await host.calls
+            XCTAssertEqual(calls, Self.calls, "\(route)")
+        }
     }
 
-    /// Nothing fails here. The sync saves the records it read at its start over the one of the removal.
-    func testKnownDefectARemovalDuringASyncIsForgotten() async throws {
-        for item in Item.allCases {
-            // Once the sync has seen that the item is there, it no longer adds it.
-            let lastLook = item == .repo ? 0 : 3
-            for moment in Self.moments where moment.call < Self.callsBeforeSaving {
-                let label = "\(item), \(moment)"
-                let isAddedBack = moment.call < lastLook || (moment.call == lastLook && !moment.isAnswered)
-                try await syncedExtensions()
-                try await syncs(moment) { try await self.remove(item) }
+    private func assertStaysRemoved(_ item: Item, _ label: String) async throws {
+        // The screen and the cloud may still show the item, if the merge had just asked for the list.
+        let isInRuntime = await isInRuntime(item)
+        XCTAssertFalse(isInRuntime, label)
+        XCTAssertTrue(try isRecorded(item), label)
+        XCTAssertNil(model.message, label)
+        for round in 1...2 {
+            try await merge()
+            let isThere = await isPresent(item)
+            XCTAssertFalse(isThere, "\(label), round \(round)")
+            XCTAssertTrue(try isRecorded(item), "\(label), round \(round)")
+            if route == .sync { XCTAssertFalse(isInCloud(item), "\(label), round \(round)") }
+        }
+        let (removals, additions) = (await host.removals, await host.additions)
+        XCTAssertEqual(removals.count, 1, label)
+        XCTAssertEqual(additions, [], label)
+    }
 
-                let removals = await host.removals
-                XCTAssertEqual(removals.count, 1, label)
-                XCTAssertNil(model.message, label)
-                XCTAssertFalse(try isRecorded(item), label)
-                for round in 1...2 {
-                    let isThere = await isPresent(item)
-                    XCTAssertEqual(isThere, isAddedBack, "\(label), round \(round)")
-                    XCTAssertEqual(isInCloud(item), isAddedBack, "\(label), round \(round)")
-                    await sync()
+    func testWhatIsRemovedDuringAMergeStaysRemoved() async throws {
+        for route in Route.allCases {
+            for item in Item.allCases {
+                for moment in Self.moments {
+                    try await syncedExtensions(route)
+                    try await merges(moment) { try await self.remove(item) }
+                    try await assertStaysRemoved(item, "\(route), \(item), \(moment)")
                 }
-                let additions = await host.additions
-                XCTAssertEqual(additions, isAddedBack ? [item == .repo ? "repo.add" : "ext.install"] : [], label)
             }
         }
     }
 
-    func testARemovalAfterASyncHasSavedStaysRemoved() async throws {
-        for item in Item.allCases {
-            for moment in Self.moments where moment.call >= Self.callsBeforeSaving {
-                let label = "\(item), \(moment)"
-                try await syncedExtensions()
-                try await syncs(moment) { try await self.remove(item) }
-                // The screen and the cloud may still show the item, if the sync had just asked for the list.
-                let isInRuntime = item == .repo ? await host.hasRepo : await host.hasExtension
-                XCTAssertFalse(isInRuntime, label)
-                XCTAssertTrue(try isRecorded(item), label)
-                await sync()
-                let isThere = await isPresent(item)
-                XCTAssertFalse(isThere, label)
-                XCTAssertTrue(try isRecorded(item), label)
-                XCTAssertFalse(isInCloud(item), label)
+    /// The runtime fails to uninstall what is already gone, and a removal that fails is no longer recorded. So a merge
+    /// must not do it first.
+    func testARemovalThatOutlastsAMergeStaysRecorded() async throws {
+        for route in Route.allCases {
+            for item in Item.allCases {
+                for moment in Self.moments {
+                    try await syncedExtensions(route)
+                    await host.holdRemoval()
+                    var removal: Task<Void, Error>?
+                    try await merges(moment) {
+                        removal = Task { try await self.remove(item) }
+                        while await !self.host.isHoldingRemoval { await Task.yield() }
+                    }
+                    await host.releaseRemoval()
+                    try await removal?.value
+                    try await assertStaysRemoved(item, "\(route), \(item), \(moment)")
+                }
             }
         }
     }
 
-    /// Even if the sync itself does not add the item back, another device that still has it does.
-    func testKnownDefectAnotherDeviceBringsBackWhatIsRemovedDuringASync() async throws {
+    /// Even if a sync does not add the item back itself, another device that still has it must not either.
+    func testAnotherDeviceAlsoRemovesWhatIsRemovedDuringASync() async throws {
         for item in Item.allCases {
             for isDuringSync in [false, true] {
                 let label = "\(item), during a sync: \(isDuringSync)"
-                try await syncedExtensions()
+                try await syncedExtensions(.sync)
                 if isDuringSync {
-                    try await syncs(Moment(call: 3, isAnswered: true)) { try await self.remove(item) }
+                    try await merges(Moment(call: 3, isAnswered: true)) { try await self.remove(item) }
                 } else {
                     try await remove(item)
                     await sync()
@@ -313,46 +357,100 @@ final class ExtensionRemovalTests: XCTestCase {
                 await useAnotherDevice()
                 await sync()
                 isThere = await isPresent(item)
-                XCTAssertEqual(isThere, isDuringSync, "\(label), on the other device")
+                XCTAssertFalse(isThere, "\(label), on the other device")
 
                 (host, model) = (thisHost, thisModel)
                 await sync()
                 isThere = await isPresent(item)
-                XCTAssertEqual(isThere, isDuringSync, "\(label), back on this device")
+                XCTAssertFalse(isThere, "\(label), back on this device")
             }
         }
     }
 
-    /// The opposite of the above: the old records say that the extension is uninstalled.
-    func testKnownDefectAnExtensionInstalledAgainDuringASyncIsUninstalledByTheNext() async throws {
-        for isDuringSync in [false, true] {
-            let label = "during a sync: \(isDuringSync)"
-            try await syncedExtensions()
-            try await remove(.ext)
-            await sync()
-            let offer = try XCTUnwrap(model.available.first)
-            let install: @MainActor () async -> Void = {
-                await self.model.install(offer)
-                await self.model.reload()
+    func testWhatIsAddedAgainDuringAMergeStays() async throws {
+        for route in Route.allCases {
+            for item in Item.allCases {
+                for moment in Self.moments {
+                    let label = "\(route), \(item), \(moment)"
+                    try await syncedExtensions(route)
+                    let offer = try XCTUnwrap(model.available.first)
+                    try await remove(item)
+                    try await merge()
+                    let start = BookItem.nowMs()
+                    try await merges(moment) {
+                        switch item {
+                        case .repo:
+                            let isAdded = await self.model.addRepo("https://repo.example.com")
+                            XCTAssertTrue(isAdded, label)
+                        case .ext:
+                            await self.model.install(offer)
+                            await self.model.reload()
+                        }
+                    }
+                    let isInRuntime = await isInRuntime(item)
+                    XCTAssertTrue(isInRuntime, label)
+                    XCTAssertFalse(try isRecorded(item), label)
+                    // Otherwise a device that has seen the removal would take it for the later of the two.
+                    XCTAssertGreaterThanOrEqual(try timeAdded(item), start, label)
+                    for round in 1...2 {
+                        try await merge()
+                        let isThere = await isPresent(item)
+                        XCTAssertTrue(isThere, "\(label), round \(round)")
+                        if route == .sync { XCTAssertTrue(isInCloud(item), "\(label), round \(round)") }
+                    }
+                }
             }
-            if isDuringSync {
-                try await syncs(Moment(call: 3, isAnswered: true), during: install)
-            } else {
-                await install()
-                await sync()
-            }
-            var isThere = await isPresent(.ext)
-            XCTAssertTrue(isThere, label)
-            await sync()
-            isThere = await isPresent(.ext)
-            XCTAssertEqual(isThere, !isDuringSync, label)
         }
     }
 
-    func testKnownDefectASourcePinnedDuringASyncIsNotPinned() async throws {
-        try await syncedExtensions()
-        try await syncs(Moment(call: 0, isAnswered: false)) { try self.model.togglePinSource("1").get() }
-        XCTAssertEqual(model.pinnedSourceIds, [])
+    /// Installing one extension can take a minute, and the others wait for it.
+    func testAnExtensionUninstalledWhileItWaitsToBeInstalledIsNotInstalled() async throws {
+        for route in Route.allCases {
+            // Between them, the merge refreshes the repositories and asks what they offer.
+            for moment in [Moment(call: 4, isAnswered: false), Moment(call: 5, isAnswered: true)] {
+                let label = "\(route), \(moment)"
+                try await syncedExtensions(route)
+                await host.loseExtension()
+                await model.reload()
+                let offer = try XCTUnwrap(model.available.first)
+                try await merges(moment) {
+                    await self.model.install(offer)
+                    await self.model.reload()
+                    try await self.remove(.ext)
+                }
+                let isThere = await isPresent(.ext)
+                XCTAssertFalse(isThere, label)
+                XCTAssertTrue(try isRecorded(.ext), label)
+                let additions = await host.additions
+                XCTAssertEqual(additions, ["ext.install"], "\(label): only the user installed it")
+            }
+        }
+    }
+
+    func testASourcePinnedOrUnpinnedDuringAMergeStaysSo() async throws {
+        for route in Route.allCases {
+            for wasPinned in [false, true] {
+                for moment in Self.moments {
+                    let label = "\(route), \(moment), was pinned: \(wasPinned)"
+                    try await syncedExtensions(route)
+                    if wasPinned {
+                        try model.togglePinSource("1").get()
+                        try await merge()
+                        // The later change wins, so the two must not have the same time.
+                        try await Task.sleep(nanoseconds: 2_000_000)
+                    }
+                    let expected: Set<String> = wasPinned ? [] : ["1"]
+                    try await merges(moment) { try self.model.togglePinSource("1").get() }
+                    XCTAssertEqual(model.pinnedSourceIds, expected, label)
+                    try await merge()
+                    XCTAssertEqual(model.pinnedSourceIds, expected, "\(label), after another one")
+                    guard route == .sync else { continue }
+                    let browse = try XCTUnwrap(cloud["sourceBrowse"] as? [String: Any])
+                    let pinned = try XCTUnwrap(browse["pinnedSources"] as? [String: Any])
+                    XCTAssertEqual(Set(pinned.keys), expected, "\(label), in the cloud")
+                }
+            }
+        }
     }
 }
 
@@ -382,6 +480,10 @@ private actor FakeHost: ExtensionTransport {
     private var interruption: (moment: Moment, action: @MainActor () async -> Void)?
     private(set) var isInterrupted = false
 
+    private var holdsNextRemoval = false
+    private var heldRemoval: CheckedContinuation<Void, Never>?
+    var isHoldingRemoval: Bool { heldRemoval != nil }
+
     init(metaURL: URL) { self.metaURL = metaURL }
 
     func forgetCalls() { calls = [] }
@@ -401,6 +503,15 @@ private actor FakeHost: ExtensionTransport {
     }
 
     func failRemovals(_ fails: Bool = true) { failsRemovals = fails }
+    func loseExtension() { hasExtension = false }
+
+    /// The next removal waits until it is released.
+    func holdRemoval() { holdsNextRemoval = true }
+    func releaseRemoval() {
+        heldRemoval?.resume()
+        heldRemoval = nil
+    }
+
     func onRemoval(_ hook: @escaping @Sendable (URL) -> Void) { removalHook = hook }
 
     /// A blocked file can be read but not replaced.
@@ -414,6 +525,10 @@ private actor FakeHost: ExtensionTransport {
         let call = calls.count
         calls.append(method)
         await interruptIfDue(call, isAnswered: false)
+        if holdsNextRemoval, method == "repo.remove" || method == "ext.uninstall" {
+            holdsNextRemoval = false
+            await withCheckedContinuation { heldRemoval = $0 }
+        }
         let answer = try answer(method)
         await interruptIfDue(call, isAnswered: true)
         return answer
@@ -439,6 +554,9 @@ private actor FakeHost: ExtensionTransport {
             removalHook(metaURL)
             if failsRemovals {
                 return try JSONSerialization.data(withJSONObject: ["error": ["code": "INTERNAL", "message": "執行環境無法移除"]])
+            }
+            if method == "ext.uninstall", !hasExtension {
+                return try JSONSerialization.data(withJSONObject: ["error": ["code": "NOT_INSTALLED", "message": "沒有安裝"]])
             }
             if method == "repo.remove" { hasRepo = false } else { hasExtension = false }
             return try reply([String: Any]())
