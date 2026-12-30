@@ -54,26 +54,36 @@ final class ExtensionsModel: ObservableObject {
     @Published private(set) var busy = false
 
     private let runtime = ExtensionRuntime.shared
+    private let client: ExtensionHostClient
     private var observer: NSObjectProtocol?
     private let metaFileURL: URL
     private let extensionApksDir: URL
     private var pendingLocalImportURL: URL?
     private var recentFailedInstalls: [String: String] = [:]
 
-    private init() {
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Readify", isDirectory: true)
+    private convenience init() {
+        self.init(
+            support: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("Readify", isDirectory: true),
+            host: nil
+        )
+    }
+
+    /// Tests pass a `host` that is already running; the app uses the embedded one.
+    init(support: URL, host: ExtensionTransport?) {
+        client = ExtensionHostClient(transport: host ?? ExtensionRuntime.shared)
         try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         self.metaFileURL = support.appendingPathComponent("extension_backup_meta.json")
         self.extensionApksDir = support.appendingPathComponent("extension_apks", isDirectory: true)
         try? FileManager.default.createDirectory(at: extensionApksDir, withIntermediateDirectories: true)
 
-        state = ExtensionRuntime.shared.isIncluded ? .idle : .notIncluded
+        state = host != nil ? .ready : ExtensionRuntime.shared.isIncluded ? .idle : .notIncluded
         let initialMeta = Self.loadMetaFromDisk(url: metaFileURL)
         self.repos = initialMeta.cachedRepos
         self.installed = initialMeta.cachedInstalled
         self.pinnedSourceIds = Self.computeEffectivePinnedIds(from: initialMeta)
 
+        guard host == nil else { return }
         observer = NotificationCenter.default.addObserver(
             forName: .extensionHostEvent,
             object: nil,
@@ -86,8 +96,6 @@ final class ExtensionsModel: ObservableObject {
             }
         }
     }
-
-    private var client: ExtensionHostClient { runtime.client }
 
     // MARK: - Backup Metadata Helpers
 
