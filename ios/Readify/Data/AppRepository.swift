@@ -55,6 +55,11 @@ struct DeviceIdKeychain {
     }
 }
 
+/// Nothing was deleted, because the next sync would have brought it back.
+struct DeletionNotRecordedError: LocalizedError {
+    var errorDescription: String? { "刪除紀錄沒有存到，請確認儲存空間後再試一次" }
+}
+
 final class AppRepository: @unchecked Sendable {
     static let shared = AppRepository()
 
@@ -72,6 +77,7 @@ final class AppRepository: @unchecked Sendable {
     private let deviceProfilesCacheURL: URL
     private let ioLock = NSRecursiveLock()
     private let deviceIdKeychain: DeviceIdKeychain
+    private let stateWriter: (Data, URL) throws -> Void
 
     private struct FolderFileCandidate {
         var url: URL
@@ -80,8 +86,13 @@ final class AppRepository: @unchecked Sendable {
         var relativePath: String
     }
 
-    init(deviceIdKeychain: DeviceIdKeychain = .system) {
+    /// Tests replace how the state files are written to see what a full disk does.
+    init(
+        deviceIdKeychain: DeviceIdKeychain = .system,
+        stateWriter: @escaping (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }
+    ) {
         self.deviceIdKeychain = deviceIdKeychain
+        self.stateWriter = stateWriter
         let fm = FileManager.default
         self.documentsDir = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let baseSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -207,7 +218,7 @@ final class AppRepository: @unchecked Sendable {
     private func writeState(_ object: Any, to url: URL) -> Result<Void, Error> {
         Result {
             let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted])
-            try data.write(to: url, options: .atomic)
+            try stateWriter(data, url)
         }
     }
 
@@ -753,18 +764,23 @@ final class AppRepository: @unchecked Sendable {
         return "\(book.id).\(ext)"
     }
 
-    func deleteBook(_ bookId: String) {
+    @discardableResult
+    func deleteBook(_ bookId: String) -> Result<Void, Error> {
         deleteBooks([bookId])
     }
 
-    func deleteBooks(_ bookIds: Set<String>) {
-        guard !bookIds.isEmpty else { return }
+    /// Records the deletion first: a book deleted without a record comes back with the next sync.
+    /// If that fails and there is a cloud, none of the books is deleted.
+    @discardableResult
+    func deleteBooks(_ bookIds: Set<String>) -> Result<Void, Error> {
+        guard !bookIds.isEmpty else { return .success(()) }
         let fm = FileManager.default
         let cachesDir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let current = loadBooks()
         let nowMs = BookItem.nowMs()
+        let targets = current.filter { bookIds.contains($0.id) }
         var newTombstones: [DeletedBookTombstone] = []
-        for target in current where bookIds.contains(target.id) {
+        for target in targets {
             if target.format != .ONLINE {
                 let fileURL = resolveBookFileURL(target)
                 let fileExists = fm.fileExists(atPath: fileURL.path)
@@ -791,25 +807,42 @@ final class AppRepository: @unchecked Sendable {
                         deletedAtMs: max(nowMs, target.addedTime)
                     )
                 )
-                try? fm.removeItem(at: fileURL)
+            }
+        }
+        let allBm = loadAllBookmarks()
+        let removedBmIds = Set(allBm.filter { bookIds.contains($0.bookId) }.map { $0.id })
+        func removeExtractedPages() {
+            for target in targets {
+                try? fm.removeItem(at: cachesDir.appendingPathComponent("cbr_cache/\(target.id)"))
+            }
+        }
+        var recorded = recordDeletions(books: newTombstones, bookmarkIds: removedBmIds)
+        if case .failure = recorded {
+            // The disk may be full. These pages can be extracted again if the books have to stay.
+            removeExtractedPages()
+            recorded = recordDeletions(books: newTombstones, bookmarkIds: removedBmIds)
+        }
+        if case .failure = recorded, loadCloudSyncConfig().hasAnyProviderConfigured {
+            return .failure(DeletionNotRecordedError())
+        }
+
+        for target in targets {
+            if target.format != .ONLINE {
+                try? fm.removeItem(at: resolveBookFileURL(target))
             }
             if let coverURL = resolveCoverFileURL(target) {
                 try? fm.removeItem(at: coverURL)
             }
-            let cbrCache = cachesDir.appendingPathComponent("cbr_cache/\(target.id)")
-            try? fm.removeItem(at: cbrCache)
         }
-        if !newTombstones.isEmpty {
-            recordDeletedBookTombstones(newTombstones)
+        removeExtractedPages()
+        if case .failure = recorded {
+            // No cloud needs the record now, but one may be set up later, and there may be room for it now.
+            _ = recordDeletions(books: newTombstones, bookmarkIds: removedBmIds)
         }
         saveBooks(current.filter { !bookIds.contains($0.id) })
         OnlineLibraryStore.shared.handleShelfBooksDeleted(bookIds)
-        let allBm = loadAllBookmarks()
-        let removedBmIds = Set(allBm.filter { bookIds.contains($0.bookId) }.map { $0.id })
-        if !removedBmIds.isEmpty {
-            saveDeletedBookmarkIds(loadDeletedBookmarkIds().union(removedBmIds))
-        }
         saveAllBookmarks(allBm.filter { !bookIds.contains($0.bookId) })
+        return .success(())
     }
 
     func updateBookProgress(bookId: String, chapterIndex: Int, charOffset: Int, progressFraction: Float) {
@@ -1117,13 +1150,15 @@ final class AppRepository: @unchecked Sendable {
         return newNorm
     }
 
-    func deleteFolder(_ folderPath: String, deleteBooksInside: Bool) {
+    /// Fails, and leaves the folder as it is, if the books inside should be deleted but could not be.
+    @discardableResult
+    func deleteFolder(_ folderPath: String, deleteBooksInside: Bool) -> Result<Void, Error> {
         let oldNorm = FolderPaths.normalize(folderPath)
-        guard !oldNorm.isEmpty else { return }
+        guard !oldNorm.isEmpty else { return .success(()) }
         if !deleteBooksInside {
             let parentNorm = FolderPaths.parentOf(oldNorm)
             rewriteFolderPrefixInternal(oldNorm: oldNorm, newNorm: parentNorm)
-            return
+            return .success(())
         }
         let currentBooks = loadBooks()
         let targetBookIds = Set(
@@ -1132,7 +1167,8 @@ final class AppRepository: @unchecked Sendable {
                 .map(\.id)
         )
         if !targetBookIds.isEmpty {
-            deleteBooks(targetBookIds)
+            let deleted = deleteBooks(targetBookIds)
+            guard case .success = deleted else { return deleted }
         }
         ioLock.lock()
         defer { ioLock.unlock() }
@@ -1150,6 +1186,7 @@ final class AppRepository: @unchecked Sendable {
         }
         saveSavedFolderTimestamps(saved)
         saveDeletedFolderTimestamps(deleted)
+        return .success(())
     }
 
     private func rewriteFolderPrefixInternal(oldNorm: String, newNorm: String) {
@@ -1261,9 +1298,15 @@ final class AppRepository: @unchecked Sendable {
         saveAllBookmarks(list)
     }
 
-    func deleteBookmark(_ bookmarkId: String) {
-        saveDeletedBookmarkIds(loadDeletedBookmarkIds().union([bookmarkId]))
-        saveAllBookmarks(loadAllBookmarks().filter { $0.id != bookmarkId })
+    /// Like `deleteBooks`, deletes nothing if there is a cloud and the deletion cannot be recorded.
+    @discardableResult
+    func deleteBookmarks(_ bookmarkIds: Set<String>) -> Result<Void, Error> {
+        if case .failure = recordDeletions(books: [], bookmarkIds: bookmarkIds),
+           loadCloudSyncConfig().hasAnyProviderConfigured {
+            return .failure(DeletionNotRecordedError())
+        }
+        saveAllBookmarks(loadAllBookmarks().filter { !bookmarkIds.contains($0.id) })
+        return .success(())
     }
 
     // MARK: - Sync Metadata (Tombstones & Settings Timestamp)
@@ -1322,9 +1365,13 @@ final class AppRepository: @unchecked Sendable {
     func saveDeletedBookTombstones(_ items: [DeletedBookTombstone]) -> Result<Void, Error> {
         ioLock.lock()
         defer { ioLock.unlock() }
-        let deduped = Array(Self.deduplicateDeletedBookTombstones(items).prefix(5000))
         var meta = loadSyncMetaDict()
-        meta["deletedBooks"] = deduped.map { item -> [String: Any] in
+        meta["deletedBooks"] = Self.encodeDeletedBookTombstones(items)
+        return saveSyncMetaDict(meta)
+    }
+
+    private static func encodeDeletedBookTombstones(_ items: [DeletedBookTombstone]) -> [[String: Any]] {
+        deduplicateDeletedBookTombstones(items).prefix(5000).map { item in
             [
                 "id": item.id,
                 "contentHash": item.contentHash,
@@ -1334,15 +1381,21 @@ final class AppRepository: @unchecked Sendable {
                 "deletedAtMs": item.deletedAtMs
             ]
         }
-        return saveSyncMetaDict(meta)
     }
 
-    private func recordDeletedBookTombstones(_ newItems: [DeletedBookTombstone]) {
-        guard !newItems.isEmpty else { return }
+    /// Adds these deletions to the recorded ones in a single write, so either all of them are recorded or none.
+    private func recordDeletions(books: [DeletedBookTombstone], bookmarkIds: Set<String>) -> Result<Void, Error> {
+        guard !books.isEmpty || !bookmarkIds.isEmpty else { return .success(()) }
         ioLock.lock()
         defer { ioLock.unlock() }
-        let combined = loadDeletedBookTombstones() + newItems
-        saveDeletedBookTombstones(combined)
+        var meta = loadSyncMetaDict()
+        if !books.isEmpty {
+            meta["deletedBooks"] = Self.encodeDeletedBookTombstones(loadDeletedBookTombstones() + books)
+        }
+        if !bookmarkIds.isEmpty {
+            meta["deletedBookmarkIds"] = Array(loadDeletedBookmarkIds().union(bookmarkIds))
+        }
+        return saveSyncMetaDict(meta)
     }
 
     func resolveImportTimestampAndPruneTombstones(
