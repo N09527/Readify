@@ -17,8 +17,42 @@ struct DeviceSettingsMergeResult {
     let mergedProfilesDict: [String: [String: Any]]
     /// Whether settings from the cloud could be saved on this device.
     var saved: Result<Void, Error> = .success(())
-    /// Whether the settings of all devices could be saved on this one. Only restoring a backup checks this.
+    /// Whether the settings of all devices could be saved on this one. A sync goes on without them but reports it.
     var profilesSaved: Result<Void, Error> = .success(())
+    /// Whether the id of this device could be saved. A sync goes on without it but reports it.
+    var identitySaved: Result<Void, Error> = .success(())
+}
+
+/// Where the id of this device is kept so that it survives a reinstallation. Tests replace it.
+struct DeviceIdKeychain {
+    var load: () -> String?
+    /// Returns whether the id was saved.
+    var save: (String) -> Bool
+
+    static var system: DeviceIdKeychain {
+        let item: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.inkflow.reader.device",
+            kSecAttrAccount as String: "device_profile_id"
+        ]
+        return DeviceIdKeychain(
+            load: {
+                var query = item
+                query[kSecReturnData as String] = true
+                query[kSecMatchLimit as String] = kSecMatchLimitOne
+                var found: CFTypeRef?
+                guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess,
+                      let data = found as? Data else { return nil }
+                return String(data: data, encoding: .utf8)
+            },
+            save: { id in
+                var new = item
+                new[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+                new[kSecValueData as String] = Data(id.utf8)
+                return SecItemAdd(new as CFDictionary, nil) == errSecSuccess
+            }
+        )
+    }
 }
 
 final class AppRepository: @unchecked Sendable {
@@ -37,6 +71,7 @@ final class AppRepository: @unchecked Sendable {
     private let deviceIdentityURL: URL
     private let deviceProfilesCacheURL: URL
     private let ioLock = NSRecursiveLock()
+    private let deviceIdKeychain: DeviceIdKeychain
 
     private struct FolderFileCandidate {
         var url: URL
@@ -45,7 +80,8 @@ final class AppRepository: @unchecked Sendable {
         var relativePath: String
     }
 
-    init() {
+    init(deviceIdKeychain: DeviceIdKeychain = .system) {
+        self.deviceIdKeychain = deviceIdKeychain
         let fm = FileManager.default
         self.documentsDir = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let baseSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -1621,58 +1657,33 @@ final class AppRepository: @unchecked Sendable {
         return trimmed.isEmpty ? "iOS_Device" : trimmed
     }
 
-    private func loadOrCreatePersistentDeviceRawId() -> String {
-        let service = "com.inkflow.reader.device"
-        let account = "device_profile_id"
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        if status == errSecSuccess,
-           let data = item as? Data,
-           let existing = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !existing.isEmpty {
-            return existing
+    /// `saved` is a failure only if a new id could be saved neither in the keychain nor in the file: either is enough.
+    private func loadOrCreatePersistentDeviceRawId() -> (id: String, saved: Result<Void, Error>) {
+        if let existing = deviceIdKeychain.load()?.trimmingCharacters(in: .whitespacesAndNewlines), !existing.isEmpty {
+            return (existing, .success(()))
         }
 
         if let data = try? Data(contentsOf: deviceIdentityURL),
            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            let fileId = (obj["rawId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
            !fileId.isEmpty {
-            saveRawIdToKeychain(fileId, service: service, account: account)
-            return fileId
+            _ = deviceIdKeychain.save(fileId)
+            return (fileId, .success(()))
         }
 
         let generated = UUID().uuidString.lowercased()
-        saveRawIdToKeychain(generated, service: service, account: account)
-        if let fileData = try? JSONSerialization.data(withJSONObject: ["rawId": generated], options: [.prettyPrinted]) {
-            try? fileData.write(to: deviceIdentityURL, options: .atomic)
-        }
-        return generated
+        let isInKeychain = deviceIdKeychain.save(generated)
+        let fileSaved = writeState(["rawId": generated], to: deviceIdentityURL)
+        return (generated, isInKeychain ? .success(()) : fileSaved)
     }
 
-    private func saveRawIdToKeychain(_ value: String, service: String, account: String) {
-        guard let data = value.data(using: .utf8) else { return }
-        let addQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-            kSecValueData as String: data
-        ]
-        _ = SecItemAdd(addQuery as CFDictionary, nil)
-    }
+    func getDeviceSettingsIdentity() -> DeviceSettingsIdentity { resolveDeviceSettingsIdentity().identity }
 
-    func getDeviceSettingsIdentity() -> DeviceSettingsIdentity {
+    private func resolveDeviceSettingsIdentity() -> (identity: DeviceSettingsIdentity, saved: Result<Void, Error>) {
         ioLock.lock()
         defer { ioLock.unlock() }
 
-        let rawId = loadOrCreatePersistentDeviceRawId()
+        let (rawId, saved) = loadOrCreatePersistentDeviceRawId()
         let hwMachine = Self.hardwareMachineIdentifier()
         let isMacApp = ProcessInfo.processInfo.isiOSAppOnMac
         let isPadHardware = hwMachine.lowercased().hasPrefix("ipad")
@@ -1690,12 +1701,13 @@ final class AppRepository: @unchecked Sendable {
             formFactor = "iphone"
         }
 
-        return DeviceSettingsIdentity(
+        let identity = DeviceSettingsIdentity(
             deviceId: "\(platform)_\(rawId)",
             platform: platform,
             formFactor: formFactor,
             deviceModel: hwMachine
         )
+        return (identity, saved)
     }
 
     func loadCachedDeviceSettingsProfiles() -> [String: [String: Any]] {
@@ -1777,16 +1789,16 @@ final class AppRepository: @unchecked Sendable {
         let currentLocalSettings = loadSettings()
         let currentLocalUpdatedAt = loadSettingsUpdatedAtMs()
         guard syncEnabled else {
-            saveCachedDeviceSettingsProfiles(mergedMap)
             return DeviceSettingsMergeResult(
                 effectiveSettings: currentLocalSettings,
                 effectiveUpdatedAtMs: currentLocalUpdatedAt,
                 appliedFromRemote: false,
-                mergedProfilesDict: mergedMap
+                mergedProfilesDict: mergedMap,
+                profilesSaved: saveCachedDeviceSettingsProfiles(mergedMap)
             )
         }
 
-        let me = getDeviceSettingsIdentity()
+        let (me, identitySaved) = resolveDeviceSettingsIdentity()
         var effectiveSettings = currentLocalSettings
         var effectiveUpdatedAt = currentLocalUpdatedAt
         var appliedFromRemote = false
@@ -1857,7 +1869,8 @@ final class AppRepository: @unchecked Sendable {
             appliedFromRemote: appliedFromRemote,
             mergedProfilesDict: mergedMap,
             saved: saved,
-            profilesSaved: profilesSaved
+            profilesSaved: profilesSaved,
+            identitySaved: identitySaved
         )
     }
 }

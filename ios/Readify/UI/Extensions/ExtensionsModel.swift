@@ -650,7 +650,8 @@ final class ExtensionsModel: ObservableObject {
         ]
     }
 
-    /// `saved` tells whether the merged records could be saved on this device. Only restoring a backup checks it.
+    /// `saved` tells whether the merged records could be saved on this device. If not, `backup` lacks some of what
+    /// `remoteObj` had and must not replace it.
     func mergeAndApplySyncedExtensionsDict(
         remoteObj: [String: Any]?,
         allowAutoInstallPackages: Bool,
