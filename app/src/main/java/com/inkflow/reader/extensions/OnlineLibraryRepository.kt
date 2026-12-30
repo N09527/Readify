@@ -105,6 +105,9 @@ class OnlineLibraryRepository private constructor(private val appContext: Contex
         SafeJsonFile.write(stateFile, json.encodeToString(payload))
     }
 
+    /** Runs [block] under the library lock. Take this before AppRepository's file lock, never after. */
+    fun <T> withLibraryLock(block: () -> T): T = synchronized(lock, block)
+
     fun getAllWorks(): List<OnlineWorkRecord> = synchronized(lock) {
         retryIfPausedLocked()
         _worksFlow.value.values.toList()

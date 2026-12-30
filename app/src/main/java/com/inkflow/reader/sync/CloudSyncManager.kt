@@ -403,8 +403,11 @@ class CloudSyncManager(
 
                 // Ensure all local file books have a contentHash computed before matching (ONLINE books sync via onlineWorks)
                 onProgress("正在掃描本機書架與計算書籍指紋…")
-                val localBooks = repository.loadBooks()
-                    .filter { it.format != BookFormat.ONLINE }
+                val onlineRepo = com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(repository.getContext())
+                val extManager = com.inkflow.reader.extensions.ExtensionManager.getInstance(repository.getContext())
+                val fetchOnlineCover = onlineCoverFetcher ?: extManager::fetchImageBytesForUrl
+                val baseSnapshot = repository.readSyncSnapshot(onlineRepo)
+                val localBooks = baseSnapshot.books
                     .map { book ->
                         val f = File(book.localPath)
                         if (book.contentHash.isBlank() && f.exists()) {
@@ -415,20 +418,16 @@ class CloudSyncManager(
                         } else book
                     }.toMutableList()
 
-                val onlineRepo = com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(repository.getContext())
-                val extManager = com.inkflow.reader.extensions.ExtensionManager.getInstance(repository.getContext())
-                val fetchOnlineCover = onlineCoverFetcher ?: extManager::fetchImageBytesForUrl
-                val localOnlineWorks = onlineRepo.getAllWorks()
-                val localDeletedOnlineKeys = onlineRepo.getDeletedWorkKeys()
+                val localOnlineWorks = baseSnapshot.onlineWorks
+                val localDeletedOnlineKeys = baseSnapshot.deletedOnlineKeys
 
-                val localBookmarks = repository.loadAllBookmarksPublic()
-                val localDeletedBookmarks = repository.loadDeletedBookmarkIds()
-                val localDeletedBooks = repository.loadDeletedBookTombstones()
-                val localSavedFolders = repository.loadSavedFolderTimestamps()
-                val localDeletedFolders = repository.loadDeletedFolderTimestamps()
+                val localBookmarks = baseSnapshot.bookmarks
+                val localDeletedBookmarks = baseSnapshot.deletedBookmarkIds
+                val localDeletedBooks = baseSnapshot.deletedBooks
+                val localSavedFolders = baseSnapshot.savedFolders
+                val localDeletedFolders = baseSnapshot.deletedFolders
                 val localSettings = repository.loadSettings()
                 val localSettingsUpdatedAt = repository.loadSettingsUpdatedAtMs()
-                repository.checkStateReadable(onlineRepo)
 
                 onProgress("正在下載雲端同步紀錄 ($STATE_FILE)…")
                 val remoteStateBytes = client.downloadBytes(STATE_FILE).getOrThrow()
@@ -760,28 +759,45 @@ class CloudSyncManager(
             // Re-try fetching covers for synced online works now that any newly synced extensions are active
             if (config.syncExtensions) fetchMissingOnlineCovers()
 
-            // Step F: Persist merged state locally
-            repository.checkStateReadable(onlineRepo)
-            repository.saveSavedFolderTimestamps(mergedSavedFolders)
-            repository.saveDeletedFolderTimestamps(mergedDeletedFolders)
-            repository.saveDeletedBookTombstones(finalMergedDeletedBooks)
-            repository.saveBooks(mergedBooks)
-            onlineRepo.replaceSyncedState(mergedOnlineWorks, mergedDeletedOnlineKeys, repository)
-            repository.saveAllBookmarksPublic(mergedBookmarks)
-            repository.saveDeletedBookmarkIds(mergedDeletedBookmarks)
+            // Step F: Local data may have changed since baseSnapshot was read, so merge with what is on disk now and save that
+            val committed = repository.commitSyncResult(
+                base = baseSnapshot,
+                synced = LocalSyncSnapshot(
+                    books = mergedBooks,
+                    deletedBooks = finalMergedDeletedBooks,
+                    bookmarks = mergedBookmarks,
+                    deletedBookmarkIds = mergedDeletedBookmarks,
+                    savedFolders = mergedSavedFolders,
+                    deletedFolders = mergedDeletedFolders,
+                    onlineWorks = mergedOnlineWorks,
+                    deletedOnlineKeys = mergedDeletedOnlineKeys,
+                ),
+                bookIdRemap = bookIdRemap,
+                onlineRepo = onlineRepo,
+            )
+            for (t in committed.deletedBooks) {
+                if (t.remoteFileName.isNotBlank()) explicitRemoteFilesToDelete.add(t.remoteFileName)
+            }
 
             // Step G: Upload merged sync_state.json to cloud
             onProgress("正在上傳合併後的雲端同步紀錄…")
-            val allRemoteRecords = mergedBooks.map { toRemoteBookRecord(it) } + preservedRemoteOnlyRecords
+            val committedBookIds = committed.books.map { it.id }.toSet()
+            val allRemoteRecords = committed.books.map { toRemoteBookRecord(it) } +
+                preservedRemoteOnlyRecords.filterNot { r ->
+                    r.id in committedBookIds || isKilledByTombstone(
+                        r.addedTime,
+                        findMatchingTombstone(r.id, r.contentHash, r.sourceFileName, r.fileSizeBytes, committed.deletedBooks)
+                    )
+                }
             val statePayload = buildSyncStateJson(
                 books = allRemoteRecords,
-                deletedBooks = finalMergedDeletedBooks,
-                bookmarks = mergedBookmarks,
-                deletedBookmarkIds = mergedDeletedBookmarks,
-                onlineWorks = mergedOnlineWorks,
-                deletedOnlineWorkKeys = mergedDeletedOnlineKeys,
-                folderTimestamps = mergedSavedFolders,
-                deletedFolderTimestamps = mergedDeletedFolders,
+                deletedBooks = committed.deletedBooks,
+                bookmarks = committed.bookmarks,
+                deletedBookmarkIds = committed.deletedBookmarkIds,
+                onlineWorks = committed.onlineWorks,
+                deletedOnlineWorkKeys = committed.deletedOnlineKeys,
+                folderTimestamps = committed.savedFolders,
+                deletedFolderTimestamps = committed.deletedFolders,
                 deviceSettingsProfiles = deviceSettingsMerge.mergedProfilesJson,
                 settingsUpdatedAtMs = effectiveSettingsUpdatedAt,
                 extensionsBackup = mergedExtensionsObj
@@ -839,8 +855,8 @@ class CloudSyncManager(
                 uploadedBooks = uploadedBooks,
                 downloadedBooks = downloadedBooks,
                 deletedBooks = deletedCloudFiles,
-                mergedBooksCount = mergedBooks.size + mergedOnlineWorks.count { it.inShelf },
-                mergedBookmarksCount = mergedBookmarks.size,
+                mergedBooksCount = committed.books.size + committed.onlineWorks.count { it.inShelf },
+                mergedBookmarksCount = committed.bookmarks.size,
                 settingsSynced = settingsSynced || config.syncReaderSettings,
                 extensionsSynced = config.syncExtensions,
                 errors = errors,
@@ -1050,43 +1066,6 @@ class CloudSyncManager(
         return out
     }
 
-    private fun mergeFolderTimestamps(
-        localSaved: Map<String, Long>,
-        remoteSaved: Map<String, Long>,
-        localDeleted: Map<String, Long>,
-        remoteDeleted: Map<String, Long>,
-        liveBookFolders: Set<String>
-    ): Pair<Map<String, Long>, Map<String, Long>> {
-        val expandedSaved = LinkedHashMap<String, Long>()
-        for ((p, ts) in localSaved) {
-            for (anc in FolderPaths.ancestorsAndSelf(p)) {
-                expandedSaved[anc] = maxOf(expandedSaved[anc] ?: 0L, ts)
-            }
-        }
-        for ((p, ts) in remoteSaved) {
-            for (anc in FolderPaths.ancestorsAndSelf(p)) {
-                expandedSaved[anc] = maxOf(expandedSaved[anc] ?: 0L, ts)
-            }
-        }
-        val allPaths = (expandedSaved.keys + localDeleted.keys + remoteDeleted.keys + liveBookFolders)
-            .map { FolderPaths.normalize(it) }
-            .filter { it.isNotEmpty() }
-            .toSortedSet()
-
-        val outSaved = LinkedHashMap<String, Long>()
-        val outDeleted = LinkedHashMap<String, Long>()
-        for (p in allPaths) {
-            val sTs = expandedSaved[p] ?: 0L
-            val dTs = maxOf(localDeleted[p] ?: 0L, remoteDeleted[p] ?: 0L)
-            when {
-                p in liveBookFolders -> outSaved[p] = maxOf(sTs, dTs + 1L, 1L)
-                sTs >= dTs && sTs > 0L -> outSaved[p] = sTs
-                dTs > 0L -> outDeleted[p] = dTs
-            }
-        }
-        return outSaved to outDeleted
-    }
-
     private fun mergeOnlineWorks(
         localWorks: List<com.inkflow.reader.extensions.OnlineWorkRecord>,
         remoteWorks: List<com.inkflow.reader.extensions.OnlineWorkRecord>,
@@ -1279,71 +1258,6 @@ class CloudSyncManager(
             )
         }
         return list
-    }
-
-    private fun tombstoneMatchesBook(
-        tombstone: DeletedBookTombstone,
-        id: String,
-        contentHash: String,
-        sourceFileName: String,
-        fileSizeBytes: Long,
-    ): Boolean {
-        if (tombstone.id == id) return true
-        if (contentHash.isNotBlank() && tombstone.contentHash.isNotBlank() && tombstone.contentHash == contentHash) {
-            return true
-        }
-        if (sourceFileName.isNotBlank() && fileSizeBytes > 0L &&
-            tombstone.sourceFileName.isNotBlank() && tombstone.fileSizeBytes > 0L &&
-            tombstone.sourceFileName.equals(sourceFileName, ignoreCase = true) &&
-            tombstone.fileSizeBytes == fileSizeBytes
-        ) {
-            return true
-        }
-        return false
-    }
-
-    private fun findMatchingTombstone(
-        id: String,
-        contentHash: String,
-        sourceFileName: String,
-        fileSizeBytes: Long,
-        tombstones: List<DeletedBookTombstone>,
-    ): DeletedBookTombstone? {
-        return tombstones
-            .filter { tombstoneMatchesBook(it, id, contentHash, sourceFileName, fileSizeBytes) }
-            .maxByOrNull { it.deletedAtMs }
-    }
-
-    private fun isKilledByTombstone(bookAddedTime: Long, tombstone: DeletedBookTombstone?): Boolean {
-        return tombstone != null && bookAddedTime <= tombstone.deletedAtMs
-    }
-
-    private fun mergeDeletedBookTombstones(
-        local: List<DeletedBookTombstone>,
-        remote: List<DeletedBookTombstone>,
-    ): List<DeletedBookTombstone> {
-        val merged = mutableListOf<DeletedBookTombstone>()
-        for (candidate in (local + remote)) {
-            if (candidate.id.isBlank() || candidate.deletedAtMs <= 0L) continue
-            val existingIdx = merged.indexOfFirst { cur ->
-                cur.id == candidate.id ||
-                    (candidate.contentHash.isNotBlank() && cur.contentHash.isNotBlank() && cur.contentHash == candidate.contentHash)
-            }
-            if (existingIdx < 0) {
-                merged.add(candidate)
-            } else {
-                val prev = merged[existingIdx]
-                val newer = if (candidate.deletedAtMs >= prev.deletedAtMs) candidate else prev
-                val older = if (candidate.deletedAtMs >= prev.deletedAtMs) prev else candidate
-                merged[existingIdx] = newer.copy(
-                    contentHash = newer.contentHash.ifBlank { older.contentHash },
-                    remoteFileName = newer.remoteFileName.ifBlank { older.remoteFileName },
-                    sourceFileName = newer.sourceFileName.ifBlank { older.sourceFileName },
-                    fileSizeBytes = if (newer.fileSizeBytes > 0L) newer.fileSizeBytes else older.fileSizeBytes,
-                )
-            }
-        }
-        return merged.sortedByDescending { it.deletedAtMs }.take(5000)
     }
 
     private fun extractUninstalledExtensionApkNames(extensionsObj: JSONObject): Set<String> {
