@@ -118,10 +118,11 @@ final class ExtensionsModel: ObservableObject {
         return saved
     }
 
-    private func updateMeta(_ transform: (inout ExtensionBackupMetaPayload) -> Void) {
+    @discardableResult
+    private func updateMeta(_ transform: (inout ExtensionBackupMetaPayload) -> Void) -> Result<Void, Error> {
         var meta = loadMeta()
         transform(&meta)
-        saveMeta(meta)
+        return saveMeta(meta)
     }
 
     private static func computeEffectivePinnedIds(from meta: ExtensionBackupMetaPayload) -> Set<String> {
@@ -334,13 +335,20 @@ final class ExtensionsModel: ObservableObject {
         let key = Self.normalizeRepoBaseUrl(repo.indexUrl)?.lowercased()
         let now = BookItem.nowMs()
         await perform {
-            try await self.client.removeRepo(repo.indexUrl)
-            if let key {
-                self.updateMeta { meta in
+            try await self.removeRecorded(
+                repo.name,
+                record: { meta in
+                    guard let key else { return }
                     meta.deletedRepos[key] = now
                     meta.repoTimestamps.removeValue(forKey: key)
-                }
-            }
+                },
+                undo: { meta, before in
+                    guard let key else { return }
+                    meta.deletedRepos[key] = before.deletedRepos[key]
+                    meta.repoTimestamps[key] = before.repoTimestamps[key]
+                },
+                remove: { try await self.client.removeRepo(repo.indexUrl) }
+            )
             _ = CloudSyncCoordinator.shared.enqueueAutoSyncIfConfigured(fullBookFiles: true)
         }
     }
@@ -443,14 +451,52 @@ final class ExtensionsModel: ObservableObject {
         let now = BookItem.nowMs()
         let pkg = ext.pkgName
         await perform {
-            try await self.client.uninstall(pkg)
+            try await self.removeRecorded(
+                ext.name,
+                record: { meta in
+                    meta.uninstalledExtensions[pkg] = now
+                    meta.installedMeta.removeValue(forKey: pkg)
+                },
+                undo: { meta, before in
+                    meta.uninstalledExtensions[pkg] = before.uninstalledExtensions[pkg]
+                    meta.installedMeta[pkg] = before.installedMeta[pkg]
+                },
+                remove: { try await self.client.uninstall(pkg) }
+            )
             try? FileManager.default.removeItem(at: self.extensionApksDir.appendingPathComponent("\(pkg).apk"))
-            self.updateMeta { meta in
-                meta.uninstalledExtensions[pkg] = now
-                meta.installedMeta.removeValue(forKey: pkg)
-            }
             _ = CloudSyncCoordinator.shared.enqueueAutoSyncIfConfigured(fullBookFiles: true)
         }
+    }
+
+    private struct NotRemovedError: LocalizedError {
+        let name: String
+        var errorDescription: String? {
+            "沒有移除「\(name)」：\(DeletionNotRecordedError().localizedDescription)"
+        }
+    }
+
+    /// Like `AppRepository.deleteBooks`, removes nothing if there is a cloud and the removal cannot be recorded,
+    /// because the next sync would bring it back. If only the removal fails, the record is undone: otherwise the next
+    /// sync would remove it on every device.
+    private func removeRecorded(
+        _ name: String,
+        record: (inout ExtensionBackupMetaPayload) -> Void,
+        undo: (inout ExtensionBackupMetaPayload, _ before: ExtensionBackupMetaPayload) -> Void,
+        remove: () async throws -> Void
+    ) async throws {
+        let before = loadMeta()
+        let recorded = updateMeta(record)
+        if case .failure = recorded, AppRepository.shared.loadCloudSyncConfig().hasAnyProviderConfigured {
+            throw NotRemovedError(name: name)
+        }
+        do {
+            try await remove()
+        } catch {
+            updateMeta { undo(&$0, before) }
+            throw error
+        }
+        // No cloud needs the record now, but one may be set up later, and there may be room for it now.
+        if case .failure = recorded { updateMeta(record) }
     }
 
     func trust(_ ext: InstalledExtension) async {
