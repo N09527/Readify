@@ -3,8 +3,7 @@ import XCTest
 
 /// What is left on this device, and what the next sync makes of it, when something the user does cannot be saved, or is
 /// done while a sync is running.
-/// Actions tested with `assertNotSaved` or `assertNotRecorded` report the failure; the other tests look at the shelf and
-/// the cloud instead.
+/// Only some actions report the failure, so the other tests look at the shelf and the cloud instead.
 /// Tests named KnownDefect record what happens today, not what should happen; whoever fixes it has to change them.
 @MainActor
 final class UserActionWriteFailureTests: XCTestCase {
