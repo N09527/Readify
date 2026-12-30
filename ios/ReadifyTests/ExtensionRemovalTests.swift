@@ -4,6 +4,7 @@ import XCTest
 /// Removing a repository or an extension, and what the next sync makes of it.
 /// `FakeHost` stands in for the embedded Java runtime, which test builds do not contain. How the real one removes
 /// things is not tested here.
+/// Tests named KnownDefect record what happens today, not what should happen; whoever fixes it has to change them.
 @MainActor
 final class ExtensionRemovalTests: XCTestCase {
     private enum Item: CaseIterable { case repo, ext }
@@ -88,6 +89,10 @@ final class ExtensionRemovalTests: XCTestCase {
         return inHost
     }
 
+    private func isInCloud(_ item: Item) -> Bool {
+        (cloud[item == .repo ? "repos" : "installedExtensions"] as? [Any])?.isEmpty == false
+    }
+
     private func isRecorded(_ item: Item) throws -> Bool {
         try Self.isRecorded(item, in: Data(contentsOf: metaURL))
     }
@@ -96,6 +101,22 @@ final class ExtensionRemovalTests: XCTestCase {
         let meta = try XCTUnwrap(JSONSerialization.jsonObject(with: meta) as? [String: Any])
         let records = meta[item == .repo ? "deletedRepos" : "uninstalledExtensions"] as? [String: Any]
         return records?.isEmpty == false
+    }
+
+    /// One sync during which the user does `change`, just before or after the runtime answers its call number `call`.
+    private func syncs(_ moment: Moment, during change: @escaping @MainActor () async throws -> Void) async throws {
+        await host.interrupt(at: moment) { do { try await change() } catch { XCTFail("\(moment): \(error)") } }
+        await sync()
+        let isInterrupted = await host.isInterrupted
+        XCTAssertTrue(isInterrupted, "\(moment)")
+    }
+
+    /// Another device with the same repository and extension, and its own runtime and records.
+    private func useAnotherDevice() async {
+        let support = folder.appendingPathComponent("another", isDirectory: true)
+        host = FakeHost(metaURL: support.appendingPathComponent("extension_backup_meta.json"))
+        model = ExtensionsModel(support: support, host: host)
+        await model.reload()
     }
 
     // MARK: - Tests
@@ -206,6 +227,140 @@ final class ExtensionRemovalTests: XCTestCase {
             XCTAssertFalse(isThere, "\(item)")
         }
     }
+
+    // MARK: - Changes during a sync
+
+    /// What a sync with nothing to do asks the runtime. It reads the records before the first call and saves them after
+    /// the fourth.
+    private static let calls = [
+        "repo.list", "repo.list", "ext.listInstalled", "ext.listInstalled",
+        "repo.list", "ext.listInstalled", "ext.listAvailable", "source.list",
+        "repo.list", "ext.listInstalled", "source.list",
+    ]
+    private static let callsBeforeSaving = 4
+    private static let moments = calls.indices.flatMap { [Moment(call: $0, isAnswered: false), Moment(call: $0, isAnswered: true)] }
+
+    func testTheCallsOfASync() async throws {
+        try await syncedExtensions()
+        await host.forgetCalls()
+        await sync()
+        let calls = await host.calls
+        XCTAssertEqual(calls, Self.calls)
+    }
+
+    /// Nothing fails here. The sync saves the records it read at its start over the one of the removal.
+    func testKnownDefectARemovalDuringASyncIsForgotten() async throws {
+        for item in Item.allCases {
+            // Once the sync has seen that the item is there, it no longer adds it.
+            let lastLook = item == .repo ? 0 : 3
+            for moment in Self.moments where moment.call < Self.callsBeforeSaving {
+                let label = "\(item), \(moment)"
+                let isAddedBack = moment.call < lastLook || (moment.call == lastLook && !moment.isAnswered)
+                try await syncedExtensions()
+                try await syncs(moment) { try await self.remove(item) }
+
+                let removals = await host.removals
+                XCTAssertEqual(removals.count, 1, label)
+                XCTAssertNil(model.message, label)
+                XCTAssertFalse(try isRecorded(item), label)
+                for round in 1...2 {
+                    let isThere = await isPresent(item)
+                    XCTAssertEqual(isThere, isAddedBack, "\(label), round \(round)")
+                    XCTAssertEqual(isInCloud(item), isAddedBack, "\(label), round \(round)")
+                    await sync()
+                }
+                let additions = await host.additions
+                XCTAssertEqual(additions, isAddedBack ? [item == .repo ? "repo.add" : "ext.install"] : [], label)
+            }
+        }
+    }
+
+    func testARemovalAfterASyncHasSavedStaysRemoved() async throws {
+        for item in Item.allCases {
+            for moment in Self.moments where moment.call >= Self.callsBeforeSaving {
+                let label = "\(item), \(moment)"
+                try await syncedExtensions()
+                try await syncs(moment) { try await self.remove(item) }
+                // The screen and the cloud may still show the item, if the sync had just asked for the list.
+                let isInRuntime = item == .repo ? await host.hasRepo : await host.hasExtension
+                XCTAssertFalse(isInRuntime, label)
+                XCTAssertTrue(try isRecorded(item), label)
+                await sync()
+                let isThere = await isPresent(item)
+                XCTAssertFalse(isThere, label)
+                XCTAssertTrue(try isRecorded(item), label)
+                XCTAssertFalse(isInCloud(item), label)
+            }
+        }
+    }
+
+    /// Even if the sync itself does not add the item back, another device that still has it does.
+    func testKnownDefectAnotherDeviceBringsBackWhatIsRemovedDuringASync() async throws {
+        for item in Item.allCases {
+            for isDuringSync in [false, true] {
+                let label = "\(item), during a sync: \(isDuringSync)"
+                try await syncedExtensions()
+                if isDuringSync {
+                    try await syncs(Moment(call: 3, isAnswered: true)) { try await self.remove(item) }
+                } else {
+                    try await remove(item)
+                    await sync()
+                }
+                var isThere = await isPresent(item)
+                XCTAssertFalse(isThere, label)
+
+                let (thisHost, thisModel) = (host, model)
+                await useAnotherDevice()
+                await sync()
+                isThere = await isPresent(item)
+                XCTAssertEqual(isThere, isDuringSync, "\(label), on the other device")
+
+                (host, model) = (thisHost, thisModel)
+                await sync()
+                isThere = await isPresent(item)
+                XCTAssertEqual(isThere, isDuringSync, "\(label), back on this device")
+            }
+        }
+    }
+
+    /// The opposite of the above: the old records say that the extension is uninstalled.
+    func testKnownDefectAnExtensionInstalledAgainDuringASyncIsUninstalledByTheNext() async throws {
+        for isDuringSync in [false, true] {
+            let label = "during a sync: \(isDuringSync)"
+            try await syncedExtensions()
+            try await remove(.ext)
+            await sync()
+            let offer = try XCTUnwrap(model.available.first)
+            let install: @MainActor () async -> Void = {
+                await self.model.install(offer)
+                await self.model.reload()
+            }
+            if isDuringSync {
+                try await syncs(Moment(call: 3, isAnswered: true), during: install)
+            } else {
+                await install()
+                await sync()
+            }
+            var isThere = await isPresent(.ext)
+            XCTAssertTrue(isThere, label)
+            await sync()
+            isThere = await isPresent(.ext)
+            XCTAssertEqual(isThere, !isDuringSync, label)
+        }
+    }
+
+    func testKnownDefectASourcePinnedDuringASyncIsNotPinned() async throws {
+        try await syncedExtensions()
+        try await syncs(Moment(call: 0, isAnswered: false)) { try self.model.togglePinSource("1").get() }
+        XCTAssertEqual(model.pinnedSourceIds, [])
+    }
+}
+
+/// Just before or after the runtime answers a call. Calls are counted from 0.
+private struct Moment: CustomStringConvertible {
+    let call: Int
+    let isAnswered: Bool
+    var description: String { "\(isAnswered ? "after" : "before") call \(call)" }
 }
 
 /// Holds one repository and one extension, and answers like the embedded runtime does.
@@ -223,7 +378,27 @@ private actor FakeHost: ExtensionTransport {
     private var failsRemovals = false
     private var removalHook: @Sendable (URL) -> Void = { _ in }
 
+    private(set) var calls: [String] = []
+    private var interruption: (moment: Moment, action: @MainActor () async -> Void)?
+    private(set) var isInterrupted = false
+
     init(metaURL: URL) { self.metaURL = metaURL }
+
+    func forgetCalls() { calls = [] }
+
+    /// Runs `action` once, at `moment` counted from now. What it asks the runtime itself is answered meanwhile.
+    func interrupt(at moment: Moment, _ action: @escaping @MainActor () async -> Void) {
+        forgetCalls()
+        isInterrupted = false
+        interruption = (moment, action)
+    }
+
+    private func interruptIfDue(_ call: Int, isAnswered: Bool) async {
+        guard let (moment, action) = interruption, moment.call == call, moment.isAnswered == isAnswered else { return }
+        interruption = nil
+        await action()
+        isInterrupted = true
+    }
 
     func failRemovals(_ fails: Bool = true) { failsRemovals = fails }
     func onRemoval(_ hook: @escaping @Sendable (URL) -> Void) { removalHook = hook }
@@ -236,6 +411,15 @@ private actor FakeHost: ExtensionTransport {
     }
 
     func send(method: String, params: Data) async throws -> Data {
+        let call = calls.count
+        calls.append(method)
+        await interruptIfDue(call, isAnswered: false)
+        let answer = try answer(method)
+        await interruptIfDue(call, isAnswered: true)
+        return answer
+    }
+
+    private func answer(_ method: String) throws -> Data {
         func reply(_ result: Any) throws -> Data { try JSONSerialization.data(withJSONObject: ["result": result]) }
         switch method {
         case "repo.list":

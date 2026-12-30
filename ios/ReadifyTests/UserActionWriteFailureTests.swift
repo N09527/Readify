@@ -457,6 +457,29 @@ final class UserActionWriteFailureTests: XCTestCase {
         }
     }
 
+    /// The extension records are in a file of their own, which is merged earlier in the sync.
+    func testTheRereadBeforeSavingDoesNotCoverTheExtensionRecords() async throws {
+        try await syncedShelf()
+        _ = try await sync { $0.syncExtensions = true }
+        let (cloud, repo, extensions, new) = (self.cloud, self.repo, self.extensions, bookmark("new"))
+        _ = try await CloudSyncManager(repository: repo, clientFactory: { _ in cloud }).syncNow(
+            config: config { $0.syncExtensions = true },
+            onConfigUpdated: { _ in },
+            onProgress: { message in
+                guard message == "正在合併書籤資料…" else { return }
+                await MainActor.run {
+                    repo.addBookmark(new)
+                    extensions.togglePinSource("test-new")
+                }
+            }
+        )
+        XCTAssertEqual(try recordedIds("bookmarks"), ["mark", "new"])
+        let backup = try XCTUnwrap(try record()["extensionsBackup"] as? [String: Any])
+        let browse = try XCTUnwrap(backup["sourceBrowse"] as? [String: Any])
+        XCTAssertNil((browse["pinnedSources"] as? [String: Any])?["test-new"])
+        XCTAssertTrue(extensions.pinnedSourceIds.contains("test-new"))
+    }
+
     func testABookmarkDeletedDuringASyncStaysDeleted() async throws {
         let repo = self.repo
         for call in Self.answers {
