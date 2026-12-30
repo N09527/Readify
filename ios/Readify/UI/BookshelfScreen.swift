@@ -2789,6 +2789,7 @@ private struct FolderDestinationPickerSheet: View {
                 selectedDest = allowedFolders.contains(norm) ? norm : ""
             }
         }
+        .showsSaveNotice(eInkMode: eInkMode)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
@@ -3072,6 +3073,7 @@ private struct SingleBookManageSheet: View {
                 isComicMode = (book.contentType == .COMIC)
             }
         }
+        .showsSaveNotice(eInkMode: eInkMode)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }

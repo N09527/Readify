@@ -153,7 +153,7 @@ struct StudyScreen: View {
                 isBusy: isBusy,
                 palette: palette,
                 banner: banner,
-                updateConfig: updateConfig,
+                saveConfig: updateConfig,
                 onStatus: { message in
                     statusIsError = false
                     statusMessage = message
@@ -495,9 +495,11 @@ struct StudyScreen: View {
 
     // MARK: - Actions
 
-    private func updateConfig(_ updated: CloudSyncConfig) {
+    /// What the user entered stays on the screen even if it cannot be saved. Returns whether it was.
+    @discardableResult
+    private func updateConfig(_ updated: CloudSyncConfig) -> Bool {
         config = updated
-        repository.saveCloudSyncConfig(updated)
+        return SaveNotice.shared.check(repository.saveCloudSyncConfig(updated))
     }
 
     private func makeCloudLibraryModel() -> CloudLibraryModel {
@@ -586,6 +588,7 @@ struct StudyScreen: View {
         isWorking = true
         statusIsError = false
         defer { isWorking = false }
+        let isSaved: Bool
         do {
             switch provider {
             case .WEBDAV:
@@ -597,7 +600,7 @@ struct StudyScreen: View {
                 updated.googleDrive.accessToken = token.accessToken
                 updated.googleDrive.refreshToken = token.refreshToken
                 updated.googleDrive.tokenExpiresAtMs = token.expiresAtMs
-                updateConfig(updated)
+                isSaved = updateConfig(updated)
             case .ONEDRIVE:
                 statusMessage = "正在開啟授權視窗進行 Microsoft OneDrive 登入…"
                 let token = try await OAuthPkceHelper.authorizeOneDrive(config: config.oneDrive)
@@ -605,7 +608,12 @@ struct StudyScreen: View {
                 updated.oneDrive.accessToken = token.accessToken
                 updated.oneDrive.refreshToken = token.refreshToken
                 updated.oneDrive.tokenExpiresAtMs = token.expiresAtMs
-                updateConfig(updated)
+                isSaved = updateConfig(updated)
+            }
+            guard isSaved else {
+                statusIsError = true
+                statusMessage = SaveNotice.text
+                return false
             }
             statusMessage = config.activeProvider == provider
                 ? "\(provider.label) 授權成功！現在可以點「立即雙向同步」。"

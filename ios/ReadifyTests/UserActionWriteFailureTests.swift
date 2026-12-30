@@ -69,6 +69,20 @@ final class UserActionWriteFailureTests: XCTestCase {
         try await action()
     }
 
+    private func assertNotSaved<Value>(
+        _ saved: Result<Value, Error>?, _ label: String = "", file: StaticString = #filePath, line: UInt = #line
+    ) {
+        if case .failure? = saved { return }
+        XCTFail("\(label): not reported", file: file, line: line)
+    }
+
+    private func assertSaved<Value>(
+        _ saved: Result<Value, Error>?, _ label: String = "", file: StaticString = #filePath, line: UInt = #line
+    ) {
+        if case .success? = saved { return }
+        XCTFail("\(label): \(String(describing: saved))", file: file, line: line)
+    }
+
     private func clear() {
         for file in Self.stateFiles + Self.otherFiles { setBlocked(file, false) }
         repo.saveBooks([])
@@ -617,24 +631,25 @@ final class UserActionWriteFailureTests: XCTestCase {
         XCTAssertEqual(try recordedIds("bookmarks"), [])
     }
 
-    func testKnownDefectANewBookmarkThatCannotBeWrittenIsLost() async throws {
+    func testANewBookmarkThatCannotBeWrittenIsReported() async throws {
         try await syncedShelf()
-        try await blocking([Self.bookmarks]) { repo.addBookmark(bookmark("new")) }
+        try await blocking([Self.bookmarks]) { assertNotSaved(repo.addBookmark(bookmark("new"))) }
         try await assertSyncs("bookmark")
         XCTAssertEqual(bookmarkIds(), ["mark"])
         XCTAssertEqual(try recordedIds("bookmarks"), ["mark"])
+
+        assertSaved(repo.addBookmark(bookmark("new")))
+        XCTAssertEqual(bookmarkIds(), ["mark", "new"])
     }
 
     // MARK: - Progress, status, tags and folders
 
-    func testKnownDefectChangesToABookThatCannotBeWrittenAreLost() async throws {
+    /// Not reported on purpose: turning the next page saves the progress again.
+    func testKnownDefectProgressThatCannotBeWrittenIsLost() async throws {
         let repo = self.repo
         let changes: [(String, () -> Void)] = [
             ("text progress", { repo.updateBookProgress(bookId: "A", chapterIndex: 0, charOffset: 50, progressFraction: 0.5) }),
-            ("page progress", { repo.updateVisualBookProgress(bookId: "A", pageIndex: 3, progressFraction: 0.5) }),
-            ("read", { repo.setBookReadStatus(bookId: "A", isRead: true) }),
-            ("tags", { repo.updateBookTags(bookId: "A", newTags: ["標籤"]) }),
-            ("content type", { repo.updateBookContentType(bookId: "A", newType: .COMIC) })
+            ("page progress", { repo.updateVisualBookProgress(bookId: "A", pageIndex: 3, progressFraction: 0.5) })
         ]
         for (label, change) in changes {
             try await syncedShelf()
@@ -649,32 +664,69 @@ final class UserActionWriteFailureTests: XCTestCase {
         }
     }
 
-    func testKnownDefectANewFolderThatCannotBeWrittenIsLost() async throws {
+    func testChangesToABookThatCannotBeWrittenAreReported() async throws {
+        let repo = self.repo
+        let changes: [(String, () -> Result<Void, Error>)] = [
+            ("read", { repo.setBookReadStatus(bookId: "A", isRead: true) }),
+            ("read, several", { repo.setBooksReadStatus(["A", "keep"], isRead: true) }),
+            ("tags", { repo.updateBookTags(bookId: "A", newTags: ["標籤"]) }),
+            ("tags, several", { repo.addTagsToBooks(["A", "keep"], tagsToAdd: ["標籤"]) }),
+            ("content type", { repo.updateBookContentType(bookId: "A", newType: .COMIC) })
+        ]
+        for (label, change) in changes {
+            try await syncedShelf()
+            let before = try XCTUnwrap(book("A"), label)
+            try await blocking([Self.shelf]) { assertNotSaved(change(), label) }
+            XCTAssertEqual(book("A"), before, label)
+            try await assertSyncs(label)
+            XCTAssertEqual(book("A"), before, "\(label), after a sync")
+
+            assertSaved(change(), label)
+            XCTAssertNotEqual(book("A"), before, "\(label), written")
+        }
+        assertSaved(repo.addTagsToBooks(["A"], tagsToAdd: ["標籤"]))
+        try await blocking([Self.shelf]) { assertNotSaved(repo.removeTagsFromBooks(["A"], tagsToRemove: ["標籤"])) }
+        XCTAssertEqual(book("A")?.tags, ["標籤"])
+        assertSaved(repo.removeTagsFromBooks(["A"], tagsToRemove: ["標籤"]))
+        XCTAssertEqual(book("A")?.tags, [])
+    }
+
+    func testANewFolderThatCannotBeWrittenIsReported() async throws {
         try await syncedShelf()
-        try await blocking([Self.meta]) { XCTAssertEqual(repo.createFolder("新"), "新", "looks created to the caller") }
+        try await blocking([Self.meta]) { assertNotSaved(repo.createFolder("新")) }
         XCTAssertEqual(repo.loadSavedFolders(), [])
         try await assertSyncs("folder")
         XCTAssertEqual(repo.loadSavedFolders(), [])
-    }
 
-    func testKnownDefectMovingABookThatCannotBeWrittenLeavesAnEmptyFolder() async throws {
-        try await syncedShelf()
-        try await blocking([Self.shelf]) { repo.moveBooksToFolder(["A"], targetFolderPath: "新") }
-        try await assertSyncs("move")
-        XCTAssertEqual(book("A")?.folderPath, "")
+        XCTAssertEqual(try repo.createFolder("新").get(), "新")
         XCTAssertEqual(repo.loadSavedFolders(), ["新"])
     }
 
+    /// The new folder is there, but empty.
+    func testMovingABookThatCannotBeWrittenIsReported() async throws {
+        try await syncedShelf()
+        try await blocking([Self.shelf]) { assertNotSaved(repo.moveBooksToFolder(["A"], targetFolderPath: "新")) }
+        try await assertSyncs("move")
+        XCTAssertEqual(book("A")?.folderPath, "")
+        XCTAssertEqual(repo.loadSavedFolders(), ["新"])
+
+        assertSaved(repo.moveBooksToFolder(["A"], targetFolderPath: "新"))
+        XCTAssertEqual(book("A")?.folderPath, "新")
+        assertSaved(repo.moveBooksToFolder(["A"], targetFolderPath: ""))
+        XCTAssertEqual(book("A")?.folderPath, "")
+    }
+
     /// The books follow, but the old folder stays, empty.
-    func testKnownDefectTheOldFolderStaysIfTheFoldersCannotBeWritten() async throws {
+    func testChangingAFolderIsReportedIfTheFoldersCannotBeWritten() async throws {
         let repo = self.repo
-        let actions: [(String, String, Set<String>, () -> Void)] = [
-            ("rename", "新", ["舊", "新"], { repo.renameFolder(oldFolderPath: "舊", newSegmentName: "新") }),
+        let actions: [(String, String, Set<String>, () -> Result<Void, Error>)] = [
+            ("rename", "新", ["舊", "新"], { repo.renameFolder(oldFolderPath: "舊", newSegmentName: "新").map { _ in } }),
+            ("move", "上/舊", ["舊", "上", "上/舊"], { repo.moveFolder(oldFolderPath: "舊", newParentFolderPath: "上").map { _ in } }),
             ("dissolve", "", ["舊"], { repo.deleteFolder("舊", deleteBooksInside: false) })
         ]
         for (label, folder, folders, action) in actions {
             try await syncedShelf(folder: "舊")
-            try await blocking([Self.meta]) { action() }
+            try await blocking([Self.meta]) { assertNotSaved(action(), label) }
             for round in 1...2 {
                 try await assertSyncs(label)
                 XCTAssertEqual(book("A")?.folderPath, folder, "\(label) \(round)")
@@ -684,13 +736,23 @@ final class UserActionWriteFailureTests: XCTestCase {
     }
 
     /// The other way round: the new folder exists, but the books are still in the old one, which therefore comes back.
-    func testKnownDefectARenamedFolderComesBackIfTheShelfCannotBeWritten() async throws {
+    func testChangingAFolderIsReportedIfTheShelfCannotBeWritten() async throws {
         try await syncedShelf(folder: "舊")
-        try await blocking([Self.shelf]) { repo.renameFolder(oldFolderPath: "舊", newSegmentName: "新") }
+        try await blocking([Self.shelf]) { assertNotSaved(repo.renameFolder(oldFolderPath: "舊", newSegmentName: "新")) }
         XCTAssertEqual(repo.loadSavedFolders(), ["新"])
         try await assertSyncs("rename")
         XCTAssertEqual(book("A")?.folderPath, "舊")
         XCTAssertEqual(repo.loadSavedFolders(), ["舊", "新"])
+    }
+
+    func testChangingAFolderReturnsItsNewPath() async throws {
+        try await syncedShelf(folder: "舊")
+        XCTAssertEqual(try repo.renameFolder(oldFolderPath: "舊", newSegmentName: "新").get(), "新")
+        XCTAssertEqual(try repo.moveFolder(oldFolderPath: "新", newParentFolderPath: "上").get(), "上/新")
+        XCTAssertEqual(try repo.moveFolder(oldFolderPath: "上/新", newParentFolderPath: "上").get(), "上/新", "unchanged")
+        XCTAssertEqual(book("A")?.folderPath, "上/新")
+        assertSaved(repo.deleteFolder("上/新", deleteBooksInside: false))
+        XCTAssertEqual(book("A")?.folderPath, "上")
     }
 
     func testAFolderIsKeptWithItsBooksIfTheirDeletionCannotBeRecorded() async throws {
@@ -721,17 +783,20 @@ final class UserActionWriteFailureTests: XCTestCase {
         return ((profile?["settings"] as? [String: Any])?["fontSizeSp"] as? NSNumber)?.floatValue
     }
 
-    func testKnownDefectReaderSettingsThatCannotBeWrittenAreLost() async throws {
+    func testReaderSettingsThatCannotBeWrittenAreReported() async throws {
         try await syncedShelf()
         var changed = ReaderSettings()
         repo.saveSettings(changed)
         let before = changed.fontSizeSp
         changed.fontSizeSp = before + 3
-        try await blocking([Self.settings]) { repo.saveSettings(changed) }
+        try await blocking([Self.settings]) { assertNotSaved(repo.saveSettings(changed)) }
         let report = try await sync { $0.syncReaderSettings = true }
         XCTAssertEqual(report.errors, [])
         XCTAssertEqual(repo.loadSettings().fontSizeSp, before)
         XCTAssertEqual(try recordedFontSize(), before)
+
+        assertSaved(repo.saveSettings(changed))
+        XCTAssertEqual(repo.loadSettings().fontSizeSp, before + 3)
     }
 
     /// Only the time of the change is lost. The settings are kept, here and in the cloud.
@@ -741,24 +806,82 @@ final class UserActionWriteFailureTests: XCTestCase {
         repo.saveSettings(changed)
         _ = try await sync { $0.syncReaderSettings = true }
         changed.fontSizeSp += 3
-        try await blocking([Self.meta]) { repo.saveSettings(changed) }
+        try await blocking([Self.meta]) { assertSaved(repo.saveSettings(changed)) }
         let report = try await sync { $0.syncReaderSettings = true }
         XCTAssertEqual(report.errors, [])
         XCTAssertEqual(repo.loadSettings().fontSizeSp, changed.fontSizeSp)
         XCTAssertEqual(try recordedFontSize(), changed.fontSizeSp)
     }
 
-    /// The next sync reads the configuration from this file, so it still uses the old one.
-    func testKnownDefectACloudConfigurationThatCannotBeWrittenIsLost() async throws {
-        repo.saveCloudSyncConfig(config())
-        let changed = config {
-            $0.webDav.serverUrl = "https://new.example.com"
-            $0.syncBookFiles = false
-        }
+    /// A sync reads the configuration from this file, so it would use the old one.
+    func testASyncWithAConfigurationThatCannotBeWrittenIsNotStarted() async throws {
+        SaveNotice.shared.hide()
+        defer { SaveNotice.shared.hide() }
+        let stored = CloudSyncConfig()
+        repo.saveCloudSyncConfig(stored)
+        let changed = config { $0.webDav.serverUrl = "https://new.example.com" }
         try await blocking([Self.syncConfig]) {
-            guard case .failure = repo.saveCloudSyncConfig(changed) else { return XCTFail("not blocked") }
+            assertNotSaved(repo.saveCloudSyncConfig(changed))
+            CloudSyncCoordinator.shared.startManualSync(config: changed)
+            XCTAssertFalse(CloudSyncCoordinator.shared.isSyncing)
+            XCTAssertTrue(SaveNotice.shared.isShowing)
         }
-        XCTAssertEqual(repo.loadCloudSyncConfig(), config())
+        XCTAssertEqual(repo.loadCloudSyncConfig(), stored)
+    }
+
+    // MARK: - The notice
+
+    func testOnlyAFailureShowsTheNotice() {
+        let notice = SaveNotice.shared
+        notice.hide()
+        defer { notice.hide() }
+        XCTAssertEqual(SaveNotice.text, "沒有存到，請確認儲存空間")
+        XCTAssertTrue(notice.check(Result<Void, Error>.success(())))
+        XCTAssertFalse(notice.isShowing)
+        XCTAssertFalse(notice.check(Result<String, Error>.failure(CocoaError(.fileWriteOutOfSpace))))
+        XCTAssertTrue(notice.isShowing)
+        XCTAssertTrue(notice.check(Result<Void, Error>.success(())))
+        XCTAssertTrue(notice.isShowing, "another save does not hide it")
+    }
+
+    // MARK: - Fonts
+
+    func testAFontThatCannotBeCopiedIsReportedAndLeavesTheOldOne() throws {
+        let fm = FileManager.default
+        let fonts = FontManager.publicFontsDirectory
+        let name = "test-\(UUID().uuidString).ttf"
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let source = dir.appendingPathComponent(name)
+        let installed = fonts.appendingPathComponent(name)
+        defer {
+            try? fm.setAttributes([.immutable: false], ofItemAtPath: fonts.path)
+            try? fm.removeItem(at: dir)
+            try? fm.removeItem(at: installed)
+        }
+        func assertImport(_ imported: Int, _ failed: Int, _ label: String) {
+            let result = FontManager.importFontFiles([source])
+            XCTAssertEqual(result.imported, imported, label)
+            XCTAssertEqual(result.failed, failed, label)
+        }
+        let filesBefore = Set(try fm.contentsOfDirectory(atPath: fonts.path))
+        try Data("old".utf8).write(to: source)
+        assertImport(1, 0, "new")
+        XCTAssertEqual(try Data(contentsOf: installed), Data("old".utf8))
+
+        try fm.removeItem(at: source)
+        assertImport(0, 1, "unreadable")
+        XCTAssertEqual(try? Data(contentsOf: installed), Data("old".utf8), "unreadable")
+
+        try Data("new".utf8).write(to: source)
+        try fm.setAttributes([.immutable: true], ofItemAtPath: fonts.path)
+        assertImport(0, 1, "not writable")
+        try fm.setAttributes([.immutable: false], ofItemAtPath: fonts.path)
+        XCTAssertEqual(try? Data(contentsOf: installed), Data("old".utf8), "not writable")
+
+        assertImport(1, 0, "replaced")
+        XCTAssertEqual(try Data(contentsOf: installed), Data("new".utf8))
+        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: fonts.path)), filesBefore.union([name]))
     }
 
     // MARK: - Importing books
@@ -966,18 +1089,20 @@ final class UserActionWriteFailureTests: XCTestCase {
 
     // MARK: - Extensions
 
-    /// The pins shown are those of the file as it would have been. The next sync shows those of the file.
-    func testKnownDefectPinningASourceThatCannotBeWrittenIsUndoneByTheNextSync() async throws {
+    func testPinningASourceThatCannotBeWrittenIsReportedAndLooksUnchanged() async throws {
         try await syncedShelf()
         extensions.togglePinSource("test-old")
         _ = try await sync { $0.syncExtensions = true }
         for (source, wasPinned) in [("test-new", false), ("test-old", true)] {
             XCTAssertEqual(extensions.pinnedSourceIds.contains(source), wasPinned, source)
-            try await blocking([Self.extensionMeta]) { extensions.togglePinSource(source) }
-            XCTAssertEqual(extensions.pinnedSourceIds.contains(source), !wasPinned, "\(source) looks changed")
+            try await blocking([Self.extensionMeta]) { assertNotSaved(extensions.togglePinSource(source), source) }
+            XCTAssertEqual(extensions.pinnedSourceIds.contains(source), wasPinned, "\(source) looks changed")
             let report = try await sync { $0.syncExtensions = true }
             XCTAssertEqual(report.errors, [], source)
             XCTAssertEqual(extensions.pinnedSourceIds.contains(source), wasPinned, "\(source) after a sync")
+
+            assertSaved(extensions.togglePinSource(source), source)
+            XCTAssertEqual(extensions.pinnedSourceIds.contains(source), !wasPinned, "\(source) written")
         }
     }
 
@@ -998,16 +1123,17 @@ final class UserActionWriteFailureTests: XCTestCase {
         )
     }
 
-    private func putWorkOnShelf() {
-        OnlineLibraryStore.shared.setInShelf(work: work, inShelf: true, repository: repo)
+    @discardableResult
+    private func putWorkOnShelf() -> Result<Void, Error> {
+        OnlineLibraryStore.shared.setInShelf(work: work, inShelf: true, repository: repo).saved
     }
 
     /// The app keeps the works in memory, so a sync before it is closed still saves them.
-    func testKnownDefectAnOnlineWorkThatCannotBeWrittenIsLostWhenTheAppIsReopened() async throws {
+    func testAnOnlineWorkThatCannotBeWrittenIsReported() async throws {
         for syncsFirst in [false, true] {
             let label = "syncs first: \(syncsFirst)"
             try await syncedShelf()
-            try await blocking([Self.onlineLibrary]) { putWorkOnShelf() }
+            try await blocking([Self.onlineLibrary]) { assertNotSaved(putWorkOnShelf(), label) }
             XCTAssertTrue(shelfIds().contains(work.bookId), label)
             if syncsFirst { try await assertSyncs(label) }
             try reopenOnlineLibrary()
@@ -1015,13 +1141,13 @@ final class UserActionWriteFailureTests: XCTestCase {
         }
     }
 
-    func testKnownDefectADeletedOnlineWorkComesBackWhenTheAppIsReopened() async throws {
+    func testADeletedOnlineWorkThatCannotBeWrittenIsReported() async throws {
         for syncsFirst in [false, true] {
             let label = "syncs first: \(syncsFirst)"
             try await syncedShelf()
             putWorkOnShelf()
             try await assertSyncs(label)
-            try await blocking([Self.onlineLibrary]) { repo.deleteBook(work.bookId) }
+            try await blocking([Self.onlineLibrary]) { assertNotSaved(repo.deleteBook(work.bookId), label) }
             XCTAssertFalse(shelfIds().contains(work.bookId), label)
             if syncsFirst { try await assertSyncs(label) }
             try reopenOnlineLibrary()
@@ -1029,6 +1155,23 @@ final class UserActionWriteFailureTests: XCTestCase {
             try await assertSyncs(label)
             XCTAssertEqual(shelfIds().contains(work.bookId), !syncsFirst, "\(label), after a sync")
         }
+    }
+
+    func testChangesToAnOnlineWorkOnTheShelfAreReportedIfTheWorksCannotBeWritten() async throws {
+        let repo = self.repo
+        let id: Set<String> = [work.bookId]
+        let changes: [(String, () -> Result<Void, Error>)] = [
+            ("read", { repo.setBooksReadStatus(id, isRead: true) }),
+            ("tags", { repo.addTagsToBooks(id, tagsToAdd: ["標籤"]) }),
+            ("folder", { repo.moveBooksToFolder(id, targetFolderPath: "新") }),
+            ("folder and books", { repo.deleteFolder("新", deleteBooksInside: true) })
+        ]
+        try await syncedShelf()
+        assertSaved(putWorkOnShelf())
+        for (label, change) in changes {
+            try await blocking([Self.onlineLibrary]) { assertNotSaved(change(), label) }
+        }
+        XCTAssertFalse(shelfIds().contains(work.bookId))
     }
 
     /// Whatever only the shelf misses is put right when the app is reopened.
@@ -1045,13 +1188,16 @@ final class UserActionWriteFailureTests: XCTestCase {
         XCTAssertFalse(shelfIds().contains(work.bookId))
     }
 
-    func testKnownDefectProgressInAnOnlineWorkThatCannotBeWrittenIsLostWhenTheAppIsReopened() async throws {
+    func testProgressInAnOnlineWorkThatCannotBeWrittenIsReported() async throws {
         try await syncedShelf()
         putWorkOnShelf()
         try await blocking([Self.onlineLibrary]) {
-            OnlineLibraryStore.shared.saveChapterProgress(
+            assertNotSaved(OnlineLibraryStore.shared.saveChapterProgress(
                 workKey: work.workKey, chapterUrl: "/1", pageIndex: 3, pageCount: 10, repository: repo
-            )
+            )?.saved)
+            assertNotSaved(OnlineLibraryStore.shared.setChapterReadStatus(
+                workKey: work.workKey, chapterUrl: "/2", read: true, repository: repo
+            )?.saved)
         }
         XCTAssertEqual(OnlineLibraryStore.shared.getWork(work.workKey)?.chapterProgress["/1"]?.lastPageRead, 3)
         try reopenOnlineLibrary()

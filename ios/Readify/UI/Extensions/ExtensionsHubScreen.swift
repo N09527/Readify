@@ -393,7 +393,7 @@ struct ExtensionsHubScreen: View {
 
             HStack(spacing: 2) {
                 Button {
-                    model.togglePinSource(src.id)
+                    SaveNotice.shared.check(model.togglePinSource(src.id))
                 } label: {
                     Image(systemName: isPinned ? "star.fill" : "star")
                         .font(.system(size: 16, weight: .medium))

@@ -67,10 +67,12 @@ enum FontManager {
         return targetPath
     }
 
-    static func importFontFiles(_ urls: [URL]) -> Int {
+    /// A font that cannot be copied leaves the one of the same name as it was.
+    static func importFontFiles(_ urls: [URL]) -> (imported: Int, failed: Int) {
         let destDir = publicFontsDirectory
         let fm = FileManager.default
         var imported = 0
+        var failed = 0
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -78,14 +80,21 @@ enum FontManager {
             let ext = url.pathExtension.lowercased()
             guard fontExtensions.contains(ext) else { continue }
             let dest = destDir.appendingPathComponent(url.lastPathComponent)
-            if fm.fileExists(atPath: dest.path) {
-                try? fm.removeItem(at: dest)
-            }
-            if (try? fm.copyItem(at: url, to: dest)) != nil {
+            let copy = destDir.appendingPathComponent(".\(UUID().uuidString)")
+            do {
+                try fm.copyItem(at: url, to: copy)
+                if fm.fileExists(atPath: dest.path) {
+                    _ = try fm.replaceItemAt(dest, withItemAt: copy)
+                } else {
+                    try fm.moveItem(at: copy, to: dest)
+                }
                 imported += 1
+            } catch {
+                try? fm.removeItem(at: copy)
+                failed += 1
             }
         }
-        return imported
+        return (imported, failed)
     }
 
     static func scanAvailableFonts(customFolderBookmark: String?) -> [LocalFontItem] {
