@@ -445,8 +445,9 @@ struct ReaderScreen: View {
                     setMenuVisible(false)
                 },
                 onDeleteBookmark: { bmId in
-                    repository.deleteBookmarks([bmId])
+                    let result = repository.deleteBookmarks([bmId])
                     bookmarks = repository.loadBookmarksForBook(book.id)
+                    return result
                 }
             )
         }
@@ -1039,9 +1040,13 @@ struct ReaderScreen: View {
     private func toggleCurrentPageBookmark() {
         let existing = currentSpreadBookmarks
         if !existing.isEmpty {
-            repository.deleteBookmarks(Set(existing.map(\.id)))
+            let result = repository.deleteBookmarks(Set(existing.map(\.id)))
             bookmarks = repository.loadBookmarksForBook(book.id)
-            showToast("已移除此頁書籤")
+            if case .failure(let error) = result {
+                showToast("沒有移除書籤：\(error.localizedDescription)")
+            } else {
+                showToast("已移除此頁書籤")
+            }
             return
         }
 
@@ -1569,9 +1574,11 @@ private struct TocAndBookmarksSheet: View {
     let resolvedTheme: ReaderTheme
     let onSelectChapter: (Int) -> Void
     let onSelectBookmark: (BookmarkItem) -> Void
-    let onDeleteBookmark: (String) -> Void
+    let onDeleteBookmark: (String) -> Result<Void, Error>
 
     @State private var selectedTab = 0
+    @State private var deletionError = ""
+    @State private var showDeletionError = false
     @Environment(\.dismiss) private var dismiss
 
     private var palette: ReadifyPalette {
@@ -1689,7 +1696,10 @@ private struct TocAndBookmarksSheet: View {
                                     .buttonStyle(.plain)
 
                                     Button(role: .destructive) {
-                                        onDeleteBookmark(bm.id)
+                                        if case .failure(let error) = onDeleteBookmark(bm.id) {
+                                            deletionError = error.localizedDescription
+                                            showDeletionError = true
+                                        }
                                     } label: {
                                         Image(systemName: "trash")
                                             .foregroundStyle(p.danger)
@@ -1714,6 +1724,11 @@ private struct TocAndBookmarksSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("關閉") { dismiss() }
                 }
+            }
+            .alert("沒有移除書籤", isPresented: $showDeletionError) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text(deletionError)
             }
         }
         .preferredColorScheme(resolvedTheme == .NIGHT ? .dark : .light)

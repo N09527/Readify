@@ -110,6 +110,11 @@ struct CloudSyncConfig: Equatable, Sendable {
         }
     }
 
+    /// Whether there is a cloud to sync with, even if it is not the one selected now.
+    var hasAnyProviderConfigured: Bool {
+        webDav.isConfigured || googleDrive.isAuthorized || oneDrive.isAuthorized
+    }
+
     var shouldAutoSync: Bool {
         autoSyncOnBookOpenClose && isActiveProviderConfigured
     }

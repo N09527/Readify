@@ -320,6 +320,18 @@ final class UserActionWriteFailureTests: XCTestCase {
         XCTAssertEqual(cloud.deletions, [])
     }
 
+    /// It is still recorded if deleting the book makes room, because a cloud may be set up later.
+    func testWithoutACloudADeletionIsRecordedOnceTheBookHasMadeRoom() async throws {
+        try await syncedShelf()
+        repo.saveCloudSyncConfig(CloudSyncConfig())
+        let bookFile = bookURL("A")
+        let full = repository { !FileManager.default.fileExists(atPath: bookFile.path) }
+        XCTAssertNoThrow(try full.deleteBook("A").get())
+        XCTAssertEqual(shelfIds(), ["keep"])
+        XCTAssertEqual(repo.loadDeletedBookTombstones().map(\.id), ["A"])
+        XCTAssertEqual(repo.loadDeletedBookmarkIds(), ["mark"])
+    }
+
     /// The user may switch back to a cloud that is signed in but not the selected one.
     func testACloudThatIsNotSelectedAlsoNeedsTheRecord() async throws {
         try await syncedShelf()
