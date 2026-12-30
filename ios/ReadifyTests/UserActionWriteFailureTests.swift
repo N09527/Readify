@@ -702,13 +702,12 @@ final class UserActionWriteFailureTests: XCTestCase {
         XCTAssertEqual(repo.loadSavedFolders(), ["新"])
     }
 
-    /// The new folder is there, but empty.
-    func testMovingABookThatCannotBeWrittenIsReported() async throws {
+    func testMovingABookThatCannotBeWrittenIsReportedAndLeavesNoEmptyFolder() async throws {
         try await syncedShelf()
         try await blocking([Self.shelf]) { assertNotSaved(repo.moveBooksToFolder(["A"], targetFolderPath: "新")) }
         try await assertSyncs("move")
         XCTAssertEqual(book("A")?.folderPath, "")
-        XCTAssertEqual(repo.loadSavedFolders(), ["新"])
+        XCTAssertEqual(repo.loadSavedFolders(), [])
 
         assertSaved(repo.moveBooksToFolder(["A"], targetFolderPath: "新"))
         XCTAssertEqual(book("A")?.folderPath, "新")
@@ -716,33 +715,35 @@ final class UserActionWriteFailureTests: XCTestCase {
         XCTAssertEqual(book("A")?.folderPath, "")
     }
 
-    /// The books follow, but the old folder stays, empty.
-    func testChangingAFolderIsReportedIfTheFoldersCannotBeWritten() async throws {
-        let repo = self.repo
-        let actions: [(String, String, Set<String>, () -> Result<Void, Error>)] = [
-            ("rename", "新", ["舊", "新"], { repo.renameFolder(oldFolderPath: "舊", newSegmentName: "新").map { _ in } }),
-            ("move", "上/舊", ["舊", "上", "上/舊"], { repo.moveFolder(oldFolderPath: "舊", newParentFolderPath: "上").map { _ in } }),
-            ("dissolve", "", ["舊"], { repo.deleteFolder("舊", deleteBooksInside: false) })
-        ]
-        for (label, folder, folders, action) in actions {
-            try await syncedShelf(folder: "舊")
-            try await blocking([Self.meta]) { assertNotSaved(action(), label) }
-            for round in 1...2 {
-                try await assertSyncs(label)
-                XCTAssertEqual(book("A")?.folderPath, folder, "\(label) \(round)")
-                XCTAssertEqual(repo.loadSavedFolders(), folders, "\(label) \(round)")
-            }
-        }
+    /// The folder still exists, because the book is in it.
+    func testABookIsMovedEvenIfTheFoldersCannotBeWritten() async throws {
+        try await syncedShelf()
+        try await blocking([Self.meta]) { assertNotSaved(repo.moveBooksToFolder(["A"], targetFolderPath: "新")) }
+        try await assertSyncs("move")
+        XCTAssertEqual(book("A")?.folderPath, "新")
+        XCTAssertEqual(repo.loadSavedFolders(), ["新"])
     }
 
-    /// The other way round: the new folder exists, but the books are still in the old one, which therefore comes back.
-    func testChangingAFolderIsReportedIfTheShelfCannotBeWritten() async throws {
-        try await syncedShelf(folder: "舊")
-        try await blocking([Self.shelf]) { assertNotSaved(repo.renameFolder(oldFolderPath: "舊", newSegmentName: "新")) }
-        XCTAssertEqual(repo.loadSavedFolders(), ["新"])
-        try await assertSyncs("rename")
-        XCTAssertEqual(book("A")?.folderPath, "舊")
-        XCTAssertEqual(repo.loadSavedFolders(), ["舊", "新"])
+    /// Otherwise an empty folder stays behind: the old one, or the new one.
+    func testAFolderAndItsBooksStayAsTheyAreIfEitherCannotBeWritten() async throws {
+        let repo = self.repo
+        let actions: [(String, () -> Result<Void, Error>)] = [
+            ("rename", { repo.renameFolder(oldFolderPath: "舊", newSegmentName: "新").map { _ in } }),
+            ("move", { repo.moveFolder(oldFolderPath: "舊", newParentFolderPath: "上").map { _ in } }),
+            ("dissolve", { repo.deleteFolder("舊", deleteBooksInside: false) })
+        ]
+        for (name, action) in actions {
+            for file in [Self.meta, Self.shelf] {
+                let label = "\(name), \(file)"
+                try await syncedShelf(folder: "舊")
+                try await blocking([file]) { assertNotSaved(action(), label) }
+                for round in 1...2 {
+                    XCTAssertEqual(book("A")?.folderPath, "舊", "\(label) \(round)")
+                    XCTAssertEqual(repo.loadSavedFolders(), ["舊"], "\(label) \(round)")
+                    try await assertSyncs(label)
+                }
+            }
+        }
     }
 
     func testChangingAFolderReturnsItsNewPath() async throws {
@@ -772,6 +773,45 @@ final class UserActionWriteFailureTests: XCTestCase {
         XCTAssertEqual(shelfIds(), [])
         XCTAssertEqual(repo.loadSavedFolders(), [])
         XCTAssertEqual(try recordedIds("books"), [])
+    }
+
+    /// Like a book: first the extracted pages make room, and without a cloud the books make it.
+    func testAFolderIsDeletedOnceThereIsRoomForItsRecord() async throws {
+        let bookFile = bookURL("A")
+        for hasCloud in [true, false] {
+            let label = "cloud: \(hasCloud)"
+            try await syncedShelf(folder: "舊")
+            try extractPages()
+            if !hasCloud { repo.saveCloudSyncConfig(CloudSyncConfig()) }
+            let blocker = hasCloud ? extractedPages : bookFile
+            let full = repository { !FileManager.default.fileExists(atPath: blocker.path) }
+            XCTAssertNoThrow(try full.deleteFolder("舊", deleteBooksInside: true).get(), label)
+            XCTAssertEqual(shelfIds(), [], label)
+            XCTAssertEqual(repo.loadSavedFolders(), [], label)
+            XCTAssertEqual(Set(repo.loadDeletedBookTombstones().map(\.id)), ["A", "keep"], label)
+        }
+    }
+
+    /// The user may want to keep an empty folder, and nothing tells it apart from one that was made empty on purpose.
+    func testAFolderStaysWhenItsLastBookIsDeletedOrMovedAway() async throws {
+        let repo = self.repo
+        let actions: [(String, () -> Void)] = [
+            ("delete", { repo.deleteBooks(["A", "keep"]) }),
+            ("move", { repo.moveBooksToFolder(["A", "keep"], targetFolderPath: "") })
+        ]
+        for (label, action) in actions {
+            try await syncedShelf(folder: "舊")
+            action()
+            for round in 1...2 {
+                try await assertSyncs("\(label) \(round)")
+                XCTAssertEqual(repo.loadSavedFolders(), ["舊"], "\(label) \(round)")
+            }
+            repo.deleteFolder("舊", deleteBooksInside: true)
+            for round in 1...2 {
+                try await assertSyncs("\(label) \(round), folder deleted")
+                XCTAssertEqual(repo.loadSavedFolders(), [], "\(label) \(round), folder deleted")
+            }
+        }
     }
 
     // MARK: - Settings
@@ -1141,20 +1181,54 @@ final class UserActionWriteFailureTests: XCTestCase {
         }
     }
 
-    func testADeletedOnlineWorkThatCannotBeWrittenIsReported() async throws {
-        for syncsFirst in [false, true] {
-            let label = "syncs first: \(syncsFirst)"
+    /// Deleted from the shelf or from the page of the work. It would come back when the app is reopened.
+    func testAnOnlineWorkIsKeptIfItsDeletionCannotBeWritten() async throws {
+        let repo = self.repo
+        let work = self.work
+        let actions: [(String, () -> Result<Void, Error>?)] = [
+            ("shelf", { repo.deleteBook(work.bookId) }),
+            ("with a book", { repo.deleteBooks([work.bookId, "A"]) }),
+            ("page", {
+                guard let current = OnlineLibraryStore.shared.getWork(work.workKey) else { return nil }
+                return OnlineLibraryStore.shared.setInShelf(work: current, inShelf: false, repository: repo).saved
+            })
+        ]
+        for (label, action) in actions {
             try await syncedShelf()
             putWorkOnShelf()
             try await assertSyncs(label)
-            try await blocking([Self.onlineLibrary]) { assertNotSaved(repo.deleteBook(work.bookId), label) }
-            XCTAssertFalse(shelfIds().contains(work.bookId), label)
-            if syncsFirst { try await assertSyncs(label) }
-            try reopenOnlineLibrary()
-            XCTAssertEqual(shelfIds().contains(work.bookId), !syncsFirst, label)
+            let all: Set<String> = ["A", "keep", work.bookId]
+            try await blocking([Self.onlineLibrary]) { assertNotSaved(action(), label) }
+            XCTAssertEqual(shelfIds(), all, label)
             try await assertSyncs(label)
-            XCTAssertEqual(shelfIds().contains(work.bookId), !syncsFirst, "\(label), after a sync")
+            XCTAssertEqual(shelfIds(), all, "\(label), after a sync")
+            try reopenOnlineLibrary()
+            XCTAssertEqual(shelfIds(), all, "\(label), reopened")
+
+            assertSaved(action(), label)
+            for round in 1...2 {
+                XCTAssertFalse(shelfIds().contains(work.bookId), "\(label) \(round), written")
+                try await assertSyncs("\(label) \(round), written")
+                try reopenOnlineLibrary()
+            }
         }
+    }
+
+    /// So does deleting the folder that the work is in.
+    func testAFolderIsKeptIfTheDeletionOfAWorkInItCannotBeWritten() async throws {
+        try await syncedShelf(folder: "舊")
+        putWorkOnShelf()
+        repo.moveBooksToFolder([work.bookId], targetFolderPath: "舊")
+        try await blocking([Self.onlineLibrary]) {
+            for result in [repo.deleteBook(work.bookId), repo.deleteFolder("舊", deleteBooksInside: true)] {
+                guard case .failure(let error) = result else { return XCTFail("not reported") }
+                XCTAssertTrue(error.localizedDescription.contains("線上書庫沒有存到"), error.localizedDescription)
+            }
+        }
+        try await assertSyncs("folder")
+        try reopenOnlineLibrary()
+        XCTAssertEqual(shelfIds(), ["A", "keep", work.bookId])
+        XCTAssertEqual(repo.loadSavedFolders(), ["舊"])
     }
 
     func testChangesToAnOnlineWorkOnTheShelfAreReportedIfTheWorksCannotBeWritten() async throws {
@@ -1171,7 +1245,17 @@ final class UserActionWriteFailureTests: XCTestCase {
         for (label, change) in changes {
             try await blocking([Self.onlineLibrary]) { assertNotSaved(change(), label) }
         }
-        XCTAssertFalse(shelfIds().contains(work.bookId))
+        XCTAssertTrue(shelfIds().contains(work.bookId), "not deleted")
+        XCTAssertEqual(repo.loadSavedFolders(), ["新"])
+
+        // The folder is gone all the same, so the message must not say that it stays as it is.
+        try await blocking([Self.onlineLibrary]) {
+            XCTAssertThrowsError(try repo.deleteFolder("新", deleteBooksInside: false).get()) {
+                XCTAssertTrue($0 is WorkFoldersNotSavedError, "\($0)")
+            }
+        }
+        XCTAssertEqual(book(work.bookId)?.folderPath, "")
+        XCTAssertEqual(repo.loadSavedFolders(), [])
     }
 
     /// Whatever only the shelf misses is put right when the app is reopened.

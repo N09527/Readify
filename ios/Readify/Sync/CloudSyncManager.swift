@@ -1901,6 +1901,53 @@ final class CloudSyncManager {
         }
     }
 
+    /// The shelf of this device merged with a backup. Nothing is changed by making one.
+    private struct BackupMerge {
+        /// Those on this device, with their id in the backup.
+        var books: [BookItem] = []
+        /// From the id on this device to the one in the backup, where they differ.
+        var idRemap: [String: String] = [:]
+        var remoteOnly: [RemoteBookRecord] = []
+    }
+
+    private func mergeBackupBooks(
+        local: [BookItem],
+        remote: [RemoteBookRecord],
+        remoteSupportsFolders: Bool
+    ) -> BackupMerge {
+        var result = BackupMerge()
+        var matchedRemoteIds: Set<String> = []
+        for local in local {
+            guard let match = findMatchingRemoteBook(
+                local: local, remoteBooks: remote, alreadyMatchedIds: matchedRemoteIds
+            ) else {
+                result.books.append(local)
+                continue
+            }
+            matchedRemoteIds.insert(match.id)
+            var merged = local
+            if local.id != match.id {
+                result.idRemap[local.id] = match.id
+                merged.id = match.id
+            }
+            if match.lastReadTime >= local.lastReadTime {
+                if !match.tags.isEmpty || remoteSupportsFolders { merged.tags = match.tags }
+                if match.hasFolderPathKey { merged.folderPath = match.folderPath }
+                merged.lastChapterIndex = match.lastChapterIndex
+                merged.lastCharOffset = match.lastCharOffset
+                merged.lastPageIndex = match.lastPageIndex
+                merged.lastReadTime = match.lastReadTime
+                merged.contentType = match.contentType
+                merged.readingProgress = match.readingProgress
+                merged.isRead = match.isRead
+                merged.hasStartedReading = match.hasStartedReading
+            }
+            result.books.append(merged)
+        }
+        result.remoteOnly = remote.filter { !matchedRemoteIds.contains($0.id) }
+        return result
+    }
+
     private func performImportLocalBackupURL(
         _ srcURL: URL,
         onProgress: @escaping @Sendable (String) async -> Void
@@ -1965,49 +2012,26 @@ final class CloudSyncManager {
             }
         }
 
-        // Merge Books
-        let localBooks = repository.loadBooks().filter { $0.format != .ONLINE }
+        // Only decides which book files to restore. The user can go on changing things, so everything is read again below.
+        let isShelfReadable = (try? repository.checkShelfReadable()) != nil
         let remoteBooks = parseRemoteBooks(backupJson).filter { $0.format != .ONLINE }
         let remoteSupportsFolders = (backupJson["folderTimestamps"] != nil) || (backupJson["deletedFolderTimestamps"] != nil)
-        var matchedRemoteIds: Set<String> = []
-        var bookIdRemap: [String: String] = [:]
-        var mergedBooks: [BookItem] = []
-
-        for local in localBooks {
-            if let match = findMatchingRemoteBook(local: local, remoteBooks: remoteBooks, alreadyMatchedIds: matchedRemoteIds) {
-                matchedRemoteIds.insert(match.id)
-                var merged = local
-                if local.id != match.id {
-                    bookIdRemap[local.id] = match.id
-                    merged.id = match.id
-                }
-                if match.lastReadTime >= local.lastReadTime {
-                    if !match.tags.isEmpty || remoteSupportsFolders { merged.tags = match.tags }
-                    if match.hasFolderPathKey { merged.folderPath = match.folderPath }
-                    merged.lastChapterIndex = match.lastChapterIndex
-                    merged.lastCharOffset = match.lastCharOffset
-                    merged.lastPageIndex = match.lastPageIndex
-                    merged.lastReadTime = match.lastReadTime
-                    merged.contentType = match.contentType
-                    merged.readingProgress = match.readingProgress
-                    merged.isRead = match.isRead
-                    merged.hasStartedReading = match.hasStartedReading
-                }
-                mergedBooks.append(merged)
-            } else {
-                mergedBooks.append(local)
-            }
+        func mergeWithBackup() -> BackupMerge {
+            mergeBackupBooks(
+                local: repository.loadBooks().filter { $0.format != .ONLINE },
+                remote: remoteBooks,
+                remoteSupportsFolders: remoteSupportsFolders
+            )
         }
 
-        var restoredBookFiles = 0
+        var restoredById: [String: BookItem] = [:]
         // Book files that are not on the shelf would only take up space, so a restore that stops takes them back.
         var addedBookFiles: [URL] = []
         var shelfSaved = false
         defer {
             if !shelfSaved { addedBookFiles.forEach { try? fm.removeItem(at: $0) } }
         }
-        var outdatedTombstoneIds: Set<String> = []
-        for remote in remoteBooks where !matchedRemoteIds.contains(remote.id) {
+        for remote in mergeWithBackup().remoteOnly {
             let safeExt = remote.ext.isEmpty ? remote.format.rawValue.lowercased() : remote.ext
             let primaryBundled = tempDir.appendingPathComponent("books/\(remote.remoteFileName)")
             let altBundled = tempDir.appendingPathComponent("books/\(remote.id).\(safeExt)")
@@ -2025,21 +2049,6 @@ final class CloudSyncManager {
                 if isNewFile { addedBookFiles.append(destURL) }
                 let sizeBytes = ((try? fm.attributesOfItem(atPath: destURL.path))?[.size] as? NSNumber)?.int64Value ?? 0
                 let computedHash = remote.contentHash.isEmpty ? repository.computeFastFingerprint(fileURL: destURL) : remote.contentHash
-                let existingTombstones = repository.loadDeletedBookTombstones()
-                var maxMatchedDeletedAt: Int64 = 0
-                for t in existingTombstones where tombstoneMatchesBook(
-                    tombstone: t,
-                    id: remote.id,
-                    contentHash: computedHash,
-                    sourceFileName: remote.sourceFileName,
-                    fileSizeBytes: sizeBytes
-                ) {
-                    maxMatchedDeletedAt = max(maxMatchedDeletedAt, t.deletedAtMs)
-                    outdatedTombstoneIds.insert(t.id)
-                }
-                let effectiveAddedTime = maxMatchedDeletedAt > 0
-                    ? max(remote.addedTime, maxMatchedDeletedAt + 1)
-                    : remote.addedTime
 
                 let coverRel = "Covers/\(remote.id).img"
                 let coverURL = repository.appSupportDir.appendingPathComponent(coverRel)
@@ -2056,44 +2065,29 @@ final class CloudSyncManager {
                     }
                 }
 
-                mergedBooks.append(
-                    BookItem(
-                        id: remote.id,
-                        title: remote.title,
-                        author: remote.author,
-                        format: remote.format,
-                        contentType: remote.contentType,
-                        localPath: relBookPath,
-                        coverPath: resolvedCover,
-                        tags: remote.tags,
-                        folderPath: remote.folderPath,
-                        lastChapterIndex: remote.lastChapterIndex,
-                        lastCharOffset: remote.lastCharOffset,
-                        lastPageIndex: remote.lastPageIndex,
-                        lastReadTime: remote.lastReadTime,
-                        addedTime: effectiveAddedTime,
-                        sourceFileName: remote.sourceFileName,
-                        fileSizeBytes: sizeBytes,
-                        contentHash: computedHash,
-                        readingProgress: remote.readingProgress,
-                        isRead: remote.isRead,
-                        hasStartedReading: remote.hasStartedReading
-                    )
+                restoredById[remote.id] = BookItem(
+                    id: remote.id,
+                    title: remote.title,
+                    author: remote.author,
+                    format: remote.format,
+                    contentType: remote.contentType,
+                    localPath: relBookPath,
+                    coverPath: resolvedCover,
+                    tags: remote.tags,
+                    folderPath: remote.folderPath,
+                    lastChapterIndex: remote.lastChapterIndex,
+                    lastCharOffset: remote.lastCharOffset,
+                    lastPageIndex: remote.lastPageIndex,
+                    lastReadTime: remote.lastReadTime,
+                    addedTime: remote.addedTime,
+                    sourceFileName: remote.sourceFileName,
+                    fileSizeBytes: sizeBytes,
+                    contentHash: computedHash,
+                    readingProgress: remote.readingProgress,
+                    isRead: remote.isRead,
+                    hasStartedReading: remote.hasStartedReading
                 )
-                restoredBookFiles += 1
             }
-        }
-
-        // Merge Bookmarks
-        let mergedDeletedBookmarks = repository.loadDeletedBookmarkIds().union(parseRemoteStringSet(backupJson, key: "deletedBookmarkIds"))
-        var bmMap: [String: BookmarkItem] = [:]
-        for bm in parseRemoteBookmarks(backupJson) where !mergedDeletedBookmarks.contains(bm.id) {
-            bmMap[bm.id] = bm
-        }
-        for bm in repository.loadAllBookmarks() where !mergedDeletedBookmarks.contains(bm.id) {
-            var copy = bm
-            if let mapped = bookIdRemap[bm.bookId] { copy.bookId = mapped }
-            bmMap[copy.id] = copy
         }
 
         // Merge Per-Device / Per-Platform Settings Profile (auto-matches this device; falls back to legacy backup settings only when no device profiles exist)
@@ -2105,25 +2099,15 @@ final class CloudSyncManager {
         if settingsMerge.appliedFromRemote { try progress.save("閱讀設定", settingsMerge.saved) }
         try progress.check("各裝置的閱讀設定", settingsMerge.profilesSaved)
 
-        // Merge Online Works & Folders
-        let (mergedOnline, mergedDeletedOnline) = mergeOnlineWorks(
-            localWorks: OnlineLibraryStore.shared.getAllWorks(),
-            remoteWorks: parseRemoteOnlineWorks(backupJson),
-            localDeleted: OnlineLibraryStore.shared.getDeletedWorkKeys(),
-            remoteDeleted: parseRemoteStringSet(backupJson, key: "deletedOnlineWorkKeys"),
-            remoteSupportsFolders: remoteSupportsFolders
-        )
-        let liveFolders = Set(
-            (mergedBooks.map(\.folderPath) + mergedOnline.filter(\.inShelf).map(\.folderPath))
-                .flatMap { FolderPaths.ancestorsAndSelf($0) }
-        )
-        let (mergedSavedFolders, mergedDeletedFolders) = mergeFolderTimestamps(
-            localSaved: repository.loadSavedFolderTimestamps(),
-            remoteSaved: parseRemoteFolderTimestamps(backupJson, key: "folderTimestamps"),
-            localDeleted: repository.loadDeletedFolderTimestamps(),
-            remoteDeleted: parseRemoteFolderTimestamps(backupJson, key: "deletedFolderTimestamps"),
-            liveBookFolders: liveFolders
-        )
+        func mergeOnlineWorksWithBackup() -> ([OnlineWorkRecord], Set<String>) {
+            mergeOnlineWorks(
+                localWorks: OnlineLibraryStore.shared.getAllWorks(),
+                remoteWorks: parseRemoteOnlineWorks(backupJson),
+                localDeleted: OnlineLibraryStore.shared.getDeletedWorkKeys(),
+                remoteDeleted: parseRemoteStringSet(backupJson, key: "deletedOnlineWorkKeys"),
+                remoteSupportsFolders: remoteSupportsFolders
+            )
+        }
 
         // Merge Extensions, Repos & Source Browse
         let extensionsBackup = backupJson["extensionsBackup"] as? [String: Any]
@@ -2143,7 +2127,7 @@ final class CloudSyncManager {
         )
         if extensionsBackup != nil { try progress.save("儲存庫與擴充套件設定", extensionsSaved) }
 
-        for ow in mergedOnline where ow.inShelf {
+        for ow in mergeOnlineWorksWithBackup().0 where ow.inShelf {
             guard let thumb = ow.thumbnailUrl, !thumb.isEmpty else { continue }
             let coverURL = repository.coversDir.appendingPathComponent("\(ow.bookId).img")
             let coverSize = ((try? fm.attributesOfItem(atPath: coverURL.path))?[.size] as? NSNumber)?.int64Value ?? 0
@@ -2153,31 +2137,93 @@ final class CloudSyncManager {
             }
         }
 
-        // The order matters if a save fails and the backup is restored again. Bookmarks come before the shelf: once a
-        // book has the id from the backup, nothing tells which bookmarks had its old one. Deletion records go after the
-        // shelf: a book is only made newer than its deletion while the record is there.
-        try progress.save("書籤", repository.saveAllBookmarks(bmMap.values.sorted { $0.createdAt > $1.createdAt }))
-        try progress.save("書籤刪除紀錄", repository.saveDeletedBookmarkIds(mergedDeletedBookmarks))
-        try progress.save("資料夾", repository.saveSavedFolderTimestamps(mergedSavedFolders))
-        try progress.save("資料夾刪除紀錄", repository.saveDeletedFolderTimestamps(mergedDeletedFolders))
-        try progress.save("書架", repository.saveBooks(mergedBooks))
-        shelfSaved = true
-        if !outdatedTombstoneIds.isEmpty {
-            let remaining = repository.loadDeletedBookTombstones().filter { !outdatedTombstoneIds.contains($0.id) }
-            try progress.save("書籍刪除紀錄", repository.saveDeletedBookTombstones(remaining))
-        }
-        try progress.save(
-            "線上書庫",
-            OnlineLibraryStore.shared.replaceSyncedState(
-                mergedWorks: mergedOnline,
-                mergedDeletedSyncKeys: mergedDeletedOnline,
-                repository: repository
+        // Merge what is on this device now with the backup, and save it. Nothing can be saved in between, and nothing here
+        // may wait.
+        func mergeAndSave() throws -> (shelfCount: Int, restoredBookFiles: Int) {
+            // An unreadable shelf looks empty, and saving that would erase it.
+            if isShelfReadable { try progress.check("書架", Result { try repository.checkShelfReadable() }) }
+            let merge = mergeWithBackup()
+            let tombstones = repository.loadDeletedBookTombstones()
+            var outdatedTombstoneIds: Set<String> = []
+            // Without a restored file, the backup has none, or the user has deleted the book in the meantime.
+            let restoredBooks = merge.remoteOnly.compactMap { restoredById[$0.id] }.map { book -> BookItem in
+                let matching = tombstones.filter {
+                    tombstoneMatchesBook(
+                        tombstone: $0,
+                        id: book.id,
+                        contentHash: book.contentHash,
+                        sourceFileName: book.sourceFileName,
+                        fileSizeBytes: book.fileSizeBytes
+                    )
+                }
+                outdatedTombstoneIds.formUnion(matching.map(\.id))
+                let deletedAt = matching.map(\.deletedAtMs).max() ?? 0
+                var newer = book
+                if deletedAt > 0 { newer.addedTime = max(book.addedTime, deletedAt + 1) }
+                return newer
+            }
+            let mergedBooks = merge.books + restoredBooks
+
+            let mergedDeletedBookmarks = repository.loadDeletedBookmarkIds()
+                .union(parseRemoteStringSet(backupJson, key: "deletedBookmarkIds"))
+            var bmMap: [String: BookmarkItem] = [:]
+            for bm in parseRemoteBookmarks(backupJson) where !mergedDeletedBookmarks.contains(bm.id) {
+                bmMap[bm.id] = bm
+            }
+            for bm in repository.loadAllBookmarks() where !mergedDeletedBookmarks.contains(bm.id) {
+                var copy = bm
+                if let mapped = merge.idRemap[bm.bookId] { copy.bookId = mapped }
+                bmMap[copy.id] = copy
+            }
+
+            let (mergedOnline, mergedDeletedOnline) = mergeOnlineWorksWithBackup()
+            let liveFolders = Set(
+                (mergedBooks.map(\.folderPath) + mergedOnline.filter(\.inShelf).map(\.folderPath))
+                    .flatMap { FolderPaths.ancestorsAndSelf($0) }
             )
-        )
+            let (mergedSavedFolders, mergedDeletedFolders) = mergeFolderTimestamps(
+                localSaved: repository.loadSavedFolderTimestamps(),
+                remoteSaved: parseRemoteFolderTimestamps(backupJson, key: "folderTimestamps"),
+                localDeleted: repository.loadDeletedFolderTimestamps(),
+                remoteDeleted: parseRemoteFolderTimestamps(backupJson, key: "deletedFolderTimestamps"),
+                liveBookFolders: liveFolders
+            )
+
+            // The order matters if a save fails and the backup is restored again. Bookmarks come before the shelf: once a
+            // book has the id from the backup, nothing tells which bookmarks had its old one. Deletion records go after
+            // the shelf: a book is only made newer than its deletion while the record is there.
+            try progress.save("書籤", repository.saveAllBookmarks(bmMap.values.sorted { $0.createdAt > $1.createdAt }))
+            try progress.save("書籤刪除紀錄", repository.saveDeletedBookmarkIds(mergedDeletedBookmarks))
+            try progress.save("資料夾", repository.saveSavedFolderTimestamps(mergedSavedFolders))
+            try progress.save("資料夾刪除紀錄", repository.saveDeletedFolderTimestamps(mergedDeletedFolders))
+            try progress.save("書架", repository.saveBooks(mergedBooks))
+            shelfSaved = true
+            // The user may have imported a book while its file was being restored.
+            let shelfFiles = Set(mergedBooks.map { repository.resolveBookFileURL($0).lastPathComponent })
+            for file in addedBookFiles where !shelfFiles.contains(file.lastPathComponent) {
+                try? fm.removeItem(at: file)
+            }
+            if !outdatedTombstoneIds.isEmpty {
+                let remaining = tombstones.filter { !outdatedTombstoneIds.contains($0.id) }
+                try progress.save("書籍刪除紀錄", repository.saveDeletedBookTombstones(remaining))
+            }
+            try progress.save(
+                "線上書庫",
+                OnlineLibraryStore.shared.replaceSyncedState(
+                    mergedWorks: mergedOnline,
+                    mergedDeletedSyncKeys: mergedDeletedOnline,
+                    repository: repository
+                )
+            )
+            return (mergedBooks.count + mergedOnline.filter(\.inShelf).count, restoredBooks.count)
+        }
+        let restored = try repository.withStateLocked {
+            try OnlineLibraryStore.shared.withWorksLocked { try mergeAndSave() }
+        }
 
         let warnSuffix = extWarnings.isEmpty ? "" : "（提示：\(extWarnings.joined(separator: "；"))）"
-        let bookPart = restoredBookFiles > 0 ? "（含 \(restoredBookFiles) 本書檔）" : ""
-        return "備份還原完成！已還原書架共 \(mergedBooks.count + mergedOnline.filter(\.inShelf).count) 本\(bookPart)、儲存庫、擴充套件與來源瀏覽設定\(warnSuffix)"
+        let bookPart = restored.restoredBookFiles > 0 ? "（含 \(restored.restoredBookFiles) 本書檔）" : ""
+        return "備份還原完成！已還原書架共 \(restored.shelfCount) 本\(bookPart)、儲存庫、擴充套件與來源瀏覽設定\(warnSuffix)"
     }
 }
 

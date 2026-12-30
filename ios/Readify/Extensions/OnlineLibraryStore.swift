@@ -330,15 +330,14 @@ final class OnlineLibraryStore: @unchecked Sendable {
         }
         updated.lastReadTime = max(work.lastReadTime, now)
 
-        let saved = lock.withLock {
+        let saved = lock.withLock { () -> Result<Void, Error> in
+            if !inShelf { return removeFromShelfLocked([updated]) }
             worksByKey[updated.workKey] = updated
-            if inShelf {
-                deletedKeys.remove(updated.syncKey)
-            } else {
-                deletedKeys.insert(updated.syncKey)
-            }
+            deletedKeys.remove(updated.syncKey)
             return saveLocked()
         }
+        // Still on the shelf.
+        if !inShelf, case .failure = saved { return (work, saved) }
 
         if inShelf, let coverData, !coverData.isEmpty {
             let coverURL = repository.coversDir.appendingPathComponent("\(updated.bookId).img")
@@ -418,21 +417,33 @@ final class OnlineLibraryStore: @unchecked Sendable {
         return result
     }
 
+    /// If this cannot be saved, all of the works stay on the shelf.
     @discardableResult
     func handleShelfBooksDeleted(_ deletedBookIds: Set<String>) -> Result<Void, Error> {
-        guard !deletedBookIds.isEmpty else { return .success(()) }
-        return lock.withLock {
-            var changed = false
-            for (key, var work) in worksByKey where deletedBookIds.contains(work.bookId) && work.inShelf {
-                work.inShelf = false
-                work.folderPath = ""
-                work.lastReadTime = BookItem.nowMs()
-                worksByKey[key] = work
-                deletedKeys.insert(work.syncKey)
-                changed = true
-            }
-            return changed ? saveLocked() : .success(())
+        lock.withLock {
+            let removed = worksByKey.values
+                .filter { deletedBookIds.contains($0.bookId) && $0.inShelf }
+                .map { work -> OnlineWorkRecord in
+                    var work = work
+                    work.inShelf = false
+                    work.folderPath = ""
+                    work.lastReadTime = BookItem.nowMs()
+                    return work
+                }
+            return removed.isEmpty ? .success(()) : removeFromShelfLocked(removed)
         }
+    }
+
+    /// Changes nothing if it cannot be saved: a work that is only gone from memory comes back when the app is reopened.
+    private func removeFromShelfLocked(_ removed: [OnlineWorkRecord]) -> Result<Void, Error> {
+        let before = (worksByKey, deletedKeys)
+        for work in removed {
+            worksByKey[work.workKey] = work
+            deletedKeys.insert(work.syncKey)
+        }
+        let saved = saveLocked()
+        if case .failure = saved { (worksByKey, deletedKeys) = before }
+        return saved
     }
 
     @discardableResult

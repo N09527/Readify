@@ -62,6 +62,16 @@ extension Result where Success == Void, Failure == Error {
     }
 }
 
+/// Nothing was deleted, because the online works would have come back when the app is reopened.
+struct WorkDeletionNotSavedError: LocalizedError {
+    var errorDescription: String? { "線上書庫沒有存到，請確認儲存空間後再試一次" }
+}
+
+/// The folder and its books were changed, but the online works among them were not saved in their new folder.
+struct WorkFoldersNotSavedError: LocalizedError {
+    var errorDescription: String? { "線上書庫沒有存到，請確認儲存空間" }
+}
+
 /// Nothing was deleted, because the next sync would have brought it back.
 struct DeletionNotRecordedError: LocalizedError {
     var errorDescription: String? { "刪除紀錄沒有存到，請確認儲存空間後再試一次" }
@@ -835,13 +845,14 @@ final class AppRepository: @unchecked Sendable {
     }
 
     /// Records the deletion first: a book deleted without a record comes back with the next sync.
-    /// If that fails and there is a cloud, none of the books is deleted.
-    /// Any other failure means that the books are gone, but the online works among them were not saved as removed.
+    /// If that fails and there is a cloud, none of the books is deleted. Nor is any if there are online works among
+    /// them whose deletion cannot be saved.
     @discardableResult
     func deleteBooks(_ bookIds: Set<String>) -> Result<Void, Error> {
         guard !bookIds.isEmpty else { return .success(()) }
+        ioLock.lock()
+        defer { ioLock.unlock() }
         let fm = FileManager.default
-        let cachesDir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let current = loadBooks()
         let nowMs = BookItem.nowMs()
         let targets = current.filter { bookIds.contains($0.id) }
@@ -877,19 +888,23 @@ final class AppRepository: @unchecked Sendable {
         }
         let allBm = loadAllBookmarks()
         let removedBmIds = Set(allBm.filter { bookIds.contains($0.bookId) }.map { $0.id })
-        func removeExtractedPages() {
-            for target in targets {
-                try? fm.removeItem(at: cachesDir.appendingPathComponent("cbr_cache/\(target.id)"))
-            }
-        }
+        let recordedBefore = (books: loadDeletedBookTombstones(), bookmarkIds: loadDeletedBookmarkIds())
         var recorded = recordDeletions(books: newTombstones, bookmarkIds: removedBmIds)
         if case .failure = recorded {
             // The disk may be full. These pages can be extracted again if the books have to stay.
-            removeExtractedPages()
+            removeExtractedPages(of: bookIds)
             recorded = recordDeletions(books: newTombstones, bookmarkIds: removedBmIds)
         }
         if case .failure = recorded, loadCloudSyncConfig().hasAnyProviderConfigured {
             return .failure(DeletionNotRecordedError())
+        }
+        if case .failure = OnlineLibraryStore.shared.handleShelfBooksDeleted(bookIds) {
+            if case .success = recorded {
+                // Otherwise the next sync would delete the books that stay.
+                saveDeletedBookTombstones(recordedBefore.books)
+                saveDeletedBookmarkIds(recordedBefore.bookmarkIds)
+            }
+            return .failure(WorkDeletionNotSavedError())
         }
 
         for target in targets {
@@ -900,15 +915,20 @@ final class AppRepository: @unchecked Sendable {
                 try? fm.removeItem(at: coverURL)
             }
         }
-        removeExtractedPages()
+        removeExtractedPages(of: bookIds)
         if case .failure = recorded {
             // No cloud needs the record now, but one may be set up later, and there may be room for it now.
             _ = recordDeletions(books: newTombstones, bookmarkIds: removedBmIds)
         }
         saveBooks(current.filter { !bookIds.contains($0.id) })
-        let onlineSaved = OnlineLibraryStore.shared.handleShelfBooksDeleted(bookIds)
         saveAllBookmarks(allBm.filter { !bookIds.contains($0.bookId) })
-        return onlineSaved
+        return .success(())
+    }
+
+    private func removeExtractedPages(of bookIds: Set<String>) {
+        let fm = FileManager.default
+        let cache = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("cbr_cache")
+        for id in bookIds { try? fm.removeItem(at: cache.appendingPathComponent(id)) }
     }
 
     func updateBookProgress(bookId: String, chapterIndex: Int, charOffset: Int, progressFraction: Float) {
@@ -1103,18 +1123,32 @@ final class AppRepository: @unchecked Sendable {
 
     @discardableResult
     func saveSavedFolderTimestamps(_ map: [String: Int64]) -> Result<Void, Error> {
+        saveFolderTimestamps(saved: map)
+    }
+
+    /// In a single write, so either both are saved or neither. What is nil stays as it is.
+    @discardableResult
+    private func saveFolderTimestamps(
+        saved: [String: Int64]? = nil, deleted: [String: Int64]? = nil
+    ) -> Result<Void, Error> {
+        func clean(_ map: [String: Int64]) -> [String: Int64] {
+            var clean: [String: Int64] = [:]
+            for (path, ts) in map {
+                let norm = FolderPaths.normalize(path)
+                if !norm.isEmpty && ts > 0 {
+                    clean[norm] = ts
+                }
+            }
+            return clean
+        }
         ioLock.lock()
         defer { ioLock.unlock() }
         var meta = loadSyncMetaDict()
-        var clean: [String: Int64] = [:]
-        for (path, ts) in map {
-            let norm = FolderPaths.normalize(path)
-            if !norm.isEmpty && ts > 0 {
-                clean[norm] = ts
-            }
+        if let saved {
+            meta["savedFolderTimestamps"] = clean(saved)
+            meta.removeValue(forKey: "savedFolders")
         }
-        meta["savedFolderTimestamps"] = clean
-        meta.removeValue(forKey: "savedFolders")
+        if let deleted { meta["deletedFolderTimestamps"] = clean(deleted) }
         return saveSyncMetaDict(meta)
     }
 
@@ -1137,18 +1171,7 @@ final class AppRepository: @unchecked Sendable {
 
     @discardableResult
     func saveDeletedFolderTimestamps(_ map: [String: Int64]) -> Result<Void, Error> {
-        ioLock.lock()
-        defer { ioLock.unlock() }
-        var meta = loadSyncMetaDict()
-        var clean: [String: Int64] = [:]
-        for (path, ts) in map {
-            let norm = FolderPaths.normalize(path)
-            if !norm.isEmpty && ts > 0 {
-                clean[norm] = ts
-            }
-        }
-        meta["deletedFolderTimestamps"] = clean
-        return saveSyncMetaDict(meta)
+        saveFolderTimestamps(deleted: map)
     }
 
     func loadSavedFolders() -> Set<String> {
@@ -1182,7 +1205,6 @@ final class AppRepository: @unchecked Sendable {
     func moveBooksToFolder(_ bookIds: Set<String>, targetFolderPath: String) -> Result<Void, Error> {
         guard !bookIds.isEmpty else { return .success(()) }
         let normTarget = FolderPaths.normalize(targetFolderPath)
-        let folderSaved = registerFolders([normTarget])
         let now = BookItem.nowMs()
         let updated = loadBooks().map { book -> BookItem in
             guard bookIds.contains(book.id) else { return book }
@@ -1191,8 +1213,10 @@ final class AppRepository: @unchecked Sendable {
             copy.lastReadTime = now
             return copy
         }
-        return folderSaved
-            .and(saveBooks(updated))
+        // Without the books, a new folder would stay behind empty.
+        let booksSaved = saveBooks(updated)
+        guard case .success = booksSaved else { return booksSaved }
+        return registerFolders([normTarget])
             .and(OnlineLibraryStore.shared.handleShelfBookFoldersUpdated(bookIds, repository: self))
     }
 
@@ -1219,43 +1243,54 @@ final class AppRepository: @unchecked Sendable {
         return rewriteFolderPrefixInternal(oldNorm: oldNorm, newNorm: newNorm).map { newNorm }
     }
 
-    /// Leaves the folder as it is if the books inside should be deleted but their deletion could not be recorded.
+    /// Leaves the folder and its books as they are if the change cannot be saved.
+    /// Only after a `WorkFoldersNotSavedError` they are changed.
     @discardableResult
     func deleteFolder(_ folderPath: String, deleteBooksInside: Bool) -> Result<Void, Error> {
         let oldNorm = FolderPaths.normalize(folderPath)
         guard !oldNorm.isEmpty else { return .success(()) }
         if !deleteBooksInside {
-            let parentNorm = FolderPaths.parentOf(oldNorm)
-            return rewriteFolderPrefixInternal(oldNorm: oldNorm, newNorm: parentNorm)
+            return rewriteFolderPrefixInternal(oldNorm: oldNorm, newNorm: FolderPaths.parentOf(oldNorm))
         }
+        ioLock.lock()
+        defer { ioLock.unlock() }
         let currentBooks = loadBooks()
         let targetBookIds = Set(
             currentBooks
                 .filter { FolderPaths.isInsideOrEqual($0.folderPath, oldNorm) }
                 .map(\.id)
         )
-        let booksDeleted = deleteBooks(targetBookIds)
-        if case .failure(is DeletionNotRecordedError) = booksDeleted { return booksDeleted }
-        ioLock.lock()
-        defer { ioLock.unlock() }
         let now = BookItem.nowMs()
-        var saved = loadSavedFolderTimestamps()
-        var deleted = loadDeletedFolderTimestamps()
-        let allKnown = Set(
-            Array(saved.keys) +
-                currentBooks.flatMap { FolderPaths.ancestorsAndSelf($0.folderPath) } +
-                [oldNorm]
-        ).filter { FolderPaths.isInsideOrEqual($0, oldNorm) }
-        for f in allKnown {
-            saved.removeValue(forKey: f)
-            deleted[f] = now
+        func deleteFolders(thenBooks: () -> Result<Void, Error>) -> Result<Void, Error> {
+            changeFolders({ saved, deleted in
+                for f in knownSubtree(of: oldNorm, saved: saved, books: currentBooks) {
+                    saved.removeValue(forKey: f)
+                    deleted[f] = now
+                }
+            }, thenBooks: thenBooks)
         }
-        return booksDeleted
-            .and(saveSavedFolderTimestamps(saved))
-            .and(saveDeletedFolderTimestamps(deleted))
+        // As in `deleteBooks`: make room and try again, and without a cloud, delete the books anyway.
+        var triedBooks = false
+        for _ in 1...2 {
+            let result = deleteFolders(thenBooks: {
+                triedBooks = true
+                return deleteBooks(targetBookIds)
+            })
+            if triedBooks { return result }
+            removeExtractedPages(of: targetBookIds)
+        }
+        if loadCloudSyncConfig().hasAnyProviderConfigured { return .failure(DeletionNotRecordedError()) }
+        let result = deleteBooks(targetBookIds)
+        if case .success = result {
+            // There may be room for it now.
+            _ = deleteFolders(thenBooks: { .success(()) })
+        }
+        return result
     }
 
     private func rewriteFolderPrefixInternal(oldNorm: String, newNorm: String) -> Result<Void, Error> {
+        ioLock.lock()
+        defer { ioLock.unlock() }
         let now = BookItem.nowMs()
         let currentBooks = loadBooks()
         var affectedIds: Set<String> = []
@@ -1267,40 +1302,52 @@ final class AppRepository: @unchecked Sendable {
             copy.lastReadTime = now
             return copy
         }
-        var booksSaved: Result<Void, Error> = .success(())
-        if !affectedIds.isEmpty {
-            booksSaved = saveBooks(updatedBooks)
-                .and(OnlineLibraryStore.shared.handleShelfBookFoldersUpdated(affectedIds, repository: self))
-        }
 
-        ioLock.lock()
-        defer { ioLock.unlock() }
-        var saved = loadSavedFolderTimestamps()
-        var deleted = loadDeletedFolderTimestamps()
-        let previousSubtree = Set(
-            Array(saved.keys) +
-                currentBooks.flatMap { FolderPaths.ancestorsAndSelf($0.folderPath) } +
-                [oldNorm]
-        ).filter { FolderPaths.isInsideOrEqual($0, oldNorm) }
-
-        for f in previousSubtree {
-            saved.removeValue(forKey: f)
-            deleted[f] = now
-        }
-        for f in previousSubtree {
-            let rewritten = FolderPaths.rewritePrefix(f, oldPrefix: oldNorm, newPrefix: newNorm)
-            for anc in FolderPaths.ancestorsAndSelf(rewritten) {
+        let result = changeFolders({ saved, deleted in
+            let previousSubtree = knownSubtree(of: oldNorm, saved: saved, books: currentBooks)
+            for f in previousSubtree {
+                saved.removeValue(forKey: f)
+                deleted[f] = now
+            }
+            for f in previousSubtree {
+                let rewritten = FolderPaths.rewritePrefix(f, oldPrefix: oldNorm, newPrefix: newNorm)
+                for anc in FolderPaths.ancestorsAndSelf(rewritten) {
+                    saved[anc] = now + 1
+                    deleted.removeValue(forKey: anc)
+                }
+            }
+            for anc in FolderPaths.ancestorsAndSelf(newNorm) {
                 saved[anc] = now + 1
                 deleted.removeValue(forKey: anc)
             }
-        }
-        for anc in FolderPaths.ancestorsAndSelf(newNorm) {
-            saved[anc] = now + 1
-            deleted.removeValue(forKey: anc)
+        }, thenBooks: { affectedIds.isEmpty ? .success(()) : saveBooks(updatedBooks) })
+        guard case .success = result, !affectedIds.isEmpty else { return result }
+        return OnlineLibraryStore.shared.handleShelfBookFoldersUpdated(affectedIds, repository: self)
+            .mapError { _ -> Error in WorkFoldersNotSavedError() }
+    }
+
+    private func knownSubtree(of folder: String, saved: [String: Int64], books: [BookItem]) -> Set<String> {
+        Set(Array(saved.keys) + books.flatMap { FolderPaths.ancestorsAndSelf($0.folderPath) } + [folder])
+            .filter { FolderPaths.isInsideOrEqual($0, folder) }
+    }
+
+    /// Saves both changes or neither: with only one of them, the old or the new folder would stay behind empty.
+    private func changeFolders(
+        _ change: (_ saved: inout [String: Int64], _ deleted: inout [String: Int64]) -> Void,
+        thenBooks saveBooks: () -> Result<Void, Error>
+    ) -> Result<Void, Error> {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        let before = (saved: loadSavedFolderTimestamps(), deleted: loadDeletedFolderTimestamps())
+        var after = before
+        change(&after.saved, &after.deleted)
+        let foldersSaved = saveFolderTimestamps(saved: after.saved, deleted: after.deleted)
+        guard case .success = foldersSaved else { return foldersSaved }
+        let booksSaved = saveBooks()
+        if case .failure = booksSaved {
+            saveFolderTimestamps(saved: before.saved, deleted: before.deleted)
         }
         return booksSaved
-            .and(saveSavedFolderTimestamps(saved))
-            .and(saveDeletedFolderTimestamps(deleted))
     }
 
     // MARK: - Bookmarks
