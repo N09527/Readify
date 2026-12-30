@@ -67,7 +67,7 @@ enum FontManager {
         return targetPath
     }
 
-    static func importFontFiles(_ urls: [URL]) -> Int {
+    static func importFontFiles(_ urls: [URL]) -> (imported: Int, failed: Int) {
         let destDir = publicFontsDirectory
         let fm = FileManager.default
         var imported = 0
@@ -85,7 +85,7 @@ enum FontManager {
                 imported += 1
             }
         }
-        return imported
+        return (imported, 0)
     }
 
     static func scanAvailableFonts(customFolderBookmark: String?) -> [LocalFontItem] {

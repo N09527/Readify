@@ -1059,9 +1059,9 @@ struct ReaderScreen: View {
             charOffset: pg.startOffset,
             preview: preview
         )
-        repository.addBookmark(bm)
+        let saved = repository.addBookmark(bm)
         bookmarks = repository.loadBookmarksForBook(book.id)
-        showToast("已加入書籤")
+        if SaveNotice.shared.check(saved) { showToast("已加入書籤") }
     }
 
     private func showToast(_ msg: String) {

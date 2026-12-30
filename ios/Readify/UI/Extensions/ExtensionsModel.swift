@@ -110,10 +110,11 @@ final class ExtensionsModel: ObservableObject {
         return saved
     }
 
-    private func updateMeta(_ transform: (inout ExtensionBackupMetaPayload) -> Void) {
+    @discardableResult
+    private func updateMeta(_ transform: (inout ExtensionBackupMetaPayload) -> Void) -> Result<Void, Error> {
         var meta = loadMeta()
         transform(&meta)
-        saveMeta(meta)
+        return saveMeta(meta)
     }
 
     private static func computeEffectivePinnedIds(from meta: ExtensionBackupMetaPayload) -> Set<String> {
@@ -153,9 +154,10 @@ final class ExtensionsModel: ObservableObject {
         }
     }
 
-    func togglePinSource(_ sourceId: String) {
+    @discardableResult
+    func togglePinSource(_ sourceId: String) -> Result<Void, Error> {
         let now = BookItem.nowMs()
-        updateMeta { meta in
+        return updateMeta { meta in
             let currentlyPinned = Self.computeEffectivePinnedIds(from: meta).contains(sourceId)
             if currentlyPinned {
                 meta.unpinnedSources[sourceId] = now
@@ -164,7 +166,7 @@ final class ExtensionsModel: ObservableObject {
                 meta.pinnedSources[sourceId] = now
                 meta.unpinnedSources.removeValue(forKey: sourceId)
             }
-        }
+        }.and(.success(()))
     }
 
     func recordSourcePreferencesChanged(sourceId: String, preferences: [SourcePreference]) {
@@ -306,12 +308,13 @@ final class ExtensionsModel: ObservableObject {
             let added = try await client.addRepo(address)
             let now = BookItem.nowMs()
             if let key = Self.normalizeRepoBaseUrl(added.indexUrl)?.lowercased() {
-                updateMeta { meta in
+                let saved = updateMeta { meta in
                     meta.repoTimestamps[key] = now
                     meta.deletedRepos.removeValue(forKey: key)
                     let fp = added.signingKeyFingerprint.lowercased().replacingOccurrences(of: ":", with: "")
                     if !fp.isEmpty { meta.trustedSignatures.insert(fp) }
                 }
+                SaveNotice.shared.check(saved)
             }
             _ = try await client.refreshRepos()
             await reload()
@@ -492,7 +495,7 @@ final class ExtensionsModel: ObservableObject {
                         pendingLocalImportURL = nil
                     }
                     let now = BookItem.nowMs()
-                    updateMeta { meta in
+                    let saved = updateMeta { meta in
                         let repoUrl = update.extension?.repoIndexUrl.flatMap { Self.normalizeRepoBaseUrl($0) }
                             ?? meta.installedMeta[name]?.repoUrl
                             ?? ""
@@ -505,6 +508,7 @@ final class ExtensionsModel: ObservableObject {
                         }
                         meta.uninstalledExtensions.removeValue(forKey: name)
                     }
+                    SaveNotice.shared.check(saved)
                 }
                 Task { await reload() }
             } else {

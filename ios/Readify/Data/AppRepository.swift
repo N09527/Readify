@@ -55,6 +55,12 @@ struct DeviceIdKeychain {
     }
 }
 
+extension Result where Success == Void, Failure == Error {
+    func and(_ other: Result<Void, Error>) -> Result<Void, Error> {
+        .success(())
+    }
+}
+
 final class AppRepository: @unchecked Sendable {
     static let shared = AppRepository()
 
@@ -745,12 +751,15 @@ final class AppRepository: @unchecked Sendable {
         return "\(book.id).\(ext)"
     }
 
-    func deleteBook(_ bookId: String) {
+    @discardableResult
+    func deleteBook(_ bookId: String) -> Result<Void, Error> {
         deleteBooks([bookId])
     }
 
-    func deleteBooks(_ bookIds: Set<String>) {
-        guard !bookIds.isEmpty else { return }
+    /// The result tells whether the online works among the books were saved as removed.
+    @discardableResult
+    func deleteBooks(_ bookIds: Set<String>) -> Result<Void, Error> {
+        guard !bookIds.isEmpty else { return .success(()) }
         let fm = FileManager.default
         let cachesDir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let current = loadBooks()
@@ -795,13 +804,14 @@ final class AppRepository: @unchecked Sendable {
             recordDeletedBookTombstones(newTombstones)
         }
         saveBooks(current.filter { !bookIds.contains($0.id) })
-        OnlineLibraryStore.shared.handleShelfBooksDeleted(bookIds)
+        let onlineSaved = OnlineLibraryStore.shared.handleShelfBooksDeleted(bookIds)
         let allBm = loadAllBookmarks()
         let removedBmIds = Set(allBm.filter { bookIds.contains($0.bookId) }.map { $0.id })
         if !removedBmIds.isEmpty {
             saveDeletedBookmarkIds(loadDeletedBookmarkIds().union(removedBmIds))
         }
         saveAllBookmarks(allBm.filter { !bookIds.contains($0.bookId) })
+        return .success(()).and(onlineSaved)
     }
 
     func updateBookProgress(bookId: String, chapterIndex: Int, charOffset: Int, progressFraction: Float) {
@@ -877,12 +887,14 @@ final class AppRepository: @unchecked Sendable {
         return openedBook
     }
 
-    func setBookReadStatus(bookId: String, isRead: Bool) {
+    @discardableResult
+    func setBookReadStatus(bookId: String, isRead: Bool) -> Result<Void, Error> {
         setBooksReadStatus([bookId], isRead: isRead)
     }
 
-    func setBooksReadStatus(_ bookIds: Set<String>, isRead: Bool) {
-        guard !bookIds.isEmpty else { return }
+    @discardableResult
+    func setBooksReadStatus(_ bookIds: Set<String>, isRead: Bool) -> Result<Void, Error> {
+        guard !bookIds.isEmpty else { return .success(()) }
         let now = BookItem.nowMs()
         let updated = loadBooks().map { book -> BookItem in
             guard bookIds.contains(book.id) else { return book }
@@ -903,11 +915,12 @@ final class AppRepository: @unchecked Sendable {
             }
             return copy
         }
-        saveBooks(updated)
-        OnlineLibraryStore.shared.handleShelfBookReadStatusUpdated(bookIds, isRead: isRead)
+        return saveBooks(updated)
+            .and(OnlineLibraryStore.shared.handleShelfBookReadStatusUpdated(bookIds, isRead: isRead))
     }
 
-    func updateBookTags(bookId: String, newTags: [String]) {
+    @discardableResult
+    func updateBookTags(bookId: String, newTags: [String]) -> Result<Void, Error> {
         let clean = sanitizeTags(newTags)
         let now = BookItem.nowMs()
         let updated = loadBooks().map { book -> BookItem in
@@ -917,13 +930,14 @@ final class AppRepository: @unchecked Sendable {
             copy.lastReadTime = now
             return copy
         }
-        saveBooks(updated)
-        OnlineLibraryStore.shared.handleShelfBookTagsUpdated([bookId], repository: self)
+        return saveBooks(updated)
+            .and(OnlineLibraryStore.shared.handleShelfBookTagsUpdated([bookId], repository: self))
     }
 
-    func addTagsToBooks(_ bookIds: Set<String>, tagsToAdd: [String]) {
+    @discardableResult
+    func addTagsToBooks(_ bookIds: Set<String>, tagsToAdd: [String]) -> Result<Void, Error> {
         let clean = sanitizeTags(tagsToAdd)
-        guard !bookIds.isEmpty && !clean.isEmpty else { return }
+        guard !bookIds.isEmpty && !clean.isEmpty else { return .success(()) }
         let now = BookItem.nowMs()
         let updated = loadBooks().map { book -> BookItem in
             guard bookIds.contains(book.id) else { return book }
@@ -932,13 +946,14 @@ final class AppRepository: @unchecked Sendable {
             copy.lastReadTime = now
             return copy
         }
-        saveBooks(updated)
-        OnlineLibraryStore.shared.handleShelfBookTagsUpdated(bookIds, repository: self)
+        return saveBooks(updated)
+            .and(OnlineLibraryStore.shared.handleShelfBookTagsUpdated(bookIds, repository: self))
     }
 
-    func removeTagsFromBooks(_ bookIds: Set<String>, tagsToRemove: [String]) {
+    @discardableResult
+    func removeTagsFromBooks(_ bookIds: Set<String>, tagsToRemove: [String]) -> Result<Void, Error> {
         let removeSet = Set(sanitizeTags(tagsToRemove))
-        guard !bookIds.isEmpty && !removeSet.isEmpty else { return }
+        guard !bookIds.isEmpty && !removeSet.isEmpty else { return .success(()) }
         let now = BookItem.nowMs()
         let updated = loadBooks().map { book -> BookItem in
             guard bookIds.contains(book.id) else { return book }
@@ -947,18 +962,19 @@ final class AppRepository: @unchecked Sendable {
             copy.lastReadTime = now
             return copy
         }
-        saveBooks(updated)
-        OnlineLibraryStore.shared.handleShelfBookTagsUpdated(bookIds, repository: self)
+        return saveBooks(updated)
+            .and(OnlineLibraryStore.shared.handleShelfBookTagsUpdated(bookIds, repository: self))
     }
 
-    func updateBookContentType(bookId: String, newType: BookContentType) {
+    @discardableResult
+    func updateBookContentType(bookId: String, newType: BookContentType) -> Result<Void, Error> {
         let updated = loadBooks().map { book -> BookItem in
             guard book.id == bookId else { return book }
             var copy = book
             copy.contentType = newType
             return copy
         }
-        saveBooks(updated)
+        return saveBooks(updated).and(.success(()))
     }
 
     // MARK: - Bookshelf Multi-Level Folders
@@ -1042,9 +1058,10 @@ final class AppRepository: @unchecked Sendable {
         Set(loadSavedFolderTimestamps().keys)
     }
 
-    func registerFolders(_ paths: [String]) {
+    @discardableResult
+    func registerFolders(_ paths: [String]) -> Result<Void, Error> {
         let expanded = Array(Set(paths.flatMap { FolderPaths.ancestorsAndSelf($0) }))
-        guard !expanded.isEmpty else { return }
+        guard !expanded.isEmpty else { return .success(()) }
         ioLock.lock()
         defer { ioLock.unlock() }
         let now = BookItem.nowMs()
@@ -1054,24 +1071,21 @@ final class AppRepository: @unchecked Sendable {
             saved[p] = now
             deleted.removeValue(forKey: p)
         }
-        saveSavedFolderTimestamps(saved)
-        saveDeletedFolderTimestamps(deleted)
+        return saveSavedFolderTimestamps(saved).and(saveDeletedFolderTimestamps(deleted))
     }
 
     @discardableResult
-    func createFolder(_ folderPath: String) -> String {
+    func createFolder(_ folderPath: String) -> Result<String, Error> {
         let norm = FolderPaths.normalize(folderPath)
-        guard !norm.isEmpty else { return "" }
-        registerFolders([norm])
-        return norm
+        guard !norm.isEmpty else { return .success("") }
+        return registerFolders([norm]).map { norm }
     }
 
-    func moveBooksToFolder(_ bookIds: Set<String>, targetFolderPath: String) {
-        guard !bookIds.isEmpty else { return }
+    @discardableResult
+    func moveBooksToFolder(_ bookIds: Set<String>, targetFolderPath: String) -> Result<Void, Error> {
+        guard !bookIds.isEmpty else { return .success(()) }
         let normTarget = FolderPaths.normalize(targetFolderPath)
-        if !normTarget.isEmpty {
-            registerFolders([normTarget])
-        }
+        let folderSaved = registerFolders([normTarget])
         let now = BookItem.nowMs()
         let updated = loadBooks().map { book -> BookItem in
             guard bookIds.contains(book.id) else { return book }
@@ -1080,42 +1094,41 @@ final class AppRepository: @unchecked Sendable {
             copy.lastReadTime = now
             return copy
         }
-        saveBooks(updated)
-        OnlineLibraryStore.shared.handleShelfBookFoldersUpdated(bookIds, repository: self)
+        return folderSaved
+            .and(saveBooks(updated))
+            .and(OnlineLibraryStore.shared.handleShelfBookFoldersUpdated(bookIds, repository: self))
     }
 
     @discardableResult
-    func renameFolder(oldFolderPath: String, newSegmentName: String) -> String {
+    func renameFolder(oldFolderPath: String, newSegmentName: String) -> Result<String, Error> {
         let oldNorm = FolderPaths.normalize(oldFolderPath)
         let cleanSeg = FolderPaths.sanitizeSegmentName(newSegmentName)
-        guard !oldNorm.isEmpty && !cleanSeg.isEmpty else { return oldNorm }
+        guard !oldNorm.isEmpty && !cleanSeg.isEmpty else { return .success(oldNorm) }
         let newNorm = FolderPaths.joinSegment(FolderPaths.parentOf(oldNorm), cleanSeg)
-        guard newNorm != oldNorm else { return oldNorm }
-        rewriteFolderPrefixInternal(oldNorm: oldNorm, newNorm: newNorm)
-        return newNorm
+        guard newNorm != oldNorm else { return .success(oldNorm) }
+        return rewriteFolderPrefixInternal(oldNorm: oldNorm, newNorm: newNorm).map { newNorm }
     }
 
     @discardableResult
-    func moveFolder(oldFolderPath: String, newParentFolderPath: String) -> String {
+    func moveFolder(oldFolderPath: String, newParentFolderPath: String) -> Result<String, Error> {
         let oldNorm = FolderPaths.normalize(oldFolderPath)
         let parentNorm = FolderPaths.normalize(newParentFolderPath)
-        guard !oldNorm.isEmpty else { return "" }
+        guard !oldNorm.isEmpty else { return .success("") }
         if parentNorm == oldNorm || FolderPaths.isStrictDescendant(parentNorm, oldNorm) {
-            return oldNorm
+            return .success(oldNorm)
         }
         let newNorm = FolderPaths.joinSegment(parentNorm, FolderPaths.nameOf(oldNorm))
-        guard newNorm != oldNorm else { return oldNorm }
-        rewriteFolderPrefixInternal(oldNorm: oldNorm, newNorm: newNorm)
-        return newNorm
+        guard newNorm != oldNorm else { return .success(oldNorm) }
+        return rewriteFolderPrefixInternal(oldNorm: oldNorm, newNorm: newNorm).map { newNorm }
     }
 
-    func deleteFolder(_ folderPath: String, deleteBooksInside: Bool) {
+    @discardableResult
+    func deleteFolder(_ folderPath: String, deleteBooksInside: Bool) -> Result<Void, Error> {
         let oldNorm = FolderPaths.normalize(folderPath)
-        guard !oldNorm.isEmpty else { return }
+        guard !oldNorm.isEmpty else { return .success(()) }
         if !deleteBooksInside {
             let parentNorm = FolderPaths.parentOf(oldNorm)
-            rewriteFolderPrefixInternal(oldNorm: oldNorm, newNorm: parentNorm)
-            return
+            return rewriteFolderPrefixInternal(oldNorm: oldNorm, newNorm: parentNorm)
         }
         let currentBooks = loadBooks()
         let targetBookIds = Set(
@@ -1123,9 +1136,7 @@ final class AppRepository: @unchecked Sendable {
                 .filter { FolderPaths.isInsideOrEqual($0.folderPath, oldNorm) }
                 .map(\.id)
         )
-        if !targetBookIds.isEmpty {
-            deleteBooks(targetBookIds)
-        }
+        let booksDeleted = deleteBooks(targetBookIds)
         ioLock.lock()
         defer { ioLock.unlock() }
         let now = BookItem.nowMs()
@@ -1140,11 +1151,12 @@ final class AppRepository: @unchecked Sendable {
             saved.removeValue(forKey: f)
             deleted[f] = now
         }
-        saveSavedFolderTimestamps(saved)
-        saveDeletedFolderTimestamps(deleted)
+        return booksDeleted
+            .and(saveSavedFolderTimestamps(saved))
+            .and(saveDeletedFolderTimestamps(deleted))
     }
 
-    private func rewriteFolderPrefixInternal(oldNorm: String, newNorm: String) {
+    private func rewriteFolderPrefixInternal(oldNorm: String, newNorm: String) -> Result<Void, Error> {
         let now = BookItem.nowMs()
         let currentBooks = loadBooks()
         var affectedIds: Set<String> = []
@@ -1156,9 +1168,10 @@ final class AppRepository: @unchecked Sendable {
             copy.lastReadTime = now
             return copy
         }
+        var booksSaved: Result<Void, Error> = .success(())
         if !affectedIds.isEmpty {
-            saveBooks(updatedBooks)
-            OnlineLibraryStore.shared.handleShelfBookFoldersUpdated(affectedIds, repository: self)
+            booksSaved = saveBooks(updatedBooks)
+                .and(OnlineLibraryStore.shared.handleShelfBookFoldersUpdated(affectedIds, repository: self))
         }
 
         ioLock.lock()
@@ -1186,8 +1199,9 @@ final class AppRepository: @unchecked Sendable {
             saved[anc] = now + 1
             deleted.removeValue(forKey: anc)
         }
-        saveSavedFolderTimestamps(saved)
-        saveDeletedFolderTimestamps(deleted)
+        return booksSaved
+            .and(saveSavedFolderTimestamps(saved))
+            .and(saveDeletedFolderTimestamps(deleted))
     }
 
     // MARK: - Bookmarks
@@ -1247,10 +1261,11 @@ final class AppRepository: @unchecked Sendable {
             .sorted { $0.createdAt > $1.createdAt }
     }
 
-    func addBookmark(_ bookmark: BookmarkItem) {
+    @discardableResult
+    func addBookmark(_ bookmark: BookmarkItem) -> Result<Void, Error> {
         var list = loadAllBookmarks()
         list.insert(bookmark, at: 0)
-        saveAllBookmarks(list)
+        return saveAllBookmarks(list).and(.success(()))
     }
 
     func deleteBookmark(_ bookmarkId: String) {
@@ -1554,23 +1569,31 @@ final class AppRepository: @unchecked Sendable {
         )
     }
 
-    func saveSettings(_ settings: ReaderSettings) {
-        saveSettingsWithTimestamp(settings, timestampMs: BookItem.nowMs())
+    /// Succeeds without the time of the change as well: the settings are kept, and a sync still uploads them.
+    @discardableResult
+    func saveSettings(_ settings: ReaderSettings) -> Result<Void, Error> {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        let saved = writeSettings(settings)
+        if case .success = saved { saveSettingsUpdatedAtMs(BookItem.nowMs()) }
+        return saved.and(.success(()))
     }
 
     @discardableResult
     func saveSettingsWithTimestamp(_ settings: ReaderSettings, timestampMs: Int64) -> Result<Void, Error> {
         ioLock.lock()
         defer { ioLock.unlock() }
+        // The time without the settings would make this device look up to date, and the newer ones would never arrive.
+        return writeSettings(settings).flatMap { saveSettingsUpdatedAtMs(timestampMs) }
+    }
 
+    private func writeSettings(_ settings: ReaderSettings) -> Result<Void, Error> {
         var obj = serializePortableSettings(settings)
         obj["customFontPath"] = settings.customFontPath ?? ""
         obj["customFontName"] = settings.customFontName ?? ""
         obj["customFontFolderBookmark"] = settings.customFontFolderBookmark ?? ""
         obj["shelfCoverSize"] = settings.shelfCoverSize.rawValue
-
-        // The time without the settings would make this device look up to date, and the newer ones would never arrive.
-        return writeState(obj, to: settingsJsonURL).flatMap { saveSettingsUpdatedAtMs(timestampMs) }
+        return writeState(obj, to: settingsJsonURL)
     }
 
     func serializePortableSettings(_ settings: ReaderSettings) -> [String: Any] {

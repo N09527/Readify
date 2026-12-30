@@ -7,7 +7,8 @@ struct StudyProviderPage: View {
     let isBusy: Bool
     let palette: ReadifyPalette
     let banner: StudyStatusBanner?
-    let updateConfig: (CloudSyncConfig) -> Void
+    /// Returns whether the configuration could be saved.
+    let saveConfig: (CloudSyncConfig) -> Bool
     let onStatus: (String) -> Void
     let onSyncNow: () -> Void
     let onTestConnection: () -> Void
@@ -27,7 +28,7 @@ struct StudyProviderPage: View {
         isBusy: Bool,
         palette: ReadifyPalette,
         banner: StudyStatusBanner?,
-        updateConfig: @escaping (CloudSyncConfig) -> Void,
+        saveConfig: @escaping (CloudSyncConfig) -> Bool,
         onStatus: @escaping (String) -> Void,
         onSyncNow: @escaping () -> Void,
         onTestConnection: @escaping () -> Void,
@@ -38,7 +39,7 @@ struct StudyProviderPage: View {
         self.isBusy = isBusy
         self.palette = palette
         self.banner = banner
-        self.updateConfig = updateConfig
+        self.saveConfig = saveConfig
         self.onStatus = onStatus
         self.onSyncNow = onSyncNow
         self.onTestConnection = onTestConnection
@@ -48,6 +49,9 @@ struct StudyProviderPage: View {
             initialValue: !hasBuiltInClient && !StudyProviderSummary(provider, in: config).isConfigured
         )
     }
+
+    @discardableResult
+    private func updateConfig(_ updated: CloudSyncConfig) -> Bool { saveConfig(updated) }
 
     var body: some View {
         StudySubpage(title: provider.label, palette: palette) {
@@ -308,9 +312,9 @@ struct StudyProviderPage: View {
                     c.googleDrive.accessToken = ""
                     c.googleDrive.refreshToken = ""
                     c.googleDrive.tokenExpiresAtMs = 0
-                    updateConfig(c)
+                    let isSaved = updateConfig(c)
                     showAdvancedOAuth = !builtIn
-                    onStatus("已清除 Google Drive 登入憑證")
+                    if isSaved { onStatus("已清除 Google Drive 登入憑證") }
                 }
                 .font(.subheadline.weight(.medium))
                 .buttonStyle(.bordered)
@@ -431,9 +435,9 @@ struct StudyProviderPage: View {
                     c.oneDrive.accessToken = ""
                     c.oneDrive.refreshToken = ""
                     c.oneDrive.tokenExpiresAtMs = 0
-                    updateConfig(c)
+                    let isSaved = updateConfig(c)
                     showAdvancedOAuth = true
-                    onStatus("已清除 OneDrive 登入憑證")
+                    if isSaved { onStatus("已清除 OneDrive 登入憑證") }
                 }
                 .font(.subheadline.weight(.medium))
                 .buttonStyle(.bordered)
