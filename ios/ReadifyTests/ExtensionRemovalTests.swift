@@ -21,6 +21,7 @@ final class ExtensionRemovalTests: XCTestCase {
     private var model: ExtensionsModel!
     private var cloud: [String: Any] = [:]
     private var route = Route.sync
+    private var hasChangedPreference = false
 
     private var backupURL: URL { folder.appendingPathComponent("backup.zip") }
     private var metaURL: URL { folder.appendingPathComponent("extension_backup_meta.json") }
@@ -70,7 +71,12 @@ final class ExtensionRemovalTests: XCTestCase {
     private func syncedExtensions(_ route: Route) async throws {
         try await syncedExtensions()
         self.route = route
+        try await exportBackup()
+    }
+
+    private func exportBackup() async throws {
         guard route == .restore else { return }
+        try? FileManager.default.removeItem(at: backupURL)
         let backup = try await CloudSyncManager(repository: repository, extensions: model)
             .exportLocalBackupZip(includeBookFiles: false, onProgress: { _ in }).0
         try FileManager.default.moveItem(at: backup, to: backupURL)
@@ -338,6 +344,36 @@ final class ExtensionRemovalTests: XCTestCase {
         }
     }
 
+    /// The merge finds a removal that is recorded but not done, and does it. The user's own removal then finds nothing
+    /// left to remove, which must not undo the record.
+    func testAMergeThatStartsDuringARemovalDoesNotUndoIt() async throws {
+        for route in Route.allCases {
+            for item in Item.allCases {
+                let label = "\(route), \(item)"
+                try await syncedExtensions(route)
+                await host.holdRemoval()
+                let removal = Task { try await self.remove(item) }
+                while await !host.isHoldingRemoval { await Task.yield() }
+                XCTAssertTrue(try isRecorded(item), label)
+                try await merge()
+                await host.releaseRemoval()
+                try await removal.value
+
+                XCTAssertNil(model.message, label)
+                XCTAssertTrue(try isRecorded(item), label)
+                if item == .ext { XCTAssertFalse(FileManager.default.fileExists(atPath: packageURL.path), label) }
+                for round in 0...2 {
+                    if round > 0 { try await merge() }
+                    let isThere = await isPresent(item)
+                    XCTAssertFalse(isThere, "\(label), round \(round)")
+                    if route == .sync { XCTAssertFalse(isInCloud(item), "\(label), round \(round)") }
+                }
+                let additions = await host.additions
+                XCTAssertEqual(additions, [], label)
+            }
+        }
+    }
+
     /// Even if a sync does not add the item back itself, another device that still has it must not either.
     func testAnotherDeviceAlsoRemovesWhatIsRemovedDuringASync() async throws {
         for item in Item.allCases {
@@ -452,6 +488,108 @@ final class ExtensionRemovalTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - Source preferences
+
+    /// What a merge asks the runtime if only a preference is newer in the cloud.
+    private static let preferenceCalls = [
+        "repo.list", "repo.list", "ext.listInstalled", "ext.listInstalled", "prefs.importAll",
+        "repo.list", "ext.listInstalled", "ext.listAvailable", "source.list",
+        "repo.list", "ext.listInstalled", "source.list", "source.preferences",
+    ]
+
+    /// The cloud, or the backup, has a preference that another device changed. This device has not merged it yet.
+    private func preferenceChangedElsewhere(_ route: Route) async throws {
+        try await syncedExtensions(route)
+        await host.addPreference("default")
+        _ = try await model.setSourcePreference("1", index: 0, key: "server", value: .string("theirs"))
+        cloud = await model.exportBackupDict()
+        try await exportBackup()
+        await useAnotherDevice()
+        await host.addPreference("default")
+        // The later change wins, so the two must not have the same time.
+        try await Task.sleep(nanoseconds: 2_000_000)
+    }
+
+    /// The user changes the preference. Does not wait long for the answer, because that may have to wait for the merge.
+    private func startChangingPreference() async throws -> Task<Void, Error> {
+        hasChangedPreference = false
+        let change = Task {
+            _ = try await self.model.setSourcePreference("1", index: 0, key: "server", value: .string("mine"))
+            self.hasChangedPreference = true
+        }
+        for _ in 0..<50 where !hasChangedPreference { try await Task.sleep(nanoseconds: 1_000_000) }
+        return change
+    }
+
+    private func preferenceInCloud() throws -> (value: String?, time: Int64) {
+        let browse = try XCTUnwrap(cloud["sourceBrowse"] as? [String: Any])
+        let sources = try XCTUnwrap(browse["sourcePreferences"] as? [String: Any])
+        let source = try XCTUnwrap(sources["source_1"] as? [String: Any])
+        let entries = try XCTUnwrap(source["entries"] as? [[String: Any]])
+        return (entries.first?["value"] as? String, (source["updatedAtMs"] as? NSNumber)?.int64Value ?? 0)
+    }
+
+    private func assertKeepsOwnPreference(since start: Int64, _ label: String) async throws {
+        XCTAssertNil(model.message, label)
+        for round in 0...2 {
+            if round > 0 { try await merge() }
+            let preference = await host.preference
+            XCTAssertEqual(preference, "mine", "\(label), round \(round)")
+            guard route == .sync else { continue }
+            let (value, time) = try preferenceInCloud()
+            // The first merge may have ended too early to send the change. But then it must not claim to have it: a device
+            // that has seen that time takes nothing else with the same time.
+            if round > 0 || time >= start {
+                XCTAssertEqual(value, "mine", "\(label), in the cloud, round \(round)")
+                XCTAssertGreaterThanOrEqual(time, start, "\(label), in the cloud, round \(round)")
+            }
+        }
+    }
+
+    func testANewerPreferenceIsMerged() async throws {
+        for route in Route.allCases {
+            try await preferenceChangedElsewhere(route)
+            await host.forgetCalls()
+            try await merge()
+            let calls = await host.calls
+            XCTAssertEqual(calls, Self.preferenceCalls, "\(route)")
+            let preference = await host.preference
+            XCTAssertEqual(preference, "theirs", "\(route)")
+        }
+    }
+
+    func testAPreferenceChangedDuringAMergeStaysSo() async throws {
+        for route in Route.allCases {
+            for call in Self.preferenceCalls.indices {
+                for isAnswered in [false, true] {
+                    let moment = Moment(call: call, isAnswered: isAnswered)
+                    try await preferenceChangedElsewhere(route)
+                    let start = BookItem.nowMs()
+                    var change: Task<Void, Error>?
+                    try await merges(moment) { change = try await self.startChangingPreference() }
+                    try await change?.value
+                    try await assertKeepsOwnPreference(since: start, "\(route), \(moment)")
+                }
+            }
+        }
+    }
+
+    /// The runtime saves the change at once, but loads the source again before it answers.
+    func testAPreferenceWhoseChangeIsAnsweredLateStaysSo() async throws {
+        for route in Route.allCases {
+            try await preferenceChangedElsewhere(route)
+            let start = BookItem.nowMs()
+            await host.answerNextChangeLate()
+            let change = Task {
+                _ = try await self.model.setSourcePreference("1", index: 0, key: "server", value: .string("mine"))
+            }
+            while await host.preference != "mine" { await Task.yield() }
+            try await merge()
+            try await change.value
+            try await assertKeepsOwnPreference(since: start, "\(route)")
+        }
+    }
 }
 
 /// Just before or after the runtime answers a call. Calls are counted from 0.
@@ -484,6 +622,10 @@ private actor FakeHost: ExtensionTransport {
     private var heldRemoval: CheckedContinuation<Void, Never>?
     var isHoldingRemoval: Bool { heldRemoval != nil }
 
+    /// The value of the only preference of the only source. Without one, the runtime lists no source.
+    private(set) var preference: String?
+    private var answersNextChangeLate = false
+
     init(metaURL: URL) { self.metaURL = metaURL }
 
     func forgetCalls() { calls = [] }
@@ -512,6 +654,11 @@ private actor FakeHost: ExtensionTransport {
         heldRemoval = nil
     }
 
+    func addPreference(_ value: String) { preference = value }
+
+    /// The next change of the preference is answered after a merge had the time to import others.
+    func answerNextChangeLate() { answersNextChangeLate = true }
+
     func onRemoval(_ hook: @escaping @Sendable (URL) -> Void) { removalHook = hook }
 
     /// A blocked file can be read but not replaced.
@@ -529,13 +676,20 @@ private actor FakeHost: ExtensionTransport {
             holdsNextRemoval = false
             await withCheckedContinuation { heldRemoval = $0 }
         }
-        let answer = try answer(method)
+        if method == "source.setPreference", answersNextChangeLate {
+            answersNextChangeLate = false
+            _ = try answer(method, params)
+            for _ in 0..<300 where !calls.contains("prefs.importAll") { try await Task.sleep(nanoseconds: 1_000_000) }
+            return try reply(["accepted": true, "preferences": preferences] as [String: Any])
+        }
+        let answer = try answer(method, params)
         await interruptIfDue(call, isAnswered: true)
         return answer
     }
 
-    private func answer(_ method: String) throws -> Data {
-        func reply(_ result: Any) throws -> Data { try JSONSerialization.data(withJSONObject: ["result": result]) }
+    private func reply(_ result: Any) throws -> Data { try JSONSerialization.data(withJSONObject: ["result": result]) }
+
+    private func answer(_ method: String, _ params: Data) throws -> Data {
         switch method {
         case "repo.list":
             return try reply((hasRepo ? [repo] : []) as [[String: Any]])
@@ -544,7 +698,19 @@ private actor FakeHost: ExtensionTransport {
         case "ext.listAvailable":
             return try reply((hasRepo ? [available] : []) as [[String: Any]])
         case "source.list":
-            return try reply([Any]())
+            return try reply((preference != nil ? [source] : []) as [[String: Any]])
+        case "source.preferences":
+            return try reply(preferences)
+        case "source.setPreference":
+            let params = try XCTUnwrap(JSONSerialization.jsonObject(with: params) as? [String: Any])
+            preference = try XCTUnwrap(params["value"] as? String)
+            return try reply(["accepted": true, "preferences": preferences] as [String: Any])
+        case "prefs.importAll":
+            let params = try JSONDecoder().decode(ExtensionHostClient.PreferencesImportParams.self, from: params)
+            XCTAssertEqual(params.sources.map(\.sourceKey), ["source_1"])
+            guard case let .string(value)? = params.sources.first?.values.first?.value else { throw HostError(code: "INVALID_PARAMS", message: method) }
+            preference = value
+            return try reply(["imported": 1])
         case "repo.refresh":
             let repos: [[String: Any]] = hasRepo ? [repo] : []
             return try reply(["repos": repos, "extensionCount": 1, "failedRepos": [String]()] as [String: Any])
@@ -575,6 +741,17 @@ private actor FakeHost: ExtensionTransport {
     }
 
     private var repo: [String: Any] { ["indexUrl": Self.indexUrl, "name": "測試儲存庫"] }
+
+    private var source: [String: Any] {
+        [
+            "id": "1", "name": "測試來源", "lang": "zh", "pkgName": Self.pkgName, "supportsLatest": true,
+            "isConfigurable": true, "contentWarning": "SAFE",
+        ]
+    }
+
+    private var preferences: [[String: Any]] {
+        preference.map { [["type": "editText", "key": "server", "title": "伺服器", "value": $0]] } ?? []
+    }
 
     private var installed: [String: Any] {
         [

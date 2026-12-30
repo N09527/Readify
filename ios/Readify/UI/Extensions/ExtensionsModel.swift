@@ -177,7 +177,14 @@ final class ExtensionsModel: ObservableObject {
         }
     }
 
-    func recordSourcePreferencesChanged(sourceId: String, preferences: [SourcePreference]) {
+    /// Changes a preference of a source in the runtime, and records when, for the next sync.
+    func setSourcePreference(_ sourceId: String, index: Int, key: String?, value: JSONValue) async throws -> SourcePreferenceResult {
+        let result = try await client.setPreference(sourceId, index: index, key: key, value: value)
+        if result.accepted { recordSourcePreferencesChanged(sourceId: sourceId, preferences: result.preferences) }
+        return result
+    }
+
+    private func recordSourcePreferencesChanged(sourceId: String, preferences: [SourcePreference]) {
         let prefName = "source_\(sourceId)"
         let items = Self.extractImportItems(from: preferences)
         let now = BookItem.nowMs()
