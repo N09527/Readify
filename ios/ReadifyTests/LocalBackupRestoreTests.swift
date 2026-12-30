@@ -295,7 +295,7 @@ final class LocalBackupRestoreTests: XCTestCase {
             try await resetWithSharedBooks()
             try await restore(changing: moment) {
                 repo.addBookmark(new)
-                repo.deleteBookmark("mark-shared")
+                repo.deleteBookmarks(["mark-shared"])
             }
             XCTAssertEqual(bookmarkIds(), ["mark-A", "mark-local", "mark-new"], "\(moment)")
         }

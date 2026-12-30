@@ -3,7 +3,7 @@ import XCTest
 
 /// What is left on this device, and what the next sync makes of it, when something the user does cannot be saved, or is
 /// done while a sync is running.
-/// No action reports that it could not be saved, so every test looks at the shelf and the cloud instead.
+/// Only deletions report the failure, so the other tests look at the shelf and the cloud instead.
 /// Tests named KnownDefect record what happens today, not what should happen; whoever fixes it has to change them.
 @MainActor
 final class UserActionWriteFailureTests: XCTestCase {
@@ -79,6 +79,7 @@ final class UserActionWriteFailureTests: XCTestCase {
         OnlineLibraryStore.shared.replaceSyncedState(mergedWorks: [], mergedDeletedSyncKeys: [], repository: repo)
         repo.saveCloudSyncConfig(CloudSyncConfig())
         for id in ["A", "keep", "new", "old"] { try? FileManager.default.removeItem(at: bookURL(id)) }
+        try? FileManager.default.removeItem(at: extractedPages)
         cloud = FakeCloud()
     }
 
@@ -145,12 +146,18 @@ final class UserActionWriteFailureTests: XCTestCase {
     private func bookmarkIds() -> Set<String> { Set(repo.loadAllBookmarks().map(\.id)) }
     private func book(_ id: String) -> BookItem? { repo.loadBooks().first { $0.id == id } }
 
-    private func assertBookAIsBack(_ label: String) throws {
+    private func assertBookAIsKept(_ label: String) throws {
         XCTAssertEqual(shelfIds(), ["A", "keep"], label)
         XCTAssertEqual(try Data(contentsOf: bookURL("A")), text("A"), label)
         XCTAssertEqual(bookmarkIds(), ["mark"], label)
         XCTAssertEqual(try recordedIds("books"), ["A", "keep"], label)
         XCTAssertEqual(cloud.deletions, [], label)
+    }
+
+    private func assertNotRecorded(_ result: Result<Void, Error>, _ label: String) {
+        XCTAssertThrowsError(try result.get(), label) {
+            XCTAssertTrue($0.localizedDescription.contains("請確認儲存空間"), "\(label): \($0.localizedDescription)")
+        }
     }
 
     private func assertBookAIsGoneEverywhere(_ label: String) throws {
@@ -174,32 +181,37 @@ final class UserActionWriteFailureTests: XCTestCase {
         }
     }
 
-    func testKnownDefectABookComesBackIfItsDeletionCannotBeRecorded() async throws {
+    func testABookIsKeptIfItsDeletionCannotBeRecorded() async throws {
         for files in [[Self.meta], Self.stateFiles] {
             let label = "\(files)"
             try await syncedShelf()
-            try await blocking(files) { repo.deleteBook("A") }
-            // To the user, the book is deleted.
-            XCTAssertEqual(shelfIds(), ["keep"], label)
-            XCTAssertFalse(FileManager.default.fileExists(atPath: bookURL("A").path), label)
+            try await blocking(files) { assertNotRecorded(repo.deleteBook("A"), label) }
+            try assertBookAIsKept(label)
             XCTAssertEqual(repo.loadDeletedBookTombstones(), [], label)
+            XCTAssertEqual(repo.loadDeletedBookmarkIds(), [], label)
 
             let report = try await sync()
             XCTAssertEqual(report.errors, [], label)
-            XCTAssertEqual(report.downloadedBooks, 1, label)
-            try assertBookAIsBack(label)
-            try await assertSyncs(label)
-            try assertBookAIsBack("\(label), one more sync")
+            XCTAssertEqual(report.downloadedBooks, 0, label)
+            try assertBookAIsKept("\(label), after a sync")
 
             // Deleting it again works.
-            repo.deleteBook("A")
+            XCTAssertNoThrow(try repo.deleteBook("A").get(), label)
             try await assertSyncs(label)
             try assertBookAIsGoneEverywhere(label)
         }
     }
 
-    /// The app starts a sync right after a deletion, so the file usually still cannot be written then.
-    func testKnownDefectEverySyncDownloadsTheBookAgainWhileTheDeletionStillCannotBeRecorded() async throws {
+    /// One record for all books of a selection: either all of them are deleted or none.
+    func testNoBookOfASelectionIsDeletedIfTheDeletionsCannotBeRecorded() async throws {
+        try await syncedShelf()
+        try await blocking([Self.meta]) { assertNotRecorded(repo.deleteBooks(["A", "keep"]), "selection") }
+        try assertBookAIsKept("selection")
+        try await assertSyncs("selection")
+        try assertBookAIsKept("selection, after a sync")
+    }
+
+    func testNoSyncDownloadsTheBookAgainWhileItsDeletionStillCannotBeRecorded() async throws {
         try await syncedShelf()
         let recordBefore = cloud.files["sync_state.json"]
         var downloads = 0
@@ -207,7 +219,7 @@ final class UserActionWriteFailureTests: XCTestCase {
             if isDone && call == "downloadFile books/A.txt" { downloads += 1 }
         }
         try await blocking([Self.meta]) {
-            repo.deleteBook("A")
+            assertNotRecorded(repo.deleteBook("A"), "deletion")
             for round in 1...2 {
                 do {
                     _ = try await sync()
@@ -216,30 +228,123 @@ final class UserActionWriteFailureTests: XCTestCase {
                     XCTAssertTrue(error.localizedDescription.contains("無法寫入"), error.localizedDescription)
                 }
                 XCTAssertEqual(repo.loadCloudSyncConfig().lastSyncErrorCount, 1)
-                XCTAssertEqual(downloads, round)
-                XCTAssertTrue(FileManager.default.fileExists(atPath: bookURL("A").path), "\(round)")
+                XCTAssertEqual(downloads, 0)
+                try assertBookAIsKept("\(round)")
                 XCTAssertEqual(cloud.files["sync_state.json"], recordBefore)
                 XCTAssertEqual(cloud.writes, [])
             }
         }
         cloud.onCall = { _, _ in }
         try await assertSyncs("written again")
-        try assertBookAIsBack("written again")
+        try assertBookAIsKept("written again")
     }
 
-    /// Without book files, as when a book is opened, the book stays away until the next sync with book files.
-    func testKnownDefectASyncWithoutBookFilesLeavesTheBookInTheCloud() async throws {
+    /// Without book files, as when a book is opened.
+    func testASyncWithoutBookFilesKeepsTheBookWhoseDeletionCouldNotBeRecorded() async throws {
         try await syncedShelf()
-        try await blocking([Self.meta]) { repo.deleteBook("A") }
-        for _ in 1...2 {
-            let report = try await sync { $0.syncBookFiles = false }
+        try await blocking([Self.meta]) { assertNotRecorded(repo.deleteBook("A"), "deletion") }
+        for syncsBookFiles in [false, false, true] {
+            let report = try await sync { $0.syncBookFiles = syncsBookFiles }
             XCTAssertEqual(report.errors, [])
-            XCTAssertEqual(shelfIds(), ["keep"])
-            XCTAssertEqual(try recordedIds("books"), ["A", "keep"])
-            XCTAssertNotNil(cloud.files["books/A.txt"])
+            try assertBookAIsKept("book files: \(syncsBookFiles)")
         }
-        try await assertSyncs("with book files")
-        try assertBookAIsBack("with book files")
+    }
+
+    // MARK: - Deleting a book on a full disk
+
+    private var extractedPages: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("cbr_cache/A")
+    }
+
+    private func extractPages() throws {
+        try FileManager.default.createDirectory(at: extractedPages, withIntermediateDirectories: true)
+        try text("page").write(to: extractedPages.appendingPathComponent("page_00000.jpg"))
+    }
+
+    /// The same files as `repo`, but deletions can only be recorded if `canWrite` allows it.
+    private func repository(canWrite: @escaping () -> Bool) -> AppRepository {
+        AppRepository(stateWriter: { data, url in
+            if url.lastPathComponent == Self.meta && !canWrite() { throw CocoaError(.fileWriteOutOfSpace) }
+            try data.write(to: url, options: .atomic)
+        })
+    }
+
+    func testTheExtractedPagesOfABookMakeRoomToRecordItsDeletion() async throws {
+        for ids in [["A"], ["A", "keep"]] as [Set<String>] {
+            let label = "\(ids.sorted())"
+            try await syncedShelf()
+            try extractPages()
+            let pages = extractedPages
+            let bookFile = bookURL("A")
+            var attempts = 0
+            let full = repository {
+                attempts += 1
+                XCTAssertTrue(FileManager.default.fileExists(atPath: bookFile.path), "\(label): deleted before it is recorded")
+                return !FileManager.default.fileExists(atPath: pages.path)
+            }
+            XCTAssertNoThrow(try full.deleteBooks(ids).get(), label)
+            XCTAssertEqual(attempts, 2, label)
+            XCTAssertEqual(Set(repo.loadDeletedBookTombstones().map(\.id)), ids, label)
+            XCTAssertEqual(shelfIds(), Set(["A", "keep"]).subtracting(ids), label)
+            try await assertSyncs(label)
+            XCTAssertEqual(try recordedIds("books"), Set(["A", "keep"]).subtracting(ids), label)
+            XCTAssertEqual(cloud.deletions.count, ids.count, label)
+        }
+    }
+
+    func testABookIsKeptIfItsExtractedPagesDoNotMakeEnoughRoom() async throws {
+        try await syncedShelf()
+        try extractPages()
+        var attempts = 0
+        let full = repository {
+            attempts += 1
+            return false
+        }
+        assertNotRecorded(full.deleteBook("A"), "full")
+        XCTAssertEqual(attempts, 2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: extractedPages.path), "can be extracted again")
+        try assertBookAIsKept("full")
+        try await assertSyncs("full")
+        try assertBookAIsKept("full, after a sync")
+    }
+
+    /// Nothing can bring the book back, and deleting it is how the user makes room.
+    func testWithoutACloudBooksAndBookmarksAreDeletedEvenIfThatCannotBeRecorded() async throws {
+        try await syncedShelf()
+        repo.saveCloudSyncConfig(CloudSyncConfig())
+        try await blocking([Self.meta]) { XCTAssertNoThrow(try repo.deleteBookmarks(["mark"]).get()) }
+        XCTAssertEqual(bookmarkIds(), [])
+        XCTAssertEqual(shelfIds(), ["A", "keep"])
+        try await blocking([Self.meta]) { XCTAssertNoThrow(try repo.deleteBook("A").get()) }
+        XCTAssertEqual(shelfIds(), ["keep"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: bookURL("A").path))
+        XCTAssertEqual(cloud.deletions, [])
+    }
+
+    /// It is still recorded if deleting the book makes room, because a cloud may be set up later.
+    func testWithoutACloudADeletionIsRecordedOnceTheBookHasMadeRoom() async throws {
+        try await syncedShelf()
+        repo.saveCloudSyncConfig(CloudSyncConfig())
+        let bookFile = bookURL("A")
+        let full = repository { !FileManager.default.fileExists(atPath: bookFile.path) }
+        XCTAssertNoThrow(try full.deleteBook("A").get())
+        XCTAssertEqual(shelfIds(), ["keep"])
+        XCTAssertEqual(repo.loadDeletedBookTombstones().map(\.id), ["A"])
+        XCTAssertEqual(repo.loadDeletedBookmarkIds(), ["mark"])
+    }
+
+    /// The user may switch back to a cloud that is signed in but not the selected one.
+    func testACloudThatIsNotSelectedAlsoNeedsTheRecord() async throws {
+        try await syncedShelf()
+        var config = CloudSyncConfig()
+        config.googleDrive.refreshToken = "test"
+        XCTAssertFalse(config.isActiveProviderConfigured)
+        repo.saveCloudSyncConfig(config)
+        try await blocking([Self.meta]) {
+            assertNotRecorded(repo.deleteBook("A"), "book")
+            assertNotRecorded(repo.deleteBookmarks(["mark"]), "bookmark")
+        }
+        try assertBookAIsKept("not selected")
     }
 
     /// The deletion is recorded, and that is enough.
@@ -253,13 +358,24 @@ final class UserActionWriteFailureTests: XCTestCase {
         }
     }
 
-    /// No write has to fail for this one: the file is deleted first and the deletion recorded afterwards.
-    func testKnownDefectABookComesBackIfTheAppIsClosedBeforeItsDeletionIsRecorded() async throws {
+    /// The app is closed after the deletion is recorded, but before anything is deleted.
+    func testADeletionThatIsOnlyRecordedIsCompletedByTheNextSync() async throws {
+        try await syncedShelf()
+        repo.saveDeletedBookTombstones([
+            DeletedBookTombstone(id: "A", remoteFileName: "A.txt", deletedAtMs: BookItem.nowMs())
+        ])
+        XCTAssertEqual(shelfIds(), ["A", "keep"])
+        try await assertSyncs("reopened")
+        try assertBookAIsGoneEverywhere("reopened")
+    }
+
+    /// Nobody deleted this book in the app, so the cloud still has it.
+    func testABookWhoseFileIsMissingIsDownloadedAgain() async throws {
         try await syncedShelf()
         try FileManager.default.removeItem(at: bookURL("A"))
         XCTAssertEqual(shelfIds(), ["keep"])
-        try await assertSyncs("reopened")
-        try assertBookAIsBack("reopened")
+        try await assertSyncs("missing")
+        try assertBookAIsKept("missing")
     }
 
     // MARK: - Changes made while a sync is running
@@ -330,7 +446,7 @@ final class UserActionWriteFailureTests: XCTestCase {
         let repo = self.repo
         for call in Self.answers {
             try await syncedShelf()
-            try await syncs(call) { repo.deleteBookmark("mark") }
+            try await syncs(call) { repo.deleteBookmarks(["mark"]) }
             XCTAssertEqual(bookmarkIds(), [], call)
             try await assertSyncs(call)
             XCTAssertEqual(bookmarkIds(), [], call)
@@ -478,17 +594,22 @@ final class UserActionWriteFailureTests: XCTestCase {
 
     // MARK: - Bookmarks
 
-    func testKnownDefectADeletedBookmarkComesBackIfItsDeletionCannotBeRecorded() async throws {
+    func testABookmarkIsKeptIfItsDeletionCannotBeRecorded() async throws {
         try await syncedShelf()
-        try await blocking([Self.meta]) { repo.deleteBookmark("mark") }
-        XCTAssertEqual(bookmarkIds(), [])
+        try await blocking([Self.meta]) { assertNotRecorded(repo.deleteBookmarks(["mark"]), "bookmark") }
+        XCTAssertEqual(bookmarkIds(), ["mark"])
         try await assertSyncs("bookmark")
         XCTAssertEqual(bookmarkIds(), ["mark"])
+
+        XCTAssertNoThrow(try repo.deleteBookmarks(["mark"]).get())
+        try await assertSyncs("again")
+        XCTAssertEqual(bookmarkIds(), [])
+        XCTAssertEqual(try recordedIds("bookmarks"), [])
     }
 
     func testABookmarkWhoseDeletionIsRecordedIsDeletedByTheNextSync() async throws {
         try await syncedShelf()
-        try await blocking([Self.bookmarks]) { repo.deleteBookmark("mark") }
+        try await blocking([Self.bookmarks]) { XCTAssertNoThrow(try repo.deleteBookmarks(["mark"]).get()) }
         XCTAssertEqual(bookmarkIds(), ["mark"], "still shown")
         try await assertSyncs("bookmark")
         XCTAssertEqual(bookmarkIds(), [])
@@ -574,17 +695,39 @@ final class UserActionWriteFailureTests: XCTestCase {
         }
     }
 
-    func testAFolderIsKeptWithItsBooksIfItsDeletionCannotBeWritten() async throws {
+    func testAFolderIsKeptWithItsBooksIfTheirDeletionCannotBeRecorded() async throws {
         try await syncedShelf(folder: "舊")
-        try await blocking([Self.meta]) { repo.deleteFolder("舊", deleteBooksInside: true) }
-        for round in 1...2 {
-            XCTAssertEqual(shelfIds(), ["A", "keep"], "\(round)")
-            XCTAssertEqual(book("A")?.folderPath, "舊", "\(round)")
-            XCTAssertEqual(repo.loadSavedFolders(), ["舊"], "\(round)")
-            let report = try await sync()
-            XCTAssertEqual(report.errors, [], "\(round)")
-            XCTAssertEqual(report.downloadedBooks, 0, "\(round)")
-            XCTAssertEqual(cloud.deletions, [], "\(round)")
+        try await blocking([Self.meta]) {
+            assertNotRecorded(repo.deleteFolder("舊", deleteBooksInside: true), "folder")
+        }
+        for label in ["folder", "folder, after a sync"] {
+            try assertBookAIsKept(label)
+            XCTAssertEqual(book("A")?.folderPath, "舊", label)
+            XCTAssertEqual(repo.loadSavedFolders(), ["舊"], label)
+            try await assertSyncs(label)
+        }
+
+        XCTAssertNoThrow(try repo.deleteFolder("舊", deleteBooksInside: true).get())
+        try await assertSyncs("again")
+        XCTAssertEqual(shelfIds(), [])
+        XCTAssertEqual(repo.loadSavedFolders(), [])
+        XCTAssertEqual(try recordedIds("books"), [])
+    }
+
+    /// Like a book: first the extracted pages make room, and without a cloud the books make it.
+    func testAFolderIsDeletedOnceThereIsRoomForItsRecord() async throws {
+        let bookFile = bookURL("A")
+        for hasCloud in [true, false] {
+            let label = "cloud: \(hasCloud)"
+            try await syncedShelf(folder: "舊")
+            try extractPages()
+            if !hasCloud { repo.saveCloudSyncConfig(CloudSyncConfig()) }
+            let blocker = hasCloud ? extractedPages : bookFile
+            let full = repository { !FileManager.default.fileExists(atPath: blocker.path) }
+            XCTAssertNoThrow(try full.deleteFolder("舊", deleteBooksInside: true).get(), label)
+            XCTAssertEqual(shelfIds(), [], label)
+            XCTAssertEqual(repo.loadSavedFolders(), [], label)
+            XCTAssertEqual(Set(repo.loadDeletedBookTombstones().map(\.id)), ["A", "keep"], label)
         }
     }
 

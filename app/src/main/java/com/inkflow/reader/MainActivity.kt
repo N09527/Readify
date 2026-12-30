@@ -48,6 +48,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.inkflow.reader.data.AppRepository
+import com.inkflow.reader.data.deletionProblem
 import com.inkflow.reader.data.StorageHealth
 import com.inkflow.reader.extensions.ExtensionManager
 import com.inkflow.reader.extensions.OnlineChapterRecord
@@ -663,7 +664,12 @@ class MainActivity : ComponentActivity() {
                         onOpenExtensions = { showExtensionsHub = true },
                         onOpenBook = openBookItem,
                         onDeleteBook = { book ->
-                            repository.deleteBook(book.id)
+                            val problem = deletionProblem { repository.deleteBook(book.id) }
+                            if (problem != null) {
+                                reloadShelfState()
+                                importStatus = problem
+                                return@BookshelfScreen
+                            }
                             reloadShelfState()
                             val autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles = true)
                             importStatus = if (autoSynced) {
@@ -673,7 +679,12 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onBatchDeleteBooks = { ids ->
-                            repository.deleteBooks(ids)
+                            val problem = deletionProblem { repository.deleteBooks(ids) }
+                            if (problem != null) {
+                                reloadShelfState()
+                                importStatus = problem
+                                return@BookshelfScreen
+                            }
                             reloadShelfState()
                             val autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles = true)
                             importStatus = if (autoSynced) {
@@ -729,7 +740,12 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onDeleteFolder = { path, deleteBooksInside ->
-                            repository.deleteFolder(path, deleteBooksInside)
+                            val problem = deletionProblem { repository.deleteFolder(path, deleteBooksInside) }
+                            if (problem != null) {
+                                reloadShelfState()
+                                importStatus = problem
+                                return@BookshelfScreen
+                            }
                             reloadShelfState()
                             val autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles = true)
                             val baseMsg = if (deleteBooksInside) {
