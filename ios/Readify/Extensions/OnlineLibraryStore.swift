@@ -300,6 +300,7 @@ final class OnlineLibraryStore: @unchecked Sendable {
         return work
     }
 
+    /// `saved` is about the works only; what the shelf misses is put right when the app is reopened.
     @discardableResult
     func setInShelf(
         work: OnlineWorkRecord,
@@ -308,7 +309,7 @@ final class OnlineLibraryStore: @unchecked Sendable {
         folderPath: String? = nil,
         coverData: Data? = nil,
         repository: AppRepository
-    ) -> OnlineWorkRecord {
+    ) -> (work: OnlineWorkRecord, saved: Result<Void, Error>) {
         let now = BookItem.nowMs()
         var updated = work
         updated.inShelf = inShelf
@@ -329,15 +330,14 @@ final class OnlineLibraryStore: @unchecked Sendable {
         }
         updated.lastReadTime = max(work.lastReadTime, now)
 
-        let removed = lock.withLock { () -> Result<Void, Error> in
+        let saved = lock.withLock { () -> Result<Void, Error> in
             if !inShelf { return removeFromShelfLocked([updated]) }
             worksByKey[updated.workKey] = updated
             deletedKeys.remove(updated.syncKey)
-            saveLocked()
-            return .success(())
+            return saveLocked()
         }
         // Still on the shelf.
-        if case .failure = removed { return work }
+        if !inShelf, case .failure = saved { return (work, saved) }
 
         if inShelf, let coverData, !coverData.isEmpty {
             let coverURL = repository.coversDir.appendingPathComponent("\(updated.bookId).img")
@@ -349,7 +349,7 @@ final class OnlineLibraryStore: @unchecked Sendable {
                 _ = CloudSyncCoordinator.shared.enqueueAutoSyncIfConfigured(fullBookFiles: true)
             }
         }
-        return updated
+        return (updated, saved)
     }
 
     @discardableResult
@@ -359,8 +359,8 @@ final class OnlineLibraryStore: @unchecked Sendable {
         pageIndex: Int,
         pageCount: Int,
         repository: AppRepository
-    ) -> OnlineWorkRecord? {
-        let updated: OnlineWorkRecord? = lock.withLock {
+    ) -> (work: OnlineWorkRecord, saved: Result<Void, Error>)? {
+        let result: (work: OnlineWorkRecord, saved: Result<Void, Error>)? = lock.withLock {
             guard var current = worksByKey[workKey] else { return nil }
             let now = BookItem.nowMs()
             let prev = current.chapterProgress[chapterUrl]
@@ -377,14 +377,13 @@ final class OnlineLibraryStore: @unchecked Sendable {
                 current.chapterProgress[$0.url]?.read == true
             }
             worksByKey[workKey] = current
-            saveLocked()
-            return current
+            return (current, saveLocked())
         }
-        if let updated {
+        if let updated = result?.work {
             let chapterIdx = max(0, updated.chapters.firstIndex(where: { $0.url == chapterUrl }) ?? 0)
             syncToBookshelf(updated, repository: repository, lastChapterIndexOverride: chapterIdx, lastPageOverride: pageIndex)
         }
-        return updated
+        return result
     }
 
     @discardableResult
@@ -393,8 +392,8 @@ final class OnlineLibraryStore: @unchecked Sendable {
         chapterUrl: String,
         read: Bool,
         repository: AppRepository
-    ) -> OnlineWorkRecord? {
-        let updated: OnlineWorkRecord? = lock.withLock {
+    ) -> (work: OnlineWorkRecord, saved: Result<Void, Error>)? {
+        let result: (work: OnlineWorkRecord, saved: Result<Void, Error>)? = lock.withLock {
             guard var current = worksByKey[workKey] else { return nil }
             let now = BookItem.nowMs()
             let prev = current.chapterProgress[chapterUrl]
@@ -410,13 +409,12 @@ final class OnlineLibraryStore: @unchecked Sendable {
                 current.chapterProgress[$0.url]?.read == true
             }
             worksByKey[workKey] = current
-            saveLocked()
-            return current
+            return (current, saveLocked())
         }
-        if let updated {
+        if let updated = result?.work {
             syncToBookshelf(updated, repository: repository)
         }
-        return updated
+        return result
     }
 
     /// If this cannot be saved, all of the works stay on the shelf.
@@ -448,10 +446,11 @@ final class OnlineLibraryStore: @unchecked Sendable {
         return saved
     }
 
-    func handleShelfBookTagsUpdated(_ bookIds: Set<String>, repository: AppRepository) {
-        guard !bookIds.isEmpty else { return }
+    @discardableResult
+    func handleShelfBookTagsUpdated(_ bookIds: Set<String>, repository: AppRepository) -> Result<Void, Error> {
+        guard !bookIds.isEmpty else { return .success(()) }
         let shelfById = Dictionary(uniqueKeysWithValues: repository.loadBooks().map { ($0.id, $0) })
-        lock.withLock {
+        return lock.withLock {
             var changed = false
             for (key, var work) in worksByKey where bookIds.contains(work.bookId) {
                 if let shelf = shelfById[work.bookId], shelf.tags != work.tags {
@@ -461,15 +460,16 @@ final class OnlineLibraryStore: @unchecked Sendable {
                     changed = true
                 }
             }
-            if changed { saveLocked() }
+            return changed ? saveLocked() : .success(())
         }
     }
 
-    func handleShelfBookFoldersUpdated(_ bookIds: Set<String>, repository: AppRepository) {
-        guard !bookIds.isEmpty else { return }
+    @discardableResult
+    func handleShelfBookFoldersUpdated(_ bookIds: Set<String>, repository: AppRepository) -> Result<Void, Error> {
+        guard !bookIds.isEmpty else { return .success(()) }
         let shelfById = Dictionary(uniqueKeysWithValues: repository.loadBooks().map { ($0.id, $0) })
         let now = BookItem.nowMs()
-        lock.withLock {
+        return lock.withLock {
             var changed = false
             for (key, var work) in worksByKey where bookIds.contains(work.bookId) {
                 if let shelf = shelfById[work.bookId] {
@@ -482,14 +482,15 @@ final class OnlineLibraryStore: @unchecked Sendable {
                     }
                 }
             }
-            if changed { saveLocked() }
+            return changed ? saveLocked() : .success(())
         }
     }
 
-    func handleShelfBookReadStatusUpdated(_ bookIds: Set<String>, isRead: Bool) {
-        guard !bookIds.isEmpty else { return }
+    @discardableResult
+    func handleShelfBookReadStatusUpdated(_ bookIds: Set<String>, isRead: Bool) -> Result<Void, Error> {
+        guard !bookIds.isEmpty else { return .success(()) }
         let now = BookItem.nowMs()
-        lock.withLock {
+        return lock.withLock {
             var changed = false
             for (key, var work) in worksByKey where bookIds.contains(work.bookId) {
                 work.isMarkedRead = isRead
@@ -512,7 +513,7 @@ final class OnlineLibraryStore: @unchecked Sendable {
                 worksByKey[key] = work
                 changed = true
             }
-            if changed { saveLocked() }
+            return changed ? saveLocked() : .success(())
         }
     }
 
@@ -694,9 +695,7 @@ final class OnlineLibraryStore: @unchecked Sendable {
             fileSizeBytes: fileSize,
             contentHash: repository.computeFastFingerprint(fileURL: cbzURL)
         )
-        var allBooks = repository.loadBooks()
-        allBooks.insert(newBook, at: 0)
-        repository.saveBooks(allBooks)
+        try repository.addNewBook(newBook)
         return newBook
     }
 

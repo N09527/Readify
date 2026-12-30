@@ -55,9 +55,21 @@ struct DeviceIdKeychain {
     }
 }
 
+extension Result where Success == Void, Failure == Error {
+    /// The first failure of two saves that have both been tried.
+    func and(_ other: Result<Void, Error>) -> Result<Void, Error> {
+        flatMap { other }
+    }
+}
+
 /// Nothing was deleted, because the online works would have come back when the app is reopened.
 struct WorkDeletionNotSavedError: LocalizedError {
     var errorDescription: String? { "線上書庫沒有存到，請確認儲存空間後再試一次" }
+}
+
+/// The folder and its books were changed, but the online works among them were not saved in their new folder.
+struct WorkFoldersNotSavedError: LocalizedError {
+    var errorDescription: String? { "線上書庫沒有存到，請確認儲存空間" }
 }
 
 /// Nothing was deleted, because the next sync would have brought it back.
@@ -374,6 +386,32 @@ final class AppRepository: @unchecked Sendable {
         guard loadBooks().contains(where: { $0.id == book.id }) else { throw CloudSyncError("無法寫入這台裝置的書架") }
     }
 
+    /// The shelf could not be saved, so a new book was not added.
+    struct ShelfNotSavedError: LocalizedError {
+        var errorDescription: String? { "沒有存到書架，請確認儲存空間" }
+    }
+
+    /// Puts a book that was just created on this device on the shelf. Its file must already be in `booksDir`.
+    /// If the shelf cannot be saved, no file stays behind without an entry: a file that was moved here goes back to
+    /// `origin`, a copy is deleted.
+    func addNewBook(_ book: BookItem, movedFrom origin: URL? = nil) throws {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        guard case .failure = saveBooks([book] + loadBooks()) else { return }
+        let fm = FileManager.default
+        let file = documentsDir.appendingPathComponent(book.localPath)
+        if let origin {
+            // It can be the only copy: if it cannot go back, it is better left here than deleted.
+            try? fm.moveItem(at: file, to: origin)
+        } else {
+            try? fm.removeItem(at: file)
+        }
+        if let coverPath = book.coverPath {
+            try? fm.removeItem(at: appSupportDir.appendingPathComponent(coverPath))
+        }
+        throw ShelfNotSavedError()
+    }
+
     // MARK: - Import Books (Files, Folders, AirDrop / Open-In, & Finder File Sharing)
 
     private func isDuplicateBook(existing: [BookItem], displayName: String, sizeBytes: Int64) -> Bool {
@@ -382,6 +420,41 @@ final class AppRepository: @unchecked Sendable {
             item.sourceFileName.caseInsensitiveCompare(displayName) == .orderedSame &&
                 (sizeBytes <= 0 || item.fileSizeBytes <= 0 || item.fileSizeBytes == sizeBytes)
         }
+    }
+
+    /// Copies or moves a file into the app and puts it on the shelf.
+    private func importBook(
+        sourceURL: URL,
+        displayName: String,
+        sizeBytes: Int64,
+        format: BookFormat,
+        folderPath: String = "",
+        moveInsteadOfCopy: Bool = false
+    ) throws -> BookItem {
+        var book = try copyAndParseBook(
+            sourceURL: sourceURL,
+            displayName: displayName,
+            sizeBytes: sizeBytes,
+            format: format,
+            folderPath: folderPath,
+            moveInsteadOfCopy: moveInsteadOfCopy
+        )
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        let deletions = matchDeletedBooks(
+            id: book.id,
+            contentHash: book.contentHash,
+            sourceFileName: book.sourceFileName,
+            fileSizeBytes: book.fileSizeBytes
+        )
+        book.addedTime = deletions.importTimestamp
+        book.lastReadTime = deletions.importTimestamp
+        try addNewBook(book, movedFrom: moveInsteadOfCopy ? sourceURL : nil)
+        // Only now: if the import fails, the earlier deletion of the same book still has to reach the cloud.
+        if let remaining = deletions.remaining {
+            saveDeletedBookTombstones(remaining)
+        }
+        return book
     }
 
     private func copyAndParseBook(
@@ -442,12 +515,6 @@ final class AppRepository: @unchecked Sendable {
             }
         }
 
-        let now = resolveImportTimestampAndPruneTombstones(
-            id: id,
-            contentHash: hash,
-            sourceFileName: displayName,
-            fileSizeBytes: actualSize
-        )
         let finalTitle = parsed.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalAuthor = parsed.author.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -461,8 +528,6 @@ final class AppRepository: @unchecked Sendable {
             coverPath: relativeCoverPath,
             tags: [],
             folderPath: FolderPaths.normalize(folderPath),
-            lastReadTime: now,
-            addedTime: now,
             sourceFileName: displayName,
             fileSizeBytes: actualSize,
             contentHash: hash
@@ -485,6 +550,7 @@ final class AppRepository: @unchecked Sendable {
             var skippedDup = 0
             var unsupported = 0
             var failed = 0
+            var shelfNotSaved = false
             var lastTitle: String?
 
             for (idx, url) in urls.enumerated() {
@@ -508,7 +574,7 @@ final class AppRepository: @unchecked Sendable {
 
                 let isInboxItem = url.path.contains("/Documents/Inbox/")
                 do {
-                    let item = try self.copyAndParseBook(
+                    let item = try self.importBook(
                         sourceURL: url,
                         displayName: displayName,
                         sizeBytes: sizeBytes,
@@ -519,26 +585,22 @@ final class AppRepository: @unchecked Sendable {
                     currentBooks.insert(item, at: 0)
                     imported += 1
                     lastTitle = item.title
-                    if imported % 3 == 0 {
-                        self.saveBooks(currentBooks)
-                    }
                 } catch {
                     failed += 1
+                    if error is ShelfNotSavedError { shelfNotSaved = true }
                 }
             }
 
-            if imported > 0 {
-                self.saveBooks(currentBooks)
-                if !normTargetFolder.isEmpty {
-                    self.registerFolders([normTargetFolder])
-                }
+            if imported > 0 && !normTargetFolder.isEmpty {
+                self.registerFolders([normTargetFolder])
             }
             return BatchImportResult(
                 importedCount: imported,
                 skippedDuplicateCount: skippedDup,
                 unsupportedCount: unsupported,
                 failedCount: failed,
-                lastImportedTitle: lastTitle
+                lastImportedTitle: lastTitle,
+                shelfNotSaved: shelfNotSaved
             )
         }.value
     }
@@ -574,6 +636,7 @@ final class AppRepository: @unchecked Sendable {
             var imported = 0
             var skippedDup = 0
             var failed = 0
+            var shelfNotSaved = false
             var lastTitle: String?
 
             for (idx, candidate) in candidates.enumerated() {
@@ -605,7 +668,7 @@ final class AppRepository: @unchecked Sendable {
                 defer { if fileScoped { candidate.url.stopAccessingSecurityScopedResource() } }
 
                 do {
-                    let item = try self.copyAndParseBook(
+                    let item = try self.importBook(
                         sourceURL: candidate.url,
                         displayName: candidate.displayName,
                         sizeBytes: candidate.sizeBytes,
@@ -615,17 +678,12 @@ final class AppRepository: @unchecked Sendable {
                     currentBooks.insert(item, at: 0)
                     imported += 1
                     lastTitle = item.title
-                    if imported % 3 == 0 {
-                        self.saveBooks(currentBooks)
-                    }
                 } catch {
                     failed += 1
+                    if error is ShelfNotSavedError { shelfNotSaved = true }
                 }
             }
 
-            if imported > 0 {
-                self.saveBooks(currentBooks)
-            }
             if !touchedFolders.isEmpty && (imported > 0 || skippedDup > 0) {
                 self.registerFolders(Array(touchedFolders))
             }
@@ -634,7 +692,8 @@ final class AppRepository: @unchecked Sendable {
                 skippedDuplicateCount: skippedDup,
                 unsupportedCount: 0,
                 failedCount: failed,
-                lastImportedTitle: lastTitle
+                lastImportedTitle: lastTitle,
+                shelfNotSaved: shelfNotSaved
             )
         }.value
     }
@@ -671,17 +730,20 @@ final class AppRepository: @unchecked Sendable {
     }
 
     /// Auto-imports any book files dropped directly into the `Readify` folder via iOS Files app or Mac Finder File Sharing.
-    func scanDroppedFilesInDocuments() async -> Int {
+    func scanDroppedFilesInDocuments() async -> BatchImportResult {
         await Task.detached(priority: .utility) { [self] in
             let fm = FileManager.default
             guard let items = try? fm.contentsOfDirectory(
                 at: self.documentsDir,
                 includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
                 options: [.skipsHiddenFiles]
-            ) else { return 0 }
+            ) else {
+                return BatchImportResult(importedCount: 0, skippedDuplicateCount: 0, unsupportedCount: 0, failedCount: 0)
+            }
 
             var currentBooks = self.loadBooks()
             var imported = 0
+            var notSaved = 0
             for url in items {
                 let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
                 guard vals?.isRegularFile == true else { continue }
@@ -689,24 +751,32 @@ final class AppRepository: @unchecked Sendable {
                 guard let format = Self.resolveSupportedFormat(fileName: name) else { continue }
                 let size = Int64(vals?.fileSize ?? 0)
                 if !self.isDuplicateBook(existing: currentBooks, displayName: name, sizeBytes: size) {
-                    if let book = try? self.copyAndParseBook(
-                        sourceURL: url,
-                        displayName: name,
-                        sizeBytes: size,
-                        format: format,
-                        moveInsteadOfCopy: true
-                    ) {
+                    do {
+                        let book = try self.importBook(
+                            sourceURL: url,
+                            displayName: name,
+                            sizeBytes: size,
+                            format: format,
+                            moveInsteadOfCopy: true
+                        )
                         currentBooks.insert(book, at: 0)
                         imported += 1
+                    } catch is ShelfNotSavedError {
+                        notSaved += 1
+                    } catch {
+                        // Another scan may have taken the file already.
                     }
                 } else {
                     try? fm.removeItem(at: url)
                 }
             }
-            if imported > 0 {
-                self.saveBooks(currentBooks)
-            }
-            return imported
+            return BatchImportResult(
+                importedCount: imported,
+                skippedDuplicateCount: 0,
+                unsupportedCount: 0,
+                failedCount: notSaved,
+                shelfNotSaved: notSaved > 0
+            )
         }.value
     }
 
@@ -934,12 +1004,14 @@ final class AppRepository: @unchecked Sendable {
         return openedBook
     }
 
-    func setBookReadStatus(bookId: String, isRead: Bool) {
+    @discardableResult
+    func setBookReadStatus(bookId: String, isRead: Bool) -> Result<Void, Error> {
         setBooksReadStatus([bookId], isRead: isRead)
     }
 
-    func setBooksReadStatus(_ bookIds: Set<String>, isRead: Bool) {
-        guard !bookIds.isEmpty else { return }
+    @discardableResult
+    func setBooksReadStatus(_ bookIds: Set<String>, isRead: Bool) -> Result<Void, Error> {
+        guard !bookIds.isEmpty else { return .success(()) }
         let now = BookItem.nowMs()
         let updated = loadBooks().map { book -> BookItem in
             guard bookIds.contains(book.id) else { return book }
@@ -960,11 +1032,12 @@ final class AppRepository: @unchecked Sendable {
             }
             return copy
         }
-        saveBooks(updated)
-        OnlineLibraryStore.shared.handleShelfBookReadStatusUpdated(bookIds, isRead: isRead)
+        return saveBooks(updated)
+            .and(OnlineLibraryStore.shared.handleShelfBookReadStatusUpdated(bookIds, isRead: isRead))
     }
 
-    func updateBookTags(bookId: String, newTags: [String]) {
+    @discardableResult
+    func updateBookTags(bookId: String, newTags: [String]) -> Result<Void, Error> {
         let clean = sanitizeTags(newTags)
         let now = BookItem.nowMs()
         let updated = loadBooks().map { book -> BookItem in
@@ -974,13 +1047,14 @@ final class AppRepository: @unchecked Sendable {
             copy.lastReadTime = now
             return copy
         }
-        saveBooks(updated)
-        OnlineLibraryStore.shared.handleShelfBookTagsUpdated([bookId], repository: self)
+        return saveBooks(updated)
+            .and(OnlineLibraryStore.shared.handleShelfBookTagsUpdated([bookId], repository: self))
     }
 
-    func addTagsToBooks(_ bookIds: Set<String>, tagsToAdd: [String]) {
+    @discardableResult
+    func addTagsToBooks(_ bookIds: Set<String>, tagsToAdd: [String]) -> Result<Void, Error> {
         let clean = sanitizeTags(tagsToAdd)
-        guard !bookIds.isEmpty && !clean.isEmpty else { return }
+        guard !bookIds.isEmpty && !clean.isEmpty else { return .success(()) }
         let now = BookItem.nowMs()
         let updated = loadBooks().map { book -> BookItem in
             guard bookIds.contains(book.id) else { return book }
@@ -989,13 +1063,14 @@ final class AppRepository: @unchecked Sendable {
             copy.lastReadTime = now
             return copy
         }
-        saveBooks(updated)
-        OnlineLibraryStore.shared.handleShelfBookTagsUpdated(bookIds, repository: self)
+        return saveBooks(updated)
+            .and(OnlineLibraryStore.shared.handleShelfBookTagsUpdated(bookIds, repository: self))
     }
 
-    func removeTagsFromBooks(_ bookIds: Set<String>, tagsToRemove: [String]) {
+    @discardableResult
+    func removeTagsFromBooks(_ bookIds: Set<String>, tagsToRemove: [String]) -> Result<Void, Error> {
         let removeSet = Set(sanitizeTags(tagsToRemove))
-        guard !bookIds.isEmpty && !removeSet.isEmpty else { return }
+        guard !bookIds.isEmpty && !removeSet.isEmpty else { return .success(()) }
         let now = BookItem.nowMs()
         let updated = loadBooks().map { book -> BookItem in
             guard bookIds.contains(book.id) else { return book }
@@ -1004,18 +1079,19 @@ final class AppRepository: @unchecked Sendable {
             copy.lastReadTime = now
             return copy
         }
-        saveBooks(updated)
-        OnlineLibraryStore.shared.handleShelfBookTagsUpdated(bookIds, repository: self)
+        return saveBooks(updated)
+            .and(OnlineLibraryStore.shared.handleShelfBookTagsUpdated(bookIds, repository: self))
     }
 
-    func updateBookContentType(bookId: String, newType: BookContentType) {
+    @discardableResult
+    func updateBookContentType(bookId: String, newType: BookContentType) -> Result<Void, Error> {
         let updated = loadBooks().map { book -> BookItem in
             guard book.id == bookId else { return book }
             var copy = book
             copy.contentType = newType
             return copy
         }
-        saveBooks(updated)
+        return saveBooks(updated)
     }
 
     // MARK: - Bookshelf Multi-Level Folders
@@ -1102,9 +1178,10 @@ final class AppRepository: @unchecked Sendable {
         Set(loadSavedFolderTimestamps().keys)
     }
 
-    func registerFolders(_ paths: [String]) {
+    @discardableResult
+    func registerFolders(_ paths: [String]) -> Result<Void, Error> {
         let expanded = Array(Set(paths.flatMap { FolderPaths.ancestorsAndSelf($0) }))
-        guard !expanded.isEmpty else { return }
+        guard !expanded.isEmpty else { return .success(()) }
         ioLock.lock()
         defer { ioLock.unlock() }
         let now = BookItem.nowMs()
@@ -1114,20 +1191,19 @@ final class AppRepository: @unchecked Sendable {
             saved[p] = now
             deleted.removeValue(forKey: p)
         }
-        saveSavedFolderTimestamps(saved)
-        saveDeletedFolderTimestamps(deleted)
+        return saveSavedFolderTimestamps(saved).and(saveDeletedFolderTimestamps(deleted))
     }
 
     @discardableResult
-    func createFolder(_ folderPath: String) -> String {
+    func createFolder(_ folderPath: String) -> Result<String, Error> {
         let norm = FolderPaths.normalize(folderPath)
-        guard !norm.isEmpty else { return "" }
-        registerFolders([norm])
-        return norm
+        guard !norm.isEmpty else { return .success("") }
+        return registerFolders([norm]).map { norm }
     }
 
-    func moveBooksToFolder(_ bookIds: Set<String>, targetFolderPath: String) {
-        guard !bookIds.isEmpty else { return }
+    @discardableResult
+    func moveBooksToFolder(_ bookIds: Set<String>, targetFolderPath: String) -> Result<Void, Error> {
+        guard !bookIds.isEmpty else { return .success(()) }
         let normTarget = FolderPaths.normalize(targetFolderPath)
         let now = BookItem.nowMs()
         let updated = loadBooks().map { book -> BookItem in
@@ -1138,37 +1214,37 @@ final class AppRepository: @unchecked Sendable {
             return copy
         }
         // Without the books, a new folder would stay behind empty.
-        guard case .success = saveBooks(updated) else { return }
-        registerFolders([normTarget])
-        OnlineLibraryStore.shared.handleShelfBookFoldersUpdated(bookIds, repository: self)
+        let booksSaved = saveBooks(updated)
+        guard case .success = booksSaved else { return booksSaved }
+        return registerFolders([normTarget])
+            .and(OnlineLibraryStore.shared.handleShelfBookFoldersUpdated(bookIds, repository: self))
     }
 
     @discardableResult
-    func renameFolder(oldFolderPath: String, newSegmentName: String) -> String {
+    func renameFolder(oldFolderPath: String, newSegmentName: String) -> Result<String, Error> {
         let oldNorm = FolderPaths.normalize(oldFolderPath)
         let cleanSeg = FolderPaths.sanitizeSegmentName(newSegmentName)
-        guard !oldNorm.isEmpty && !cleanSeg.isEmpty else { return oldNorm }
+        guard !oldNorm.isEmpty && !cleanSeg.isEmpty else { return .success(oldNorm) }
         let newNorm = FolderPaths.joinSegment(FolderPaths.parentOf(oldNorm), cleanSeg)
-        guard newNorm != oldNorm else { return oldNorm }
-        guard case .success = rewriteFolderPrefixInternal(oldNorm: oldNorm, newNorm: newNorm) else { return oldNorm }
-        return newNorm
+        guard newNorm != oldNorm else { return .success(oldNorm) }
+        return rewriteFolderPrefixInternal(oldNorm: oldNorm, newNorm: newNorm).map { newNorm }
     }
 
     @discardableResult
-    func moveFolder(oldFolderPath: String, newParentFolderPath: String) -> String {
+    func moveFolder(oldFolderPath: String, newParentFolderPath: String) -> Result<String, Error> {
         let oldNorm = FolderPaths.normalize(oldFolderPath)
         let parentNorm = FolderPaths.normalize(newParentFolderPath)
-        guard !oldNorm.isEmpty else { return "" }
+        guard !oldNorm.isEmpty else { return .success("") }
         if parentNorm == oldNorm || FolderPaths.isStrictDescendant(parentNorm, oldNorm) {
-            return oldNorm
+            return .success(oldNorm)
         }
         let newNorm = FolderPaths.joinSegment(parentNorm, FolderPaths.nameOf(oldNorm))
-        guard newNorm != oldNorm else { return oldNorm }
-        guard case .success = rewriteFolderPrefixInternal(oldNorm: oldNorm, newNorm: newNorm) else { return oldNorm }
-        return newNorm
+        guard newNorm != oldNorm else { return .success(oldNorm) }
+        return rewriteFolderPrefixInternal(oldNorm: oldNorm, newNorm: newNorm).map { newNorm }
     }
 
     /// Leaves the folder and its books as they are if the change cannot be saved.
+    /// Only after a `WorkFoldersNotSavedError` they are changed.
     @discardableResult
     func deleteFolder(_ folderPath: String, deleteBooksInside: Bool) -> Result<Void, Error> {
         let oldNorm = FolderPaths.normalize(folderPath)
@@ -1245,10 +1321,9 @@ final class AppRepository: @unchecked Sendable {
                 deleted.removeValue(forKey: anc)
             }
         }, thenBooks: { affectedIds.isEmpty ? .success(()) : saveBooks(updatedBooks) })
-        if case .success = result, !affectedIds.isEmpty {
-            OnlineLibraryStore.shared.handleShelfBookFoldersUpdated(affectedIds, repository: self)
-        }
-        return result
+        guard case .success = result, !affectedIds.isEmpty else { return result }
+        return OnlineLibraryStore.shared.handleShelfBookFoldersUpdated(affectedIds, repository: self)
+            .mapError { _ -> Error in WorkFoldersNotSavedError() }
     }
 
     private func knownSubtree(of folder: String, saved: [String: Int64], books: [BookItem]) -> Set<String> {
@@ -1332,10 +1407,11 @@ final class AppRepository: @unchecked Sendable {
             .sorted { $0.createdAt > $1.createdAt }
     }
 
-    func addBookmark(_ bookmark: BookmarkItem) {
+    @discardableResult
+    func addBookmark(_ bookmark: BookmarkItem) -> Result<Void, Error> {
         var list = loadAllBookmarks()
         list.insert(bookmark, at: 0)
-        saveAllBookmarks(list)
+        return saveAllBookmarks(list)
     }
 
     /// Like `deleteBooks`, deletes nothing if there is a cloud and the deletion cannot be recorded.
@@ -1446,8 +1522,28 @@ final class AppRepository: @unchecked Sendable {
     ) -> Int64 {
         ioLock.lock()
         defer { ioLock.unlock() }
+        let deletions = matchDeletedBooks(
+            id: id,
+            contentHash: contentHash,
+            sourceFileName: sourceFileName,
+            fileSizeBytes: fileSizeBytes
+        )
+        if let remaining = deletions.remaining {
+            saveDeletedBookTombstones(remaining)
+        }
+        return deletions.importTimestamp
+    }
+
+    /// A time for a new book that is later than any earlier deletion of the same book, and the recorded deletions
+    /// without those of this book, or nil if there are none of this book.
+    private func matchDeletedBooks(
+        id: String,
+        contentHash: String,
+        sourceFileName: String,
+        fileSizeBytes: Int64
+    ) -> (importTimestamp: Int64, remaining: [DeletedBookTombstone]?) {
         let existing = loadDeletedBookTombstones()
-        guard !existing.isEmpty else { return BookItem.nowMs() }
+        guard !existing.isEmpty else { return (BookItem.nowMs(), nil) }
         var maxMatchedTs: Int64 = 0
         let remaining = existing.filter { t in
             let matched = t.id == id ||
@@ -1461,10 +1557,8 @@ final class AppRepository: @unchecked Sendable {
             }
             return !matched
         }
-        if remaining.count != existing.count {
-            saveDeletedBookTombstones(remaining)
-        }
-        return max(BookItem.nowMs(), maxMatchedTs > 0 ? (maxMatchedTs + 1) : 0)
+        let timestamp = max(BookItem.nowMs(), maxMatchedTs > 0 ? (maxMatchedTs + 1) : 0)
+        return (timestamp, remaining.count != existing.count ? remaining : nil)
     }
 
     private static func deduplicateDeletedBookTombstones(_ items: [DeletedBookTombstone]) -> [DeletedBookTombstone] {
@@ -1655,23 +1749,31 @@ final class AppRepository: @unchecked Sendable {
         )
     }
 
-    func saveSettings(_ settings: ReaderSettings) {
-        saveSettingsWithTimestamp(settings, timestampMs: BookItem.nowMs())
+    /// Succeeds without the time of the change as well: the settings are kept, and a sync still uploads them.
+    @discardableResult
+    func saveSettings(_ settings: ReaderSettings) -> Result<Void, Error> {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        let saved = writeSettings(settings)
+        if case .success = saved { saveSettingsUpdatedAtMs(BookItem.nowMs()) }
+        return saved
     }
 
     @discardableResult
     func saveSettingsWithTimestamp(_ settings: ReaderSettings, timestampMs: Int64) -> Result<Void, Error> {
         ioLock.lock()
         defer { ioLock.unlock() }
+        // The time without the settings would make this device look up to date, and the newer ones would never arrive.
+        return writeSettings(settings).flatMap { saveSettingsUpdatedAtMs(timestampMs) }
+    }
 
+    private func writeSettings(_ settings: ReaderSettings) -> Result<Void, Error> {
         var obj = serializePortableSettings(settings)
         obj["customFontPath"] = settings.customFontPath ?? ""
         obj["customFontName"] = settings.customFontName ?? ""
         obj["customFontFolderBookmark"] = settings.customFontFolderBookmark ?? ""
         obj["shelfCoverSize"] = settings.shelfCoverSize.rawValue
-
-        // The time without the settings would make this device look up to date, and the newer ones would never arrive.
-        return writeState(obj, to: settingsJsonURL).flatMap { saveSettingsUpdatedAtMs(timestampMs) }
+        return writeState(obj, to: settingsJsonURL)
     }
 
     func serializePortableSettings(_ settings: ReaderSettings) -> [String: Any] {

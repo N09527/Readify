@@ -994,6 +994,7 @@ struct TapZoneEditorSheet: View {
                 }
             }
         }
+        .showsSaveNotice(eInkMode: eInkMode)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }

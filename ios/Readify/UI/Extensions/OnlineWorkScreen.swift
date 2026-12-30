@@ -266,11 +266,11 @@ struct OnlineWorkScreen: View {
 
                 Button {
                     if work.inShelf {
-                        work = OnlineLibraryStore.shared.setInShelf(
+                        show(OnlineLibraryStore.shared.setInShelf(
                             work: work,
                             inShelf: false,
                             repository: repository
-                        )
+                        ))
                         onBookshelfChanged()
                     } else {
                         Task {
@@ -281,13 +281,13 @@ struct OnlineWorkScreen: View {
                                     url: thumb
                                 )
                             }
-                            work = OnlineLibraryStore.shared.setInShelf(
+                            show(OnlineLibraryStore.shared.setInShelf(
                                 work: work,
                                 inShelf: true,
                                 tags: work.tags,
                                 coverData: coverBytes,
                                 repository: repository
-                            )
+                            ))
                             onBookshelfChanged()
                         }
                     }
@@ -554,9 +554,14 @@ struct OnlineWorkScreen: View {
             read: !currentlyRead,
             repository: repository
         ) {
-            work = updated
+            show(updated)
         }
         onBookshelfChanged()
+    }
+
+    private func show(_ updated: (work: OnlineWorkRecord, saved: Result<Void, Error>)) {
+        work = updated.work
+        SaveNotice.shared.check(updated.saved)
     }
 
     private func downloadChapterOffline(_ ch: SourceChapter) {
@@ -641,6 +646,7 @@ struct OnlineReaderScreen: View {
     @State private var showTapZoneSheet = false
     @State private var isSpreadOffsetPlusOne = false
     @State private var toastMessage: String?
+    @State private var hasReportedUnsavedProgress = false
     @State private var isVerticalScrollMode = false
     @State private var stripScale: CGFloat = 1.0
     @State private var stripBaseScale: CGFloat = 1.0
@@ -1555,7 +1561,14 @@ struct OnlineReaderScreen: View {
             pageCount: pages.count,
             repository: repository
         ) {
-            currentWork = updated
+            currentWork = updated.work
+            // Every page saves the progress; once is enough until it works again.
+            if case .success = updated.saved {
+                hasReportedUnsavedProgress = false
+            } else if !hasReportedUnsavedProgress {
+                hasReportedUnsavedProgress = true
+                SaveNotice.shared.show()
+            }
         }
     }
 }

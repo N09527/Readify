@@ -48,8 +48,13 @@ struct ContentView: View {
     private func applyUserSettingsChange(_ updated: ReaderSettings) {
         guard updated != settings else { return }
         settings = updated
-        repository.saveSettings(updated)
+        guard SaveNotice.shared.check(repository.saveSettings(updated)) else { return }
         syncCoordinator.scheduleSettingsAutoSync()
+    }
+
+    /// Shows `message`, or the notice that the change could not be saved.
+    private func report<Value>(_ saved: Result<Value, Error>, _ message: String?) {
+        importStatus = SaveNotice.shared.check(saved) ? message : nil
     }
 
     var body: some View {
@@ -218,6 +223,7 @@ struct ContentView: View {
                 .shadow(color: settings.eInkMode ? .clear : .black.opacity(0.18), radius: 12, y: 4)
             }
         }
+        .showsSaveNotice(eInkMode: settings.eInkMode)
         .sheet(item: $activePicker) { pickerMode in
             DocumentPickerRepresentable(
                 mode: pickerMode,
@@ -241,15 +247,19 @@ struct ContentView: View {
             }
             settings = loadedSettings
             Task {
-                let importedDropped = await repository.scanDroppedFilesInDocuments()
+                let dropped = await repository.scanDroppedFilesInDocuments()
+                let importedDropped = dropped.importedCount
                 let repairedMobi = await repository.repairMissingMobiCovers()
-                if importedDropped > 0 || repairedMobi {
+                if importedDropped > 0 || dropped.shelfNotSaved || repairedMobi {
                     await MainActor.run {
                         reloadShelfState()
                         if importedDropped > 0 {
                             let autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true)
                             let baseMsg = "已自動匯入 Readify 資料夾內的 \(importedDropped) 本新書籍"
+                                + droppedFailureSuffix(dropped)
                             importStatus = autoSynced ? "\(baseMsg) · 已於背景啟動雙向同步" : baseMsg
+                        } else if dropped.shelfNotSaved {
+                            importStatus = droppedFailureMessage(dropped)
                         }
                     }
                 }
@@ -371,7 +381,7 @@ struct ContentView: View {
                 onSetAutoSync: { enabled in
                     var updated = repository.loadCloudSyncConfig()
                     updated.autoSyncOnBookOpenClose = enabled
-                    repository.saveCloudSyncConfig(updated)
+                    guard SaveNotice.shared.check(repository.saveCloudSyncConfig(updated)) else { return }
                     syncConfig = updated
                     studyConfigVersion += 1
                 },
@@ -496,75 +506,74 @@ struct ContentView: View {
                 openBookWithOptionalAutoSync(book)
             },
             onDeleteBook: { book in
-                let result = repository.deleteBook(book.id)
+                let saved = repository.deleteBook(book.id)
                 reloadShelfState()
-                if case .failure(let error) = result {
+                if case .failure(let error) = saved {
                     importStatus = "沒有刪除「\(book.title)」：\(error.localizedDescription)"
                     return
                 }
                 let autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true)
-                importStatus = autoSynced
+                report(saved, autoSynced
                     ? "已刪除「\(book.title)」· 已於背景啟動雲端同步刪除"
-                    : "已刪除「\(book.title)」"
+                    : "已刪除「\(book.title)」")
             },
             onBatchDeleteBooks: { ids in
-                let result = repository.deleteBooks(ids)
+                let saved = repository.deleteBooks(ids)
                 reloadShelfState()
-                if case .failure(let error) = result {
+                if case .failure(let error) = saved {
                     importStatus = "沒有刪除這 \(ids.count) 本書：\(error.localizedDescription)"
                     return
                 }
                 let autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true)
-                importStatus = autoSynced
+                report(saved, autoSynced
                     ? "已刪除 \(ids.count) 本書 · 已於背景啟動雲端同步刪除"
-                    : "已刪除 \(ids.count) 本書"
+                    : "已刪除 \(ids.count) 本書")
             },
             onUpdateBookTags: { book, tags in
-                repository.updateBookTags(bookId: book.id, newTags: tags)
+                SaveNotice.shared.check(repository.updateBookTags(bookId: book.id, newTags: tags))
                 reloadShelfState()
             },
             onBatchAddTags: { ids, tags in
-                repository.addTagsToBooks(ids, tagsToAdd: tags)
+                let saved = repository.addTagsToBooks(ids, tagsToAdd: tags)
                 reloadShelfState()
                 let tagLabel = tags.map { "#\($0)" }.joined(separator: " ")
-                importStatus = "已為 \(ids.count) 本書加入標籤：\(tagLabel)"
+                report(saved, "已為 \(ids.count) 本書加入標籤：\(tagLabel)")
             },
             onBatchRemoveTags: { ids, tags in
-                repository.removeTagsFromBooks(ids, tagsToRemove: tags)
+                let saved = repository.removeTagsFromBooks(ids, tagsToRemove: tags)
                 reloadShelfState()
                 let tagLabel = tags.map { "#\($0)" }.joined(separator: " ")
-                importStatus = "已從 \(ids.count) 本書移除標籤：\(tagLabel)"
+                report(saved, "已從 \(ids.count) 本書移除標籤：\(tagLabel)")
             },
             onCreateFolder: { path in
                 let created = repository.createFolder(path)
                 reloadShelfState()
-                if !created.isEmpty {
-                    importStatus = "已建立資料夾「📁 \(created)」"
-                }
+                if case .success("") = created { return }
+                report(created, (try? created.get()).map { "已建立資料夾「📁 \($0)」" })
             },
             onMoveBooksToFolder: { ids, dest in
-                repository.moveBooksToFolder(ids, targetFolderPath: dest)
+                let saved = repository.moveBooksToFolder(ids, targetFolderPath: dest)
                 reloadShelfState()
-                importStatus = dest.isEmpty
+                report(saved, dest.isEmpty
                     ? "已將 \(ids.count) 本書移回書架根目錄"
-                    : "已將 \(ids.count) 本書移至「📁 \(dest)」"
+                    : "已將 \(ids.count) 本書移至「📁 \(dest)」")
             },
             onRenameFolder: { oldPath, newName in
                 let renamed = repository.renameFolder(oldFolderPath: oldPath, newSegmentName: newName)
                 reloadShelfState()
-                importStatus = "已將資料夾重新命名為「📁 \(renamed)」"
+                report(renamed, (try? renamed.get()).map { "已將資料夾重新命名為「📁 \($0)」" })
             },
             onMoveFolder: { oldPath, newParent in
                 let moved = repository.moveFolder(oldFolderPath: oldPath, newParentFolderPath: newParent)
                 reloadShelfState()
-                importStatus = (moved != oldPath)
-                    ? "已移動資料夾至「📁 \(moved)」"
-                    : "資料夾位置未變更"
+                report(moved, (try? moved.get()).map {
+                    $0 != oldPath ? "已移動資料夾至「📁 \($0)」" : "資料夾位置未變更"
+                })
             },
             onDeleteFolder: { path, deleteBooksInside in
-                let result = repository.deleteFolder(path, deleteBooksInside: deleteBooksInside)
+                let saved = repository.deleteFolder(path, deleteBooksInside: deleteBooksInside)
                 reloadShelfState()
-                if case .failure(let error) = result {
+                if case .failure(let error) = saved, !(error is WorkFoldersNotSavedError) {
                     importStatus = "資料夾「\(path)」維持原樣：\(error.localizedDescription)"
                     return
                 }
@@ -572,19 +581,19 @@ struct ContentView: View {
                 let baseMsg = deleteBooksInside
                     ? "已刪除資料夾「\(path)」及內部書籍"
                     : "已解散資料夾「\(path)」，書籍已保留並移至上一層"
-                importStatus = autoSynced ? "\(baseMsg) · 已於背景啟動雲端同步" : baseMsg
+                report(saved, autoSynced ? "\(baseMsg) · 已於背景啟動雲端同步" : baseMsg)
             },
             onSetBookReadStatus: { book, isRead in
-                repository.setBookReadStatus(bookId: book.id, isRead: isRead)
+                SaveNotice.shared.check(repository.setBookReadStatus(bookId: book.id, isRead: isRead))
                 reloadShelfState()
             },
             onBatchSetReadStatus: { ids, isRead in
-                repository.setBooksReadStatus(ids, isRead: isRead)
+                let saved = repository.setBooksReadStatus(ids, isRead: isRead)
                 reloadShelfState()
-                importStatus = isRead ? "已將 \(ids.count) 本書標記為已讀" : "已將 \(ids.count) 本書標記為未讀"
+                report(saved, isRead ? "已將 \(ids.count) 本書標記為已讀" : "已將 \(ids.count) 本書標記為未讀")
             },
             onUpdateBookContentType: { book, newType in
-                repository.updateBookContentType(bookId: book.id, newType: newType)
+                SaveNotice.shared.check(repository.updateBookContentType(bookId: book.id, newType: newType))
                 reloadShelfState()
             },
             onSortChange: { field, asc in
@@ -797,7 +806,8 @@ struct ContentView: View {
             }
 
         case .fontFiles:
-            let count = FontManager.importFontFiles(urls)
+            let (count, failed) = FontManager.importFontFiles(urls)
+            if failed > 0 { SaveNotice.shared.show() }
             fontScanVersion += 1
             if count > 0 {
                 importStatus = "已成功匯入 \(count) 個字體檔"
@@ -852,7 +862,8 @@ struct ContentView: View {
         }
 
         if FontManager.fontExtensions.contains(ext) {
-            let count = FontManager.importFontFiles([url])
+            let (count, failed) = FontManager.importFontFiles([url])
+            if failed > 0 { SaveNotice.shared.show() }
             fontScanVersion += 1
             if count > 0 {
                 importStatus = "已匯入字體：\(url.lastPathComponent)"
@@ -880,18 +891,29 @@ struct ContentView: View {
 
     private func triggerScanDroppedFiles(showFeedbackWhenZero: Bool) {
         Task {
-            let count = await repository.scanDroppedFilesInDocuments()
+            let res = await repository.scanDroppedFilesInDocuments()
+            let count = res.importedCount
             await MainActor.run {
                 if count > 0 {
                     books = repository.loadBooks()
                     let autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles: true)
-                    let baseMsg = "已從「檔案 → Readify」匯入 \(count) 本書"
+                    let baseMsg = "已從「檔案 → Readify」匯入 \(count) 本書" + droppedFailureSuffix(res)
                     importStatus = autoSynced ? "\(baseMsg) · 已於背景啟動雙向同步" : baseMsg
+                } else if res.shelfNotSaved {
+                    importStatus = droppedFailureMessage(res)
                 } else if showFeedbackWhenZero {
                     importStatus = "「檔案 → Readify」根目錄目前沒有待匯入的新書檔"
                 }
             }
         }
+    }
+
+    private func droppedFailureMessage(_ res: BatchImportResult) -> String {
+        "「檔案 → Readify」有 \(res.failedCount) 個檔案沒有存到書架，已放回原處，請確認儲存空間"
+    }
+
+    private func droppedFailureSuffix(_ res: BatchImportResult) -> String {
+        res.shelfNotSaved ? "；另有 \(res.failedCount) 個沒有存到書架，已放回原處，請確認儲存空間" : ""
     }
 
     private func formatBatchSummary(prefix: String, res: BatchImportResult) -> String {
@@ -906,6 +928,7 @@ struct ContentView: View {
         if res.skippedDuplicateCount > 0 { parts.append("略過重複 \(res.skippedDuplicateCount) 本") }
         if res.unsupportedCount > 0 { parts.append("不支援格式 \(res.unsupportedCount) 個") }
         if res.failedCount > 0 { parts.append("失敗 \(res.failedCount) 個") }
-        return "\(prefix)完成：\(parts.joined(separator: "、"))"
+        let summary = "\(prefix)完成：\(parts.joined(separator: "、"))"
+        return res.shelfNotSaved ? "\(summary)。沒有存到書架，請確認儲存空間" : summary
     }
 }
