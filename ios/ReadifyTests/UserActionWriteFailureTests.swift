@@ -1,8 +1,9 @@
+import UIKit
 import XCTest
 @testable import Readify
 
 /// What is left on this device, and what the next sync makes of it, when something the user does cannot be saved.
-/// None of these actions reports the failure, so every test looks at the shelf and the cloud instead.
+/// Only imports report the failure, so the other tests look at the shelf and the cloud instead.
 /// Tests named KnownDefect record what happens today, not what should happen; whoever fixes it has to change them.
 @MainActor
 final class UserActionWriteFailureTests: XCTestCase {
@@ -468,45 +469,181 @@ final class UserActionWriteFailureTests: XCTestCase {
         return await repo.importBooksFromURLs([file]) { _, _, _ in }
     }
 
-    /// The import counts as a success. The book file stays in the app's folder without an entry on the shelf.
-    func testKnownDefectAnImportedBookThatCannotBePutOnTheShelfIsReportedAsImported() async throws {
-        try await syncedShelf()
-        let filesBefore = bookFiles()
-        try await blocking([Self.shelf]) {
-            let result = try await importBook(text("新書"))
-            XCTAssertEqual(result.importedCount, 1)
-            XCTAssertEqual(result.failedCount, 0)
-        }
-        XCTAssertEqual(shelfIds(), ["A", "keep"])
-        XCTAssertEqual(bookFiles().subtracting(filesBefore).count, 1)
-        try await assertSyncs("import")
-        XCTAssertEqual(shelfIds(), ["A", "keep"])
-        XCTAssertEqual(cloud.writes.filter { $0.hasPrefix("uploadFile") }, [])
-
-        // Importing it again works, but the first file stays as well.
-        let again = try await importBook(text("新書"))
-        XCTAssertEqual(again.importedCount, 1)
-        XCTAssertEqual(shelfIds().count, 3)
-        XCTAssertEqual(bookFiles().subtracting(filesBefore).count, 2)
+    private func coverFiles() -> Set<String> {
+        Set((try? FileManager.default.contentsOfDirectory(atPath: repo.coversDir.path)) ?? [])
     }
 
-    /// This import moves the file, so the user no longer finds it where they put it.
-    func testKnownDefectAFileDroppedIntoTheAppFolderDisappearsIfItCannotBePutOnTheShelf() async throws {
+    /// A book that comes with a cover.
+    private func pdf() -> Data {
+        UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 200, height: 300)).pdfData { context in
+            context.beginPage()
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 20, y: 20, width: 100, height: 100))
+        }
+    }
+
+    private func temporaryFolder(_ files: [String: Data]) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for (name, content) in files { try content.write(to: dir.appendingPathComponent(name)) }
+        return dir
+    }
+
+    private func assertOnlyTheSyncedBooksAreHere(files: Set<String>, covers: Set<String>) {
+        XCTAssertEqual(shelfIds(), ["A", "keep"])
+        XCTAssertEqual(bookFiles(), files, "book files")
+        XCTAssertEqual(coverFiles(), covers, "covers")
+    }
+
+    func testAnImportedBookThatCannotBePutOnTheShelfFailsAndLeavesNothingBehind() async throws {
         try await syncedShelf()
-        let filesBefore = bookFiles()
+        let (files, covers) = (bookFiles(), coverFiles())
+        let content = ["一.txt": text("一"), "二.pdf": pdf(), "三.txt": text("三"), "四.txt": text("四")]
+        let dir = try temporaryFolder(content)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sources = content.keys.sorted().map { dir.appendingPathComponent($0) }
+
+        try await blocking([Self.shelf]) {
+            let result = await repo.importBooksFromURLs(sources) { _, _, _ in }
+            XCTAssertEqual(result.importedCount, 0)
+            XCTAssertEqual(result.failedCount, 4)
+            XCTAssertTrue(result.shelfNotSaved)
+            XCTAssertNil(result.lastImportedTitle)
+        }
+        assertOnlyTheSyncedBooksAreHere(files: files, covers: covers)
+        for (name, data) in content {
+            XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent(name)), data, "\(name) of the user was touched")
+        }
+        try await assertSyncs("after the failure")
+        XCTAssertEqual(cloud.writes.filter { $0.hasPrefix("uploadFile") }, [])
+        XCTAssertEqual(cloud.deletions, [])
+
+        let again = await repo.importBooksFromURLs(sources) { _, _, _ in }
+        XCTAssertEqual(again.importedCount, 4)
+        XCTAssertEqual(again.failedCount, 0)
+        XCTAssertFalse(again.shelfNotSaved)
+        XCTAssertEqual(shelfIds().count, 6)
+        XCTAssertEqual(bookFiles().subtracting(files).count, 4)
+        XCTAssertEqual(coverFiles().subtracting(covers).count, 1, "the PDF has a cover")
+        for file in coverFiles().subtracting(covers) {
+            try? FileManager.default.removeItem(at: repo.coversDir.appendingPathComponent(file))
+        }
+    }
+
+    func testAnImportedFolderThatCannotBePutOnTheShelfFailsAndLeavesNothingBehind() async throws {
+        try await syncedShelf()
+        let (files, covers) = (bookFiles(), coverFiles())
+        let dir = try temporaryFolder(["一.txt": text("一"), "二.txt": text("二")])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try await blocking([Self.shelf]) {
+            let result = await repo.importBooksFromFolderURL(dir) { _, _, _ in }
+            XCTAssertEqual(result.importedCount, 0)
+            XCTAssertEqual(result.failedCount, 2)
+            XCTAssertTrue(result.shelfNotSaved)
+        }
+        assertOnlyTheSyncedBooksAreHere(files: files, covers: covers)
+        XCTAssertEqual(repo.loadSavedFolders(), [])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path).count, 2)
+
+        let again = await repo.importBooksFromFolderURL(dir) { _, _, _ in }
+        XCTAssertEqual(again.importedCount, 2)
+        XCTAssertEqual(shelfIds().count, 4)
+    }
+
+    /// This import moves the file, so it has to go back to where the user put it.
+    func testAFileDroppedIntoTheAppFolderGoesBackIfItCannotBePutOnTheShelf() async throws {
+        try await syncedShelf()
+        let (files, covers) = (bookFiles(), coverFiles())
         let dropped = repo.documentsDir.appendingPathComponent("放進來的書.txt")
         defer { try? FileManager.default.removeItem(at: dropped) }
         try text("放進來的書").write(to: dropped)
         try await blocking([Self.shelf]) {
-            let count = await repo.scanDroppedFilesInDocuments()
-            XCTAssertEqual(count, 1)
+            for round in 1...2 {
+                let result = await repo.scanDroppedFilesInDocuments()
+                XCTAssertEqual(result.importedCount, 0, "\(round)")
+                XCTAssertEqual(result.failedCount, 1, "\(round)")
+                XCTAssertTrue(result.shelfNotSaved, "\(round)")
+                XCTAssertEqual(try? Data(contentsOf: dropped), text("放進來的書"), "\(round)")
+                assertOnlyTheSyncedBooksAreHere(files: files, covers: covers)
+            }
         }
+
+        let again = await repo.scanDroppedFilesInDocuments()
+        XCTAssertEqual(again.importedCount, 1)
+        XCTAssertEqual(again.failedCount, 0)
         XCTAssertFalse(FileManager.default.fileExists(atPath: dropped.path))
-        XCTAssertEqual(shelfIds(), ["A", "keep"])
-        XCTAssertEqual(bookFiles().subtracting(filesBefore).count, 1)
-        let secondCount = await repo.scanDroppedFilesInDocuments()
-        XCTAssertEqual(secondCount, 0, "not found again")
-        XCTAssertEqual(shelfIds(), ["A", "keep"])
+        XCTAssertEqual(shelfIds().count, 3)
+        XCTAssertEqual(bookFiles().subtracting(files).count, 1)
+    }
+
+    /// iOS puts files that are opened with the app in this folder; it can be the only copy, for example after AirDrop.
+    func testAFileOpenedWithTheAppGoesBackIfItCannotBePutOnTheShelf() async throws {
+        try await syncedShelf()
+        let (files, covers) = (bookFiles(), coverFiles())
+        let inbox = repo.documentsDir.appendingPathComponent("Inbox", isDirectory: true)
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        let opened = inbox.appendingPathComponent("開啟的書.txt")
+        defer { try? FileManager.default.removeItem(at: opened) }
+        try text("開啟的書").write(to: opened)
+        try await blocking([Self.shelf]) {
+            let result = await repo.importBooksFromURLs([opened]) { _, _, _ in }
+            XCTAssertEqual(result.importedCount, 0)
+            XCTAssertEqual(result.failedCount, 1)
+        }
+        assertOnlyTheSyncedBooksAreHere(files: files, covers: covers)
+        XCTAssertEqual(try? Data(contentsOf: opened), text("開啟的書"))
+    }
+
+    /// The last step of saving a chapter as CBZ. Fetching the pages needs the extension runtime, which tests do not have.
+    func testASavedChapterThatCannotBePutOnTheShelfFailsAndLeavesNothingBehind() async throws {
+        try await syncedShelf()
+        let (files, covers) = (bookFiles(), coverFiles())
+        let cover = repo.coversDir.appendingPathComponent("chapter.img")
+        let file = repo.booksDir.appendingPathComponent("chapter.cbz")
+        defer { try? FileManager.default.removeItem(at: cover) }
+        let chapter = BookItem(
+            id: "chapter", title: "作品 - 第 1 話", format: .CBZ, contentType: .COMIC,
+            localPath: "Books/chapter.cbz", coverPath: "Covers/chapter.img"
+        )
+        func create() throws {
+            try text("chapter").write(to: file)
+            try Data("cover".utf8).write(to: cover)
+        }
+        try create()
+        try await blocking([Self.shelf]) {
+            XCTAssertThrowsError(try repo.addNewBook(chapter)) { error in
+                XCTAssertEqual(ExtensionsModel.describe(error), "沒有存到書架，請確認儲存空間")
+            }
+        }
+        assertOnlyTheSyncedBooksAreHere(files: files, covers: covers)
+
+        try create()
+        try repo.addNewBook(chapter)
+        XCTAssertEqual(shelfIds(), ["A", "keep", "chapter"])
+    }
+
+    /// The failed import must not take back the deletion, or the next sync would download the deleted book again.
+    func testAFailedImportOfADeletedBookLeavesItDeleted() async throws {
+        try await syncedShelf()
+        repo.deleteBook("A")
+        try await blocking([Self.shelf]) { _ = try await importBook(text("A")) }
+        XCTAssertEqual(repo.loadDeletedBookTombstones().map(\.id), ["A"])
+        try await assertSyncs("after the failure")
+        try assertBookAIsGoneEverywhere("after the failure")
+    }
+
+    /// An import takes a while; what the user does to other books meanwhile must stay.
+    func testChangesMadeDuringAnImportAreKept() async throws {
+        try await syncedShelf()
+        let dir = try temporaryFolder(["一.txt": text("一"), "二.txt": text("二")])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let repo = self.repo
+        let result = await repo.importBooksFromURLs(["一.txt", "二.txt"].map { dir.appendingPathComponent($0) }) { count, _, _ in
+            if count == 2 { repo.updateBookProgress(bookId: "A", chapterIndex: 3, charOffset: 7, progressFraction: 0.5) }
+        }
+        XCTAssertEqual(result.importedCount, 2)
+        XCTAssertEqual(book("A")?.lastChapterIndex, 3)
+        XCTAssertEqual(shelfIds().count, 4)
     }
 
     /// The record that the book was deleted cannot be taken back, but the imported book is newer than it.

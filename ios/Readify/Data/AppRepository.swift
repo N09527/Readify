@@ -350,6 +350,13 @@ final class AppRepository: @unchecked Sendable {
         guard loadBooks().contains(where: { $0.id == book.id }) else { throw CloudSyncError("無法寫入這台裝置的書架") }
     }
 
+    /// Puts a book that was just created on this device on the shelf. Its file must already be in `booksDir`.
+    func addNewBook(_ book: BookItem) throws {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        saveBooks([book] + loadBooks())
+    }
+
     // MARK: - Import Books (Files, Folders, AirDrop / Open-In, & Finder File Sharing)
 
     private func isDuplicateBook(existing: [BookItem], displayName: String, sizeBytes: Int64) -> Bool {
@@ -647,14 +654,16 @@ final class AppRepository: @unchecked Sendable {
     }
 
     /// Auto-imports any book files dropped directly into the `Readify` folder via iOS Files app or Mac Finder File Sharing.
-    func scanDroppedFilesInDocuments() async -> Int {
+    func scanDroppedFilesInDocuments() async -> BatchImportResult {
         await Task.detached(priority: .utility) { [self] in
             let fm = FileManager.default
             guard let items = try? fm.contentsOfDirectory(
                 at: self.documentsDir,
                 includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
                 options: [.skipsHiddenFiles]
-            ) else { return 0 }
+            ) else {
+                return BatchImportResult(importedCount: 0, skippedDuplicateCount: 0, unsupportedCount: 0, failedCount: 0)
+            }
 
             var currentBooks = self.loadBooks()
             var imported = 0
@@ -682,7 +691,12 @@ final class AppRepository: @unchecked Sendable {
             if imported > 0 {
                 self.saveBooks(currentBooks)
             }
-            return imported
+            return BatchImportResult(
+                importedCount: imported,
+                skippedDuplicateCount: 0,
+                unsupportedCount: 0,
+                failedCount: 0
+            )
         }.value
     }
 

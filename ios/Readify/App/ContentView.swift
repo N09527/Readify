@@ -241,7 +241,7 @@ struct ContentView: View {
             }
             settings = loadedSettings
             Task {
-                let importedDropped = await repository.scanDroppedFilesInDocuments()
+                let importedDropped = await repository.scanDroppedFilesInDocuments().importedCount
                 let repairedMobi = await repository.repairMissingMobiCovers()
                 if importedDropped > 0 || repairedMobi {
                     await MainActor.run {
@@ -868,7 +868,7 @@ struct ContentView: View {
 
     private func triggerScanDroppedFiles(showFeedbackWhenZero: Bool) {
         Task {
-            let count = await repository.scanDroppedFilesInDocuments()
+            let count = await repository.scanDroppedFilesInDocuments().importedCount
             await MainActor.run {
                 if count > 0 {
                     books = repository.loadBooks()
