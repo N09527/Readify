@@ -29,6 +29,7 @@ import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.inkflow.reader.data.AppRepository
+import com.inkflow.reader.data.deletionProblem
 import com.inkflow.reader.data.ReadingProgressSaver
 import com.inkflow.reader.data.StorageHealth
 import com.inkflow.reader.desktop.ui.*
@@ -828,7 +829,12 @@ fun main(args: Array<String>) {
                                             reloadShelfState()
                                         },
                                         onDeleteFolder = { path, deleteBooks ->
-                                            repository.deleteFolder(path, deleteBooks)
+                                            val problem = deletionProblem { repository.deleteFolder(path, deleteBooks) }
+                                            if (problem != null) {
+                                                reloadShelfState()
+                                                statusBanner = problem
+                                                return@BookshelfScreen
+                                            }
                                             if (FolderPaths.isInsideOrEqual(currentBookshelfFolder, path)) {
                                                 currentBookshelfFolder = FolderPaths.parentOf(path)
                                             }
@@ -863,7 +869,12 @@ fun main(args: Array<String>) {
                                             reloadShelfState()
                                         },
                                         onDeleteBooks = { ids ->
-                                            repository.deleteBooks(ids)
+                                            val problem = deletionProblem { repository.deleteBooks(ids) }
+                                            if (problem != null) {
+                                                reloadShelfState()
+                                                statusBanner = problem
+                                                return@BookshelfScreen
+                                            }
                                             reloadShelfState()
                                             val autoSynced = syncCoordinator.enqueueAutoSyncIfConfigured(fullBookFiles = true)
                                             statusBanner = if (autoSynced) {

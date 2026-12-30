@@ -63,6 +63,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.inkflow.reader.data.AppRepository
+import com.inkflow.reader.data.deletionProblem
 import com.inkflow.reader.extensions.ExtensionManager
 import com.inkflow.reader.extensions.OnlineChapterRecord
 import com.inkflow.reader.extensions.OnlineLibraryRepository
@@ -368,11 +369,14 @@ fun OnlineWorkScreen(
                                     if (work.inShelf) {
                                         OutlinedButton(
                                             onClick = {
-                                                work = onlineRepository.setInShelf(
-                                                    work = work,
-                                                    inShelf = false,
-                                                    appRepository = appRepository,
-                                                )
+                                                // The screen follows worksFlow, so only a problem is left to show.
+                                                errorMessage = deletionProblem {
+                                                    onlineRepository.setInShelf(
+                                                        work = work,
+                                                        inShelf = false,
+                                                        appRepository = appRepository,
+                                                    )
+                                                }
                                                 onBookshelfChanged()
                                             },
                                             border = BorderStroke(1.dp, if (eInkMode) Color.Black else scheme.outline),
