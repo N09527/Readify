@@ -720,6 +720,15 @@ final class ExtensionsModel: ObservableObject {
         }
 
         var warnings: [String] = []
+        if let sb = remoteObj["sourceBrowse"] as? [String: Any] {
+            let remoteUaTs = (sb["customUserAgentUpdatedAtMs"] as? NSNumber)?.int64Value ?? 0
+            if remoteUaTs > runtime.customUserAgentUpdatedAtMs, let remoteUa = sb["customUserAgent"] as? String {
+                await runtime.applySyncedCustomUserAgent(remoteUa, updatedAtMs: remoteUaTs)
+            }
+        }
+
+        // The user can change the records whenever this waits. So nothing up to `saveMeta` may wait, and after it every
+        // step reads them again and saves only its own change. `meta` stays as it was at the start.
         var meta = loadMeta()
 
         // 1. Merge Trusted Signatures
@@ -740,11 +749,6 @@ final class ExtensionsModel: ObservableObject {
                 showNsfw = remoteNsfw
                 UserDefaults.standard.set(remoteNsfw, forKey: Self.showNsfwDefaultsKey)
                 meta.showNsfwUpdatedAtMs = remoteNsfwTs
-            }
-
-            let remoteUaTs = (sb["customUserAgentUpdatedAtMs"] as? NSNumber)?.int64Value ?? 0
-            if remoteUaTs > runtime.customUserAgentUpdatedAtMs, let remoteUa = sb["customUserAgent"] as? String {
-                await runtime.applySyncedCustomUserAgent(remoteUa, updatedAtMs: remoteUaTs)
             }
 
             if let pMap = sb["pinnedSources"] as? [String: Any] {
@@ -881,7 +885,11 @@ final class ExtensionsModel: ObservableObject {
             }
         }
 
-        let saved = saveMeta(meta)
+        var saved = saveMeta(meta)
+        func change(_ transform: (inout ExtensionBackupMetaPayload) -> Void) {
+            let changed = updateMeta(transform)
+            saved = saved.flatMap { changed }
+        }
 
         // Check whether we need to interact with the embedded JVM runtime
         let knownRepoKeys = Set((repos.isEmpty ? meta.cachedRepos : repos).compactMap { Self.normalizeRepoBaseUrl($0.indexUrl)?.lowercased() })
@@ -914,14 +922,16 @@ final class ExtensionsModel: ObservableObject {
 
         var reposModified = false
         for (key, spec) in remoteReposByKey {
-            let delTs = meta.deletedRepos[key] ?? 0
+            // Read after the list of the runtime: a removal is recorded before it is done.
+            let current = loadMeta()
+            let delTs = current.deletedRepos[key] ?? 0
             guard spec.updatedAtMs >= delTs else { continue }
-            meta.deletedRepos.removeValue(forKey: key)
-            let localTs = meta.repoTimestamps[key] ?? 0
+            if current.deletedRepos[key] != nil { change { $0.deletedRepos.removeValue(forKey: key) } }
+            let localTs = current.repoTimestamps[key] ?? 0
             if let existing = currentReposByKey[key] {
                 if spec.updatedAtMs > localTs && existing.enabled != spec.enabled {
                     _ = try? await client.setRepoEnabled(existing.indexUrl, spec.enabled)
-                    meta.repoTimestamps[key] = spec.updatedAtMs
+                    change { $0.repoTimestamps[key] = max($0.repoTimestamps[key] ?? 0, spec.updatedAtMs) }
                     reposModified = true
                 }
             } else {
@@ -930,13 +940,13 @@ final class ExtensionsModel: ObservableObject {
                     if !spec.enabled {
                         _ = try? await client.setRepoEnabled(added.indexUrl, false)
                     }
-                    meta.repoTimestamps[key] = spec.updatedAtMs
+                    change { $0.repoTimestamps[key] = max($0.repoTimestamps[key] ?? 0, spec.updatedAtMs) }
                     reposModified = true
                 } else if let addedFallback = try? await client.addRepo(spec.baseUrl) {
                     if !spec.enabled {
                         _ = try? await client.setRepoEnabled(addedFallback.indexUrl, false)
                     }
-                    meta.repoTimestamps[key] = spec.updatedAtMs
+                    change { $0.repoTimestamps[key] = max($0.repoTimestamps[key] ?? 0, spec.updatedAtMs) }
                     reposModified = true
                 }
             }
@@ -946,11 +956,15 @@ final class ExtensionsModel: ObservableObject {
         currentRepos = (try? await client.repos()) ?? currentRepos
         for r in currentRepos {
             guard let key = Self.normalizeRepoBaseUrl(r.indexUrl)?.lowercased() else { continue }
-            let delTs = meta.deletedRepos[key] ?? 0
-            let addTs = meta.repoTimestamps[key] ?? 1
-            if delTs > addTs {
+            let current = loadMeta()
+            let delTs = current.deletedRepos[key] ?? 0
+            let addTs = current.repoTimestamps[key] ?? 1
+            // What the user removes meanwhile is left to the user's own removal, which fails if the item is already gone.
+            if delTs > addTs && delTs == meta.deletedRepos[key] {
                 try? await client.removeRepo(r.indexUrl)
-                meta.repoTimestamps.removeValue(forKey: key)
+                change {
+                    if $0.repoTimestamps[key] == current.repoTimestamps[key] { $0.repoTimestamps.removeValue(forKey: key) }
+                }
                 reposModified = true
             }
         }
@@ -958,13 +972,18 @@ final class ExtensionsModel: ObservableObject {
         // 5. Apply Extension Uninstalls & Auto-Installs
         var liveInstalled = (try? await client.installedExtensions()) ?? []
         for ext in liveInstalled {
-            let uninstTs = meta.uninstalledExtensions[ext.pkgName] ?? 0
-            let instTs = meta.installedMeta[ext.pkgName]?.updatedAtMs ?? 1
+            let current = loadMeta()
+            let uninstTs = current.uninstalledExtensions[ext.pkgName] ?? 0
+            let instTs = current.installedMeta[ext.pkgName]?.updatedAtMs ?? 1
             let remoteTs = remoteExtsByPkg[ext.pkgName]?.updatedAtMs ?? 0
-            if uninstTs > max(instTs, remoteTs) {
+            if uninstTs > max(instTs, remoteTs) && uninstTs == meta.uninstalledExtensions[ext.pkgName] {
                 try? await client.uninstall(ext.pkgName)
                 try? FileManager.default.removeItem(at: extensionApksDir.appendingPathComponent("\(ext.pkgName).apk"))
-                meta.installedMeta.removeValue(forKey: ext.pkgName)
+                change {
+                    if $0.installedMeta[ext.pkgName] == current.installedMeta[ext.pkgName] {
+                        $0.installedMeta.removeValue(forKey: ext.pkgName)
+                    }
+                }
             }
         }
 
@@ -973,14 +992,19 @@ final class ExtensionsModel: ObservableObject {
 
         var missingSpecs: [DesiredExtSpec] = []
         for (pkg, spec) in remoteExtsByPkg {
-            let uninstTs = meta.uninstalledExtensions[pkg] ?? 0
+            let uninstTs = loadMeta().uninstalledExtensions[pkg] ?? 0
             guard spec.updatedAtMs >= uninstTs else { continue }
-            meta.uninstalledExtensions.removeValue(forKey: pkg)
-            meta.installedMeta[pkg] = InstalledExtBackupRecord(
-                pkgName: pkg,
-                repoUrl: spec.repoUrl,
-                updatedAtMs: spec.updatedAtMs
-            )
+            change {
+                $0.uninstalledExtensions.removeValue(forKey: pkg)
+                // Installed again meanwhile.
+                if let time = $0.installedMeta[pkg]?.updatedAtMs, time > spec.updatedAtMs,
+                   $0.installedMeta[pkg] != meta.installedMeta[pkg] { return }
+                $0.installedMeta[pkg] = InstalledExtBackupRecord(
+                    pkgName: pkg,
+                    repoUrl: spec.repoUrl,
+                    updatedAtMs: spec.updatedAtMs
+                )
+            }
             if let existing = installedMap[pkg] {
                 if !existing.isTrusted,
                    let sig = existing.signatureHash,
@@ -1005,6 +1029,8 @@ final class ExtensionsModel: ObservableObject {
 
             for missing in missingSpecs {
                 await onProgress("正在安裝還原擴充套件：\(missing.name)…")
+                // The user may have installed and uninstalled it while the others were being installed.
+                guard (loadMeta().uninstalledExtensions[missing.pkgName] ?? 0) <= missing.updatedAtMs else { continue }
                 recentFailedInstalls.removeValue(forKey: missing.pkgName)
                 var restoredExt: InstalledExtension?
 
@@ -1046,9 +1072,8 @@ final class ExtensionsModel: ObservableObject {
             _ = try? await client.importPreferences(pendingPrefImports)
         }
 
-        let resultSaved = saveMeta(meta)
         await reload()
-        return (await exportBackupDict(), warnings, saved.flatMap { resultSaved })
+        return (await exportBackupDict(), warnings, saved)
     }
 
     private func waitForExtensionInstall(pkgName: String, timeoutSeconds: Double) async -> InstalledExtension? {
