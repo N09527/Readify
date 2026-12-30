@@ -17,7 +17,6 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -26,7 +25,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
-import java.nio.file.Files
+import java.io.IOException
 
 /**
  * What becomes of a change made while a sync is running, and of a deletion that cannot be recorded.
@@ -434,29 +433,46 @@ class SyncRaceAndDeletionTest {
         File(extractedPages(), "page_00000.jpg").writeBytes(text("page"))
     }
 
-    /** The deletions can only be written once the extracted pages are gone. False if this system has no links. */
-    private fun blockMetaUntilPagesAreDeleted(): Boolean = runCatching {
-        Files.createSymbolicLink(File(dataDir, "$META.tmp").toPath(), extractedPages().absoluteFile.toPath())
-    }.isSuccess
+    /** Deletions can only be recorded while [hasRoom]. Returns the number of attempts so far. */
+    private fun fullDisk(hasRoom: () -> Boolean): () -> Int {
+        var attempts = 0
+        val write = repo.writeSyncMetaFile
+        repo.writeSyncMetaFile = { file, text ->
+            attempts++
+            same("刪除紀錄存好之前書檔還在", true, bookFile("A").exists())
+            if (!hasRoom()) throw StateSaveException(file, IOException("No space left on device"))
+            write(file, text)
+        }
+        return { attempts }
+    }
 
     @Test
     fun `the extracted pages of a book make room to record its deletion`() {
-        syncedShelf()
-        extractPages()
-        assumeTrue(blockMetaUntilPagesAreDeleted())
-        assertDeleted("刪書") { repo.deleteBook("A") }
-        same("刪除紀錄", listOf("A"), repo.loadDeletedBookTombstones().map { it.id })
-        sync("刪書")
-        assertBookIsGoneEverywhere("刪書")
+        for (ids in listOf(setOf("A"), setOf("A", "keep"))) {
+            syncedShelf()
+            extractPages()
+            val attempts = fullDisk { !extractedPages().exists() }
+            assertDeleted("$ids") { repo.deleteBooks(ids) }
+            same("$ids：嘗試次數", 2, attempts())
+            same("$ids：刪除紀錄", ids, repo.loadDeletedBookTombstones().map { it.id }.toSet())
+            reopenApp()
+            sync("$ids")
+            same("$ids：書架", setOf("A", "keep") - ids, shelf())
+            same("$ids：雲端紀錄", setOf("A", "keep") - ids, recorded("books"))
+            same("$ids：雲端刪檔", ids.size, deletions().size)
+        }
     }
 
     @Test
     fun `a book is kept if its extracted pages do not make enough room`() {
         syncedShelf()
         extractPages()
-        blocking(listOf(META)) { assertNotDeleted("刪書") { repo.deleteBook("A") } }
+        val attempts = fullDisk { false }
+        assertNotDeleted("刪書") { repo.deleteBook("A") }
+        same("嘗試次數", 2, attempts())
         same("解壓快取可以再產生", false, extractedPages().exists())
         assertBookIsKept("刪書")
+        reopenApp()
         sync("刪書")
         assertBookIsKept("同步後")
     }
