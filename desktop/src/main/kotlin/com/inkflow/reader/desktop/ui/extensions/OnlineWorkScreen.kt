@@ -28,6 +28,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.inkflow.reader.data.AppRepository
+import com.inkflow.reader.data.deletionProblem
 import com.inkflow.reader.desktop.ExtensionRemoteImage
 import com.inkflow.reader.desktop.FileDialogs
 import com.inkflow.reader.desktop.ui.*
@@ -570,7 +571,9 @@ fun OnlineWorkScreen(
                     OutlinedButton(
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = cs.error),
                         onClick = {
-                            onlineRepository.setInShelf(work, inShelf = false, appRepository = repository)
+                            statusBanner = deletionProblem {
+                                onlineRepository.setInShelf(work, inShelf = false, appRepository = repository)
+                            }
                             onShelfChanged()
                             showShelfDialog = false
                         }

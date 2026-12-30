@@ -3,6 +3,7 @@ package com.inkflow.reader
 import com.inkflow.reader.data.AppRepository
 import com.inkflow.reader.data.SafeJsonFile
 import com.inkflow.reader.data.StateSaveException
+import com.inkflow.reader.data.deletionProblem
 import com.inkflow.reader.extensions.ExtensionManager
 import com.inkflow.reader.extensions.OnlineLibraryRepository
 import com.inkflow.reader.extensions.OnlineWorkRecord
@@ -13,6 +14,8 @@ import com.inkflow.reader.sync.CloudProviderType
 import com.inkflow.reader.sync.CloudStorageClient
 import com.inkflow.reader.sync.CloudSyncConfig
 import com.inkflow.reader.sync.CloudSyncManager
+import com.inkflow.reader.sync.DeletedBookTombstone
+import com.inkflow.reader.sync.GoogleDriveConfig
 import com.inkflow.reader.sync.RemoteFileEntry
 import com.inkflow.reader.sync.SyncReport
 import com.inkflow.reader.sync.WebDavConfig
@@ -23,6 +26,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.io.IOException
 
 /**
  * What becomes of a change made while a sync is running, and of a deletion that cannot be recorded.
@@ -69,6 +73,7 @@ class SyncRaceAndDeletionTests {
     private lateinit var cloud: FolderCloud
     private lateinit var repo: AppRepository
     private lateinit var dataDir: File
+    private val cacheDir: File get() = File(dataDir.parentFile, "cache")
     private var starts = 0
 
     private fun startOver() {
@@ -81,7 +86,7 @@ class SyncRaceAndDeletionTests {
     private fun reopenApp() {
         forgetSingletons()
         repo = AppRepository(
-            dataDir, File(dataDir.parentFile, "cache").apply { mkdirs() },
+            dataDir, cacheDir.apply { mkdirs() },
             AppRepository.DeviceSettingsIdentity("this", "windows", "desktop", "this"),
         )
         // The shared instances keep the first folder they see.
@@ -161,7 +166,7 @@ class SyncRaceAndDeletionTests {
     private fun deletions() = cloud.calls.filter { it.startsWith("delete ") }
     private fun downloads() = cloud.calls.count { it == "download books/A.txt" }
 
-    private fun assertBookIsBack(label: String) {
+    private fun assertBookIsKept(label: String) {
         same("$label：書架", setOf("A", "keep"), shelf())
         same("$label：書檔", String(text("A")), bookFile("A").readText())
         same("$label：書籤", setOf("mark"), bookmarks())
@@ -261,92 +266,221 @@ class SyncRaceAndDeletionTests {
         same("$label：$error", true, error is StateSaveException)
     }
 
+    /** Nothing was deleted, and the user is told so. */
+    private fun assertNotDeleted(label: String, advice: String = "請確認儲存空間", action: () -> Unit) {
+        val problem = deletionProblem(action).orEmpty()
+        same("$label：$problem", true, problem.startsWith("沒有刪除：") && advice in problem)
+    }
+
+    private fun assertDeleted(label: String, action: () -> Unit) = same(label, null, deletionProblem(action))
+
     @Test
-    fun `KNOWN DEFECT a book comes back if its deletion cannot be recorded`() {
+    fun `a book is kept if its deletion cannot be recorded`() {
         for (files in listOf(listOf(META), STATE_FILES)) {
             syncedShelf()
-            blocking(files) { assertCannotBeSaved("$files") { repo.deleteBook("A") } }
-            same("$files：書架", setOf("keep"), shelf())
-            same("$files：書檔", false, bookFile("A").exists())
+            blocking(files) { assertNotDeleted("$files") { repo.deleteBook("A") } }
+            assertBookIsKept("$files")
             same("$files：刪除紀錄", 0, repo.loadDeletedBookTombstones().size)
+            same("$files：書籤刪除紀錄", emptySet<String>(), repo.loadDeletedBookmarkIds())
 
-            same("$files：下載", 1, sync("$files").downloadedBooks)
-            assertBookIsBack("$files")
-            sync("$files，再同步一次")
-            assertBookIsBack("$files，再同步一次")
+            same("$files：下載", 0, sync("$files").downloadedBooks)
+            assertBookIsKept("$files，同步後")
 
-            repo.deleteBook("A")
+            assertDeleted("$files，再刪一次") { repo.deleteBook("A") }
             sync("$files，再刪一次")
             assertBookIsGoneEverywhere("$files，再刪一次")
         }
     }
 
-    /** The shelf still lists the book, so it is there again as soon as the sync has downloaded its file. */
+    /** One record for all books of a selection: either all of them are deleted or none. */
     @Test
-    fun `KNOWN DEFECT a book comes back even while its deletion still cannot be recorded`() {
+    fun `no book of a selection is deleted if the deletions cannot be recorded`() {
+        syncedShelf()
+        blocking(listOf(META)) { assertNotDeleted("多選") { repo.deleteBooks(setOf("A", "keep")) } }
+        assertBookIsKept("多選")
+        sync("多選")
+        assertBookIsKept("多選，同步後")
+    }
+
+    @Test
+    fun `no sync downloads the book again while its deletion still cannot be recorded`() {
         syncedShelf()
         blocking(listOf(META)) {
-            assertCannotBeSaved("刪書") { repo.deleteBook("A") }
+            assertNotDeleted("刪書") { repo.deleteBook("A") }
             repeat(2) {
                 same("第 ${it + 1} 次同步沒有回報", true, trySync().exceptionOrNull() is StateSaveException)
                 same("異常數", 1, repo.loadCloudSyncConfig().lastSyncErrorCount)
-                same("書架", setOf("A", "keep"), shelf())
-                same("只下載一次", 1, downloads())
+                same("下載", 0, downloads())
+                assertBookIsKept("第 ${it + 1} 次同步")
             }
         }
         sync("恢復後")
-        assertBookIsBack("恢復後")
+        assertBookIsKept("恢復後")
     }
 
     /** As when a book is opened. */
     @Test
-    fun `KNOWN DEFECT a sync without book files leaves the book in the cloud and it comes back later`() {
+    fun `a sync without book files keeps the book whose deletion could not be recorded`() {
         syncedShelf()
-        blocking(listOf(META)) { assertCannotBeSaved("刪書") { repo.deleteBook("A") } }
-        repeat(2) {
-            sync("不含書檔", CONFIG.copy(syncBookFiles = false))
-            same("書架", setOf("keep"), shelf())
-            same("雲端紀錄", setOf("A", "keep"), recorded("books"))
+        blocking(listOf(META)) { assertNotDeleted("刪書") { repo.deleteBook("A") } }
+        for (files in listOf(false, false, true)) {
+            sync("含書檔：$files", CONFIG.copy(syncBookFiles = files))
+            assertBookIsKept("含書檔：$files")
         }
-        sync("含書檔")
-        assertBookIsBack("含書檔")
     }
 
-    /** No write has to fail for this one: the file is deleted first and the deletion recorded afterwards. */
+    /** The app is closed after the deletion is recorded, but before anything is deleted. */
     @Test
-    fun `KNOWN DEFECT a book comes back if the app is closed before its deletion is recorded`() {
+    fun `a deletion that is only recorded is completed by the next sync`() {
+        syncedShelf()
+        repo.saveDeletedBookTombstones(
+            listOf(DeletedBookTombstone(id = "A", remoteFileName = "A.txt", deletedAtMs = System.currentTimeMillis()))
+        )
+        reopenApp()
+        same("書架", setOf("A", "keep"), shelf())
+        sync("重開後")
+        assertBookIsGoneEverywhere("重開後")
+    }
+
+    /** Nobody deleted this book in the app, so the cloud still has it. */
+    @Test
+    fun `a book whose file is missing is downloaded again`() {
         syncedShelf()
         same("刪掉書檔", true, bookFile("A").delete())
         reopenApp()
         same("書架", setOf("keep"), shelf())
         sync("重開後")
-        assertBookIsBack("重開後")
+        assertBookIsKept("重開後")
     }
 
-    /** While the file cannot be read, nothing is written to it and nothing is thrown. */
-    @Test
-    fun `KNOWN DEFECT a book comes back without any error if the deletions could not be read`() {
-        syncedShelf()
-        val file = File(dataDir, META)
+    /** Makes reading and writing [name] fail, as when another program holds the file. */
+    private fun unreadable(name: String, action: () -> Unit) {
+        val file = File(dataDir, name)
         val aside = File(dataDir, "aside")
         same("移開", true, file.renameTo(aside) && file.mkdirs())
-        repo.deleteBook("A")
-        same("書架", setOf("keep"), shelf())
-        same("讀不到時同步應中止", true, trySync().isFailure)
-        same("移回", true, file.delete() && aside.renameTo(file))
-        sync("恢復後")
-        assertBookIsBack("恢復後")
+        try {
+            action()
+        } finally {
+            same("移回", true, file.delete() && aside.renameTo(file))
+        }
+    }
+
+    /** Writes to a file that cannot be read are dropped without an error. */
+    @Test
+    fun `a book is kept if the deletions or the shelf cannot be read`() {
+        for (file in listOf(META, SHELF)) {
+            syncedShelf()
+            unreadable(file) {
+                assertNotDeleted(file, "請稍後再試") { repo.deleteBook("A") }
+                same("$file：讀不到時同步應中止", true, trySync().isFailure)
+            }
+            assertBookIsKept(file)
+            sync("$file，恢復後")
+            assertBookIsKept("$file，恢復後")
+            assertDeleted("$file，再刪一次") { repo.deleteBook("A") }
+            sync("$file，再刪一次")
+            assertBookIsGoneEverywhere("$file，再刪一次")
+        }
     }
 
     @Test
-    fun `KNOWN DEFECT a folder deleted with its books comes back with them`() {
+    fun `a folder is kept with its books if their deletion cannot be recorded`() {
         syncedShelf()
-        blocking(listOf(META)) { assertCannotBeSaved("刪資料夾") { repo.deleteFolder("舊", true) } }
+        blocking(listOf(META)) { assertNotDeleted("刪資料夾") { repo.deleteFolder("舊", true) } }
+        for (label in listOf("刪資料夾", "同步後")) {
+            assertBookIsKept(label)
+            same("$label：資料夾", setOf("舊"), repo.loadSavedFolders())
+            same("$label：書的資料夾", "舊", book("A")?.folderPath)
+            sync(label)
+        }
+        assertDeleted("再刪一次") { repo.deleteFolder("舊", true) }
+        sync("再刪一次")
         same("書架", emptySet<String>(), shelf())
-        same("下載", 2, sync("刪資料夾").downloadedBooks)
-        assertBookIsBack("刪資料夾")
-        same("資料夾", setOf("舊"), repo.loadSavedFolders())
-        same("書的資料夾", "舊", book("A")?.folderPath)
+        same("資料夾", emptySet<String>(), repo.loadSavedFolders())
+        same("雲端紀錄", emptySet<String>(), recorded("books"))
+    }
+
+    // ---------------- Deleting on a full disk ----------------
+
+    private fun extractedPages() = File(cacheDir, "cbr_cache/A")
+
+    private fun extractPages() {
+        extractedPages().mkdirs()
+        File(extractedPages(), "page_00000.jpg").writeBytes(text("page"))
+    }
+
+    /** Deletions can only be recorded while [hasRoom]. Returns the number of attempts so far. */
+    private fun fullDisk(hasRoom: () -> Boolean): () -> Int {
+        var attempts = 0
+        val write = repo.writeSyncMetaFile
+        repo.writeSyncMetaFile = { file, text ->
+            attempts++
+            same("刪除紀錄存好之前書檔還在", true, bookFile("A").exists())
+            if (!hasRoom()) throw StateSaveException(file, IOException("No space left on device"))
+            write(file, text)
+        }
+        return { attempts }
+    }
+
+    @Test
+    fun `the extracted pages of a book make room to record its deletion`() {
+        for (ids in listOf(setOf("A"), setOf("A", "keep"))) {
+            syncedShelf()
+            extractPages()
+            val attempts = fullDisk { !extractedPages().exists() }
+            assertDeleted("$ids") { repo.deleteBooks(ids) }
+            same("$ids：嘗試次數", 2, attempts())
+            same("$ids：刪除紀錄", ids, repo.loadDeletedBookTombstones().map { it.id }.toSet())
+            reopenApp()
+            sync("$ids")
+            same("$ids：書架", setOf("A", "keep") - ids, shelf())
+            same("$ids：雲端紀錄", setOf("A", "keep") - ids, recorded("books"))
+            same("$ids：雲端刪檔", ids.size, deletions().size)
+        }
+    }
+
+    @Test
+    fun `a book is kept if its extracted pages do not make enough room`() {
+        syncedShelf()
+        extractPages()
+        val attempts = fullDisk { false }
+        assertNotDeleted("刪書") { repo.deleteBook("A") }
+        same("嘗試次數", 2, attempts())
+        same("解壓快取可以再產生", false, extractedPages().exists())
+        assertBookIsKept("刪書")
+        reopenApp()
+        sync("刪書")
+        assertBookIsKept("同步後")
+    }
+
+    /** Nothing can bring the books back, and deleting them is how the user makes room. */
+    @Test
+    fun `without a cloud books are deleted even if that cannot be recorded`() {
+        syncedShelf()
+        repo.saveCloudSyncConfig(CloudSyncConfig())
+        blocking(listOf(META)) { assertDeleted("寫不進去") { repo.deleteBook("A") } }
+        same("書架", setOf("keep"), shelf())
+        same("書檔", false, bookFile("A").exists())
+        same("書籤", emptySet<String>(), bookmarks())
+        unreadable(META) { assertDeleted("讀不到") { repo.deleteBook("keep") } }
+        same("書架", emptySet<String>(), shelf())
+        same("雲端刪檔", emptyList<String>(), deletions())
+    }
+
+    /** The user may switch back to a cloud that is signed in but not selected; damaged settings may name one. */
+    @Test
+    fun `a cloud that is not selected or cannot be determined also needs the record`() {
+        val google = CloudSyncConfig(googleDrive = GoogleDriveConfig(refreshToken = "test"))
+        same("未選用", false, google.isActiveProviderConfigured)
+        for ((label, prepare) in listOf<Pair<String, () -> Unit>>(
+            "未選用" to { repo.saveCloudSyncConfig(google) },
+            "設定檔損壞" to { File(dataDir, "cloud_sync_config.json").writeText("{") },
+        )) {
+            syncedShelf()
+            prepare()
+            blocking(listOf(META)) { assertNotDeleted(label) { repo.deleteBook("A") } }
+            assertBookIsKept(label)
+        }
     }
 
     /** The deletion is recorded, and that is enough. */
@@ -361,7 +495,7 @@ class SyncRaceAndDeletionTests {
         }
     }
 
-    /** Unlike a book, a bookmark is only removed once its deletion is recorded. */
+    /** Like a book, a bookmark is only removed once its deletion is recorded. */
     @Test
     fun `a bookmark stays if its deletion cannot be recorded and goes if only the bookmarks cannot be written`() {
         syncedShelf()
@@ -374,31 +508,76 @@ class SyncRaceAndDeletionTests {
         same("雲端", emptySet<String>(), recorded("bookmarks"))
     }
 
-    private fun deleteOnlineWorkThatCannotBeWritten() {
+    // ---------------- Online works ----------------
+
+    private fun syncedShelfWithOnlineWork() {
         syncedShelf()
         online().upsertWork(WORK, repo)
         sync("加入線上作品")
         same("加入", true, WORK.bookId in shelf())
-        // Nothing is thrown: the result of this write is ignored.
-        blocking(listOf(ONLINE)) { repo.deleteBook(WORK.bookId) }
-        same("刪除", false, WORK.bookId in shelf())
     }
 
-    @Test
-    fun `KNOWN DEFECT a deleted online work comes back if the app is reopened before the deletion is written`() {
-        deleteOnlineWorkThatCannotBeWritten()
-        reopenApp()
-        repeat(2) { sync("重開後") }
-        same("回到書架", true, WORK.bookId in shelf())
-    }
+    /** From the shelf, and from the page of the work. */
+    private val waysToDeleteTheWork = listOf<Pair<String, () -> Unit>>(
+        "書架" to { repo.deleteBook(WORK.bookId) },
+        "作品頁" to { online().setInShelf(online().getWork(WORK.workKey)!!, inShelf = false, appRepository = repo) },
+    )
 
     @Test
-    fun `a deleted online work stays deleted if a sync writes the deletion before the app is reopened`() {
-        deleteOnlineWorkThatCannotBeWritten()
-        sync("重開前")
+    fun `an online work is kept if its deletion cannot be saved`() {
+        for ((way, delete) in waysToDeleteTheWork) {
+            for ((cause, failing) in listOf<Pair<String, (() -> Unit) -> Unit>>(
+                "寫不進去" to { action -> blocking(listOf(ONLINE), action) },
+                "讀不到" to { action ->
+                    unreadable(ONLINE) {
+                        // The file is only read once per start.
+                        reopenApp()
+                        action()
+                    }
+                },
+            )) {
+                if (way == "作品頁" && cause == "讀不到") continue // The page cannot be opened from the shelf then.
+                val label = "$way，$cause"
+                syncedShelfWithOnlineWork()
+                failing { assertNotDeleted(label, "請") { delete() } }
+                same("$label：還在書架", true, WORK.bookId in shelf())
+                same("$label：刪除紀錄", emptySet<String>(), online().getDeletedWorkKeys())
+                reopenApp()
+                repeat(2) { sync("$label，重開後") }
+                same("$label：重開後還在書架", true, WORK.bookId in shelf())
+
+                assertDeleted("$label，再刪一次") { delete() }
+                reopenApp()
+                repeat(2) { sync("$label，再刪一次") }
+                same("$label：不在書架", false, WORK.bookId in shelf())
+            }
+        }
+    }
+
+    /** Its own file records it, so the other files do not matter. */
+    @Test
+    fun `an online work is deleted even if deletions of books cannot be recorded`() {
+        syncedShelfWithOnlineWork()
+        blocking(listOf(META)) { assertDeleted("刪除") { repo.deleteBook(WORK.bookId) } }
         reopenApp()
         sync("重開後")
-        same("不在書架", false, WORK.bookId in shelf())
+        same("書架", setOf("A", "keep"), shelf())
+    }
+
+    @Test
+    fun `a selection of books and online works says what was not deleted`() {
+        val selection = setOf("A", WORK.bookId)
+        syncedShelfWithOnlineWork()
+        blocking(listOf(ONLINE)) { assertNotDeleted("線上書庫") { repo.deleteBooks(selection) } }
+        same("線上書庫：書架", setOf("A", "keep", WORK.bookId), shelf())
+
+        blocking(listOf(META)) {
+            val problem = deletionProblem { repo.deleteBooks(selection) }.orEmpty()
+            same(problem, true, problem.startsWith("已刪除 1 本，另有 1 本沒有刪除："))
+        }
+        assertBookIsKept("刪除紀錄")
+        sync("刪除紀錄")
+        assertBookIsKept("刪除紀錄，同步後")
     }
 
     private companion object {

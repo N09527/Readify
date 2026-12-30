@@ -532,53 +532,98 @@ class AppRepository(private val context: Context) {
 
     fun deleteBook(bookId: String) = deleteBooks(setOf(bookId))
 
+    /**
+     * Records the deletion first and deletes only what is recorded, or the next sync would bring it back.
+     * Throws [BooksNotDeletedException] if books are kept because of that, and [StateSaveException] if they are
+     * deleted but another file could not be saved, which the next sync makes up for.
+     */
     fun deleteBooks(bookIds: Set<String>) {
         if (bookIds.isEmpty()) return
-        withShelfLock {
-            val current = loadBooks()
-            val nowMs = System.currentTimeMillis()
-            val newTombstones = mutableListOf<DeletedBookTombstone>()
-            current.filter { it.id in bookIds }.forEach { target ->
-                if (target.format != BookFormat.ONLINE) {
-                    val localFile = File(target.localPath)
-                    val effectiveHash = target.contentHash.ifBlank {
-                        if (localFile.exists()) computeFastFingerprint(localFile) else ""
-                    }
-                    val effectiveSize = when {
-                        target.fileSizeBytes > 0L -> target.fileSizeBytes
-                        localFile.exists() -> localFile.length()
-                        else -> 0L
-                    }
-                    newTombstones.add(
-                        DeletedBookTombstone(
-                            id = target.id,
-                            contentHash = effectiveHash,
-                            remoteFileName = buildCanonicalRemoteBookFileName(target),
-                            sourceFileName = target.sourceFileName,
-                            fileSizeBytes = effectiveSize,
-                            deletedAtMs = maxOf(nowMs, target.addedTime),
-                        )
-                    )
-                    localFile.delete()
-                }
-                target.coverPath?.let { File(it).delete() }
-                File(context.cacheDir, "cbr_cache/${target.id}").deleteRecursively()
-            }
-            if (newTombstones.isNotEmpty()) {
-                recordDeletedBookTombstones(newTombstones)
-            }
-            saveBooks(current.filterNot { it.id in bookIds })
+        withShelfLock { deleteBooks(bookIds, folder = null) }
+    }
+
+    /** [folder] is deleted together with [bookIds], which are the books inside it. */
+    private fun deleteBooks(bookIds: Set<String>, folder: String?) {
+        val current = loadBooks()
+        if (SafeJsonFile.isPaused(booksJsonFile)) throw BooksNotDeletedException(bookIds.size, 0, StoragePausedException())
+        val (onlineBooks, localBooks) = current.filter { it.id in bookIds }.partition { it.format == BookFormat.ONLINE }
+        val onlineIds = onlineBooks.map { it.id }.toSet()
+        val tombstones = localBooks.map(::tombstoneFor)
+        val removedIds = mutableSetOf<String>()
+
+        fun record() {
             com.inkflow.reader.extensions.OnlineLibraryRepository.getInstance(context)
-                .handleShelfBooksDeleted(bookIds)
-            synchronized(ioLock) {
-                val allBm = loadAllBookmarksPublic()
-                val removedBmIds = allBm.filter { it.bookId in bookIds }.map { it.id }.toSet()
-                if (removedBmIds.isNotEmpty()) {
-                    saveDeletedBookmarkIds(loadDeletedBookmarkIds() + removedBmIds)
-                }
-                saveAllBookmarksPublic(allBm.filterNot { it.bookId in bookIds })
-            }
+                .handleShelfBooksDeleted(onlineIds).getOrThrow()
+            removedIds += onlineIds
+            recordDeletions(tombstones, bookIds - onlineIds, folder, current)
+            removedIds += bookIds
         }
+
+        var failure = runCatching { record() }.exceptionOrNull()
+        if (failure is StateSaveException) {
+            // The disk may be full. These pages can be extracted again.
+            localBooks.forEach { deleteExtractedPages(it) }
+            failure = runCatching { record() }.exceptionOrNull()
+        }
+        if (failure != null && localBooks.isNotEmpty() && !mayHaveCloud()) {
+            // Nothing can bring these books back, and deleting them is how the user makes room.
+            localBooks.forEach { deleteFilesOf(it) }
+            removedIds += bookIds - onlineIds
+            failure = runCatching { record() }.exceptionOrNull()
+        }
+
+        val removedBooks = (onlineBooks + localBooks).filter { it.id in removedIds }
+        removedBooks.forEach { deleteFilesOf(it) }
+        // Each on its own: the deletion is recorded, so one failure must not stop the rest.
+        val saves = if (removedIds.isEmpty()) emptyList() else listOf(
+            runCatching { saveBooks(current.filterNot { it.id in removedIds }) },
+            runCatching {
+                synchronized(ioLock) {
+                    saveAllBookmarksPublic(loadAllBookmarksPublic().filterNot { it.bookId in removedIds })
+                }
+            },
+        )
+
+        val keptCount = onlineBooks.size + localBooks.size - removedBooks.size
+        // A folder without books counts as not deleted, too.
+        if (failure != null && (keptCount > 0 || removedBooks.isEmpty())) {
+            throw BooksNotDeletedException(keptCount, removedBooks.size, failure)
+        }
+        if (failure != null && folder != null) throw failure
+        saves.forEach { it.getOrThrow() }
+    }
+
+    private fun tombstoneFor(book: BookItem): DeletedBookTombstone {
+        val localFile = File(book.localPath)
+        return DeletedBookTombstone(
+            id = book.id,
+            contentHash = book.contentHash.ifBlank { computeFastFingerprint(localFile) },
+            remoteFileName = buildCanonicalRemoteBookFileName(book),
+            sourceFileName = book.sourceFileName,
+            fileSizeBytes = if (book.fileSizeBytes > 0L) book.fileSizeBytes else localFile.length(),
+            deletedAtMs = maxOf(System.currentTimeMillis(), book.addedTime),
+        )
+    }
+
+    private fun deleteFilesOf(book: BookItem) {
+        if (book.format != BookFormat.ONLINE) File(book.localPath).delete()
+        book.coverPath?.let { File(it).delete() }
+        deleteExtractedPages(book)
+    }
+
+    private fun deleteExtractedPages(book: BookItem) {
+        File(context.cacheDir, "cbr_cache/${book.id}").deleteRecursively()
+    }
+
+    /**
+     * Also true for a cloud that is set up but not selected, because the user may switch back to it,
+     * and if the settings cannot be read.
+     */
+    private fun mayHaveCloud(): Boolean = synchronized(ioLock) {
+        if (!cloudSyncConfigFile.exists()) return false
+        if (runCatching { JSONObject(cloudSyncConfigFile.readText(Charsets.UTF_8)) }.isFailure) return true
+        val config = loadCloudSyncConfig()
+        config.webDav.isConfigured || config.googleDrive.isAuthorized || config.oneDrive.isAuthorized
     }
 
     fun updateBookProgress(
@@ -934,30 +979,8 @@ class AppRepository(private val context: Context) {
             return
         }
         withShelfLock {
-            val currentBooks = loadBooks()
-            val targetBookIds = currentBooks
-                .filter { FolderPaths.isInsideOrEqual(it.folderPath, oldNorm) }
-                .map { it.id }
-                .toSet()
-            if (targetBookIds.isNotEmpty()) {
-                deleteBooks(targetBookIds)
-            }
-            synchronized(ioLock) {
-                val now = System.currentTimeMillis()
-                val saved = loadSavedFolderTimestamps().toMutableMap()
-                val deleted = loadDeletedFolderTimestamps().toMutableMap()
-                val allKnown = (
-                    saved.keys +
-                        currentBooks.flatMap { FolderPaths.ancestorsAndSelf(it.folderPath) } +
-                        listOf(oldNorm)
-                    ).filter { FolderPaths.isInsideOrEqual(it, oldNorm) }.distinct()
-                for (f in allKnown) {
-                    saved.remove(f)
-                    deleted[f] = now
-                }
-                saveSavedFolderTimestamps(saved)
-                saveDeletedFolderTimestamps(deleted)
-            }
+            val booksInside = loadBooks().filter { FolderPaths.isInsideOrEqual(it.folderPath, oldNorm) }
+            deleteBooks(booksInside.map { it.id }.toSet(), folder = oldNorm)
         }
     }
 
@@ -1072,13 +1095,33 @@ class AppRepository(private val context: Context) {
 
     // ---------------- Sync Metadata (Tombstones & Settings Timestamp) ----------------
 
+    /** Tests replace this to see what a full disk does. */
+    internal var writeSyncMetaFile: (File, String) -> Unit = { file, text -> SafeJsonFile.write(file, text) }
+
+    /** What [updateSyncMeta] is working on. Guarded by [ioLock]. */
+    private var syncMetaInUpdate: JSONObject? = null
+
     private fun loadSyncMetaJson(): JSONObject =
-        SafeJsonFile.read(syncMetaFile, JSONObject(), StorageHealth.reporter("刪除紀錄與資料夾"), { text ->
+        syncMetaInUpdate ?: SafeJsonFile.read(syncMetaFile, JSONObject(), StorageHealth.reporter("刪除紀錄與資料夾"), { text ->
             SafeJsonFile.Parsed(JSONObject(text))
         })
 
     private fun saveSyncMetaJson(obj: JSONObject) {
-        SafeJsonFile.write(syncMetaFile, obj.toString(2))
+        if (syncMetaInUpdate == null) writeSyncMetaFile(syncMetaFile, obj.toString(2))
+    }
+
+    /** Saves everything [change] saves in this file in one write. Throws if the file cannot be read or written. */
+    private fun updateSyncMeta(change: () -> Unit) = synchronized(ioLock) {
+        val meta = loadSyncMetaJson()
+        // A write would be dropped without an error.
+        if (SafeJsonFile.isPaused(syncMetaFile)) throw StoragePausedException()
+        syncMetaInUpdate = meta
+        try {
+            change()
+        } finally {
+            syncMetaInUpdate = null
+        }
+        saveSyncMetaJson(meta)
     }
 
     fun loadDeletedBookmarkIds(): Set<String> = synchronized(ioLock) {
@@ -1141,10 +1184,33 @@ class AppRepository(private val context: Context) {
         saveSyncMetaJson(meta)
     }
 
-    private fun recordDeletedBookTombstones(newItems: List<DeletedBookTombstone>) = synchronized(ioLock) {
-        if (newItems.isEmpty()) return
-        val combined = loadDeletedBookTombstones() + newItems
-        saveDeletedBookTombstones(combined)
+    /** Records all of it or nothing. [books] is the shelf before the deletion. */
+    private fun recordDeletions(
+        tombstones: List<DeletedBookTombstone>,
+        bookIds: Set<String>,
+        folder: String?,
+        books: List<BookItem>,
+    ) = synchronized(ioLock) {
+        val bookmarkIds = loadAllBookmarksPublic().filter { it.bookId in bookIds }.map { it.id }
+        if (tombstones.isEmpty() && bookmarkIds.isEmpty() && folder == null) return
+        updateSyncMeta {
+            if (tombstones.isNotEmpty()) saveDeletedBookTombstones(loadDeletedBookTombstones() + tombstones)
+            if (bookmarkIds.isNotEmpty()) saveDeletedBookmarkIds(loadDeletedBookmarkIds() + bookmarkIds)
+            if (folder != null) recordDeletedFolder(folder, books)
+        }
+    }
+
+    private fun recordDeletedFolder(folder: String, books: List<BookItem>) {
+        val now = System.currentTimeMillis()
+        val saved = loadSavedFolderTimestamps().toMutableMap()
+        val deleted = loadDeletedFolderTimestamps().toMutableMap()
+        val known = saved.keys + books.flatMap { FolderPaths.ancestorsAndSelf(it.folderPath) } + folder
+        for (path in known.filter { FolderPaths.isInsideOrEqual(it, folder) }) {
+            saved.remove(path)
+            deleted[path] = now
+        }
+        saveSavedFolderTimestamps(saved)
+        saveDeletedFolderTimestamps(deleted)
     }
 
     fun resolveImportTimestampAndPruneTombstones(
