@@ -328,7 +328,7 @@ fun UnifiedComicReaderScreen(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .background(bgColor)
+                .readerThemeBackground(resolvedTheme)
                 .onSizeChanged { viewportSize = it }
                 .focusRequester(focusRequester)
                 .focusable()

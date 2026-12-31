@@ -339,7 +339,7 @@ fun ReaderScreen(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(resolvedTheme.bgColor))
+                .readerThemeBackground(resolvedTheme)
                 .onSizeChanged { viewportSize = it }
                 .focusRequester(focusRequester)
                 .focusable()
