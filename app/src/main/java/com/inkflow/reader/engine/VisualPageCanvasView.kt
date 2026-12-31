@@ -25,6 +25,66 @@ data class VisualSpreadBitmaps(
     val totalPages: Int
 )
 
+internal data class VisualCanvasColors(
+    val isPaperCanvas: Boolean,
+    val isDarkCanvas: Boolean,
+    val backgroundColor: Int,
+    val loadingTextColor: Int,
+    val loadingSlotTextColor: Int,
+    val footerTextColor: Int,
+    val pageBackColor: Int,
+)
+
+internal fun resolveVisualCanvasColors(
+    settings: ReaderSettings,
+    systemDark: Boolean,
+    invertColors: Boolean,
+): VisualCanvasColors {
+    val resolvedTheme = settings.resolveReaderTheme(systemDark)
+    val isPaper = !settings.eInkMode && !invertColors && resolvedTheme == ReaderTheme.PAPER
+    val isDark = !settings.eInkMode && (invertColors || (!isPaper && settings.isEffectiveDarkTheme(systemDark)))
+    val backgroundColor = when {
+        settings.eInkMode -> 0xFFFFFFFF.toInt()
+        invertColors -> 0xFF121212.toInt()
+        isPaper -> resolvedTheme.bgColor
+        isDark -> 0xFF14171A.toInt()
+        else -> 0xFFF4F5F7.toInt()
+    }
+    val loadingTextColor = when {
+        settings.eInkMode -> 0xFF000000.toInt()
+        isPaper -> resolvedTheme.subTextColor
+        isDark -> 0xFFCCCCCC.toInt() // Color.LTGRAY
+        else -> 0xFF4B5563.toInt()
+    }
+    val loadingSlotTextColor = when {
+        settings.eInkMode -> 0xFF000000.toInt()
+        isPaper -> resolvedTheme.subTextColor
+        isDark -> 0xFFCCCCCC.toInt() // Color.LTGRAY
+        else -> 0xFF6B7280.toInt()
+    }
+    val footerTextColor = when {
+        settings.eInkMode -> 0xFF444444.toInt() // Color.DKGRAY
+        isPaper -> resolvedTheme.subTextColor
+        isDark -> 0xFF9AA4B2.toInt()
+        else -> 0xFF64748B.toInt()
+    }
+    val pageBackColor = when {
+        settings.eInkMode -> 0xFFFFFFFF.toInt()
+        isPaper -> resolvedTheme.pageBackColor
+        isDark -> 0xFF24292F.toInt()
+        else -> 0xFFE8E6E1.toInt()
+    }
+    return VisualCanvasColors(
+        isPaperCanvas = isPaper,
+        isDarkCanvas = isDark,
+        backgroundColor = backgroundColor,
+        loadingTextColor = loadingTextColor,
+        loadingSlotTextColor = loadingSlotTextColor,
+        footerTextColor = footerTextColor,
+        pageBackColor = pageBackColor,
+    )
+}
+
 class VisualPageCanvasView(context: Context) : View(context) {
 
     interface Listener {
@@ -307,40 +367,24 @@ class VisualPageCanvasView(context: Context) : View(context) {
             android.content.res.Configuration.UI_MODE_NIGHT_YES
     }
 
-    private fun isCanvasDark(): Boolean {
-        return !settings.eInkMode && (invertColors || settings.isEffectiveDarkTheme(isSystemDark()))
-    }
-
     private fun renderSpreadToBuffer(buffer: Bitmap?, spread: VisualSpreadBitmaps?) {
         val bmp = buffer ?: return
         val canvas = Canvas(bmp)
         val density = resources.displayMetrics.density
-        val darkCanvas = isCanvasDark()
-
-        val resolvedTheme = settings.resolveReaderTheme(isSystemDark())
-        val isPaperCanvas = !settings.eInkMode && !invertColors && resolvedTheme == ReaderTheme.PAPER
-        if (isPaperCanvas) {
+        val systemDark = isSystemDark()
+        val resolvedTheme = settings.resolveReaderTheme(systemDark)
+        val colors = resolveVisualCanvasColors(settings, systemDark, invertColors)
+        if (colors.isPaperCanvas) {
             PaperTexture.ensureLoaded(context)
             PaperTexture.drawCanvasBackground(canvas, width.toFloat(), height.toFloat(), resolvedTheme)
         } else {
-            val bgColor = when {
-                settings.eInkMode -> Color.WHITE
-                invertColors -> Color.parseColor("#121212")
-                darkCanvas -> Color.parseColor("#14171A")
-                else -> Color.parseColor("#F4F5F7")
-            }
-            canvas.drawColor(bgColor)
+            canvas.drawColor(colors.backgroundColor)
         }
         imagePaint.colorFilter = if (invertColors) invertFilter else null
 
         if (spread == null || (spread.firstBitmap == null && spread.secondBitmap == null)) {
             footerPaint.apply {
-                color = when {
-                    settings.eInkMode -> Color.BLACK
-                    darkCanvas -> Color.LTGRAY
-                    isPaperCanvas -> resolvedTheme.subTextColor
-                    else -> Color.parseColor("#4B5563")
-                }
+                color = colors.loadingTextColor
                 textSize = 15f * resources.displayMetrics.scaledDensity
                 textAlign = Paint.Align.CENTER
             }
@@ -353,11 +397,7 @@ class VisualPageCanvasView(context: Context) : View(context) {
 
         fun drawLoadingSlot(rect: RectF, pageNumberOneBased: Int) {
             footerPaint.apply {
-                color = when {
-                    settings.eInkMode -> Color.BLACK
-                    darkCanvas -> Color.LTGRAY
-                    else -> Color.parseColor("#6B7280")
-                }
+                color = colors.loadingSlotTextColor
                 textSize = 13f * resources.displayMetrics.scaledDensity
                 textAlign = Paint.Align.CENTER
             }
@@ -420,11 +460,7 @@ class VisualPageCanvasView(context: Context) : View(context) {
         }
 
         footerPaint.apply {
-            color = when {
-                settings.eInkMode -> Color.DKGRAY
-                darkCanvas -> Color.parseColor("#9AA4B2")
-                else -> Color.parseColor("#64748B")
-            }
+            color = colors.footerTextColor
             textSize = 11f * resources.displayMetrics.scaledDensity
             textAlign = Paint.Align.RIGHT
         }
@@ -1064,11 +1100,7 @@ class VisualPageCanvasView(context: Context) : View(context) {
 
         canvas.save()
         canvas.clipPath(path1)
-        backFillPaint.color = when {
-            settings.eInkMode -> Color.WHITE
-            isCanvasDark() -> Color.parseColor("#24292F")
-            else -> Color.parseColor("#E8E6E1")
-        }
+        backFillPaint.color = resolveVisualCanvasColors(settings, isSystemDark(), invertColors).pageBackColor
         canvas.drawRect(0f, 0f, w, h, backFillPaint)
 
         val angleDeg = Math.toDegrees(atan2((hy - ey).toDouble(), (hx - ex).toDouble())).toFloat()

@@ -94,6 +94,22 @@ internal object PaperTexture {
         paint.shader = shader
         canvas.drawRect(0f, 0f, width, height, paint)
     }
+
+    internal fun installShaderForTest(shader: BitmapShader?) {
+        synchronized(lock) {
+            cachedAndroidShader = shader
+            initialized = true
+        }
+    }
+
+    internal fun resetForTest() {
+        synchronized(lock) {
+            initialized = false
+            cachedBitmap = null
+            cachedAndroidShader = null
+            cachedComposeBrush = null
+        }
+    }
 }
 
 /**

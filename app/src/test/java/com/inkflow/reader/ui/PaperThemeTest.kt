@@ -1,5 +1,6 @@
 package com.inkflow.reader.ui
 
+import com.inkflow.reader.engine.resolveVisualCanvasColors
 import com.inkflow.reader.model.AppThemeMode
 import com.inkflow.reader.model.ReaderSettings
 import com.inkflow.reader.model.ReaderTheme
@@ -132,5 +133,94 @@ class PaperThemeTest {
             newEInk = false,
         )
         assertEquals(ReaderTheme.NIGHT, modeChanged.theme)
+    }
+
+    @Test
+    fun `visual canvas uses paper subtext and page back colors with AA contrast across appearances`() {
+        val scenarios = listOf(
+            ReaderSettings(appThemeMode = AppThemeMode.DARK, theme = ReaderTheme.PAPER, eInkMode = false) to true,
+            ReaderSettings(appThemeMode = AppThemeMode.SYSTEM, theme = ReaderTheme.PAPER, eInkMode = false) to true,
+            ReaderSettings(appThemeMode = AppThemeMode.LIGHT, theme = ReaderTheme.PAPER, eInkMode = false) to false,
+            ReaderSettings(appThemeMode = AppThemeMode.SYSTEM, theme = ReaderTheme.PAPER, eInkMode = false) to false,
+        )
+
+        for ((settings, systemDark) in scenarios) {
+            val colors = resolveVisualCanvasColors(settings, systemDark = systemDark, invertColors = false)
+            assertTrue("Expected PAPER canvas for $settings systemDark=$systemDark", colors.isPaperCanvas)
+            assertFalse("PAPER canvas must not be treated as dark for $settings systemDark=$systemDark", colors.isDarkCanvas)
+            assertEquals(ReaderTheme.PAPER.bgColor, colors.backgroundColor)
+            assertEquals(ReaderTheme.PAPER.subTextColor, colors.loadingTextColor)
+            assertEquals(ReaderTheme.PAPER.subTextColor, colors.loadingSlotTextColor)
+            assertEquals(ReaderTheme.PAPER.subTextColor, colors.footerTextColor)
+            assertEquals(ReaderTheme.PAPER.pageBackColor, colors.pageBackColor)
+
+            assertTrue(
+                "Expected loading text AA >= 4.5 on PAPER",
+                contrastRatio(colors.backgroundColor, colors.loadingTextColor) >= 4.5,
+            )
+            assertTrue(
+                "Expected loading slot text AA >= 4.5 on PAPER",
+                contrastRatio(colors.backgroundColor, colors.loadingSlotTextColor) >= 4.5,
+            )
+            assertTrue(
+                "Expected footer page/progress AA >= 4.5 on PAPER",
+                contrastRatio(colors.backgroundColor, colors.footerTextColor) >= 4.5,
+            )
+        }
+    }
+
+    @Test
+    fun `visual canvas preserves existing non-paper eink and invert colors`() {
+        val sepiaDark = resolveVisualCanvasColors(
+            ReaderSettings(appThemeMode = AppThemeMode.DARK, theme = ReaderTheme.SEPIA, eInkMode = false),
+            systemDark = true,
+            invertColors = false,
+        )
+        assertFalse(sepiaDark.isPaperCanvas)
+        assertTrue(sepiaDark.isDarkCanvas)
+        assertEquals(0xFF14171A.toInt(), sepiaDark.backgroundColor)
+        assertEquals(0xFFCCCCCC.toInt(), sepiaDark.loadingTextColor)
+        assertEquals(0xFFCCCCCC.toInt(), sepiaDark.loadingSlotTextColor)
+        assertEquals(0xFF9AA4B2.toInt(), sepiaDark.footerTextColor)
+        assertEquals(0xFF24292F.toInt(), sepiaDark.pageBackColor)
+
+        val dayLight = resolveVisualCanvasColors(
+            ReaderSettings(appThemeMode = AppThemeMode.LIGHT, theme = ReaderTheme.DAY, eInkMode = false),
+            systemDark = false,
+            invertColors = false,
+        )
+        assertFalse(dayLight.isPaperCanvas)
+        assertFalse(dayLight.isDarkCanvas)
+        assertEquals(0xFFF4F5F7.toInt(), dayLight.backgroundColor)
+        assertEquals(0xFF4B5563.toInt(), dayLight.loadingTextColor)
+        assertEquals(0xFF6B7280.toInt(), dayLight.loadingSlotTextColor)
+        assertEquals(0xFF64748B.toInt(), dayLight.footerTextColor)
+        assertEquals(0xFFE8E6E1.toInt(), dayLight.pageBackColor)
+
+        val paperEInk = resolveVisualCanvasColors(
+            ReaderSettings(appThemeMode = AppThemeMode.DARK, theme = ReaderTheme.PAPER, eInkMode = true),
+            systemDark = true,
+            invertColors = false,
+        )
+        assertFalse(paperEInk.isPaperCanvas)
+        assertFalse(paperEInk.isDarkCanvas)
+        assertEquals(0xFFFFFFFF.toInt(), paperEInk.backgroundColor)
+        assertEquals(0xFF000000.toInt(), paperEInk.loadingTextColor)
+        assertEquals(0xFF000000.toInt(), paperEInk.loadingSlotTextColor)
+        assertEquals(0xFF444444.toInt(), paperEInk.footerTextColor)
+        assertEquals(0xFFFFFFFF.toInt(), paperEInk.pageBackColor)
+
+        val paperInvert = resolveVisualCanvasColors(
+            ReaderSettings(appThemeMode = AppThemeMode.DARK, theme = ReaderTheme.PAPER, eInkMode = false),
+            systemDark = true,
+            invertColors = true,
+        )
+        assertFalse(paperInvert.isPaperCanvas)
+        assertTrue(paperInvert.isDarkCanvas)
+        assertEquals(0xFF121212.toInt(), paperInvert.backgroundColor)
+        assertEquals(0xFFCCCCCC.toInt(), paperInvert.loadingTextColor)
+        assertEquals(0xFFCCCCCC.toInt(), paperInvert.loadingSlotTextColor)
+        assertEquals(0xFF9AA4B2.toInt(), paperInvert.footerTextColor)
+        assertEquals(0xFF24292F.toInt(), paperInvert.pageBackColor)
     }
 }
