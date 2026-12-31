@@ -461,15 +461,14 @@ fun main(args: Array<String>) {
             decoration = WindowDecoration.Undecorated(resizerThickness = 0.dp),
             resizable = true,
             onPreviewKeyEvent = { evt ->
-                if (isWindowSystemMenuShortcut(evt)) {
-                    showWindowSystemMenu = true
-                    true
-                } else false
+                handleWindowPreviewKeyEvent(
+                    event = evt,
+                    onOpenSystemMenu = { showWindowSystemMenu = true },
+                    onNavigateBack = ::navigateBackGlobal,
+                )
             },
             onKeyEvent = { evt ->
-                if (evt.type == KeyEventType.KeyDown && evt.key == Key.DirectionLeft && evt.isAltPressed) {
-                    navigateBackGlobal()
-                } else if (evt.type == KeyEventType.KeyDown && evt.key == Key.Escape &&
+                if (evt.type == KeyEventType.KeyDown && evt.key == Key.Escape && !evt.isAltPressed &&
                     (showCloudSync || (activeBook == null && activeOnlineReader == null))
                 ) {
                     navigateBackGlobal()

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,7 +62,10 @@ import com.inkflow.reader.desktop.ui.WindowResizeHandlesOverlay
 import com.inkflow.reader.desktop.ui.computeResizedWindowBounds
 import com.inkflow.reader.desktop.ui.computeRestoredBoundsForDrag
 import com.inkflow.reader.desktop.ui.computeUsableMaximizedBounds
+import com.inkflow.reader.desktop.ui.handleWindowPreviewKeyEvent
+import com.inkflow.reader.desktop.ui.isWindowBackShortcut
 import com.inkflow.reader.desktop.ui.isWindowSystemMenuShortcut
+import com.inkflow.reader.desktop.ui.isWindowSystemMenuTypedSpace
 import com.inkflow.reader.desktop.ui.resolveTitleBarLayout
 import com.inkflow.reader.desktop.ui.shouldTurnPageOnSpace
 import com.inkflow.reader.engine.ReaderLayoutMetrics
@@ -76,9 +80,13 @@ import com.inkflow.reader.parser.BookParser
 import kotlinx.coroutines.CoroutineDispatcher
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.awt.Component
+import java.awt.event.InputEvent
+import java.awt.event.KeyEvent as AwtKeyEvent
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -205,8 +213,71 @@ class DesktopWindowChromeTest {
         assertFalse(shouldTurnPageOnSpace(altSpaceDown))
         assertFalse(shouldTurnPageOnSpace(altSpaceUp))
         assertTrue(shouldTurnPageOnSpace(plainSpaceDown))
+
+        // Paired KEY_TYPED space events emitted alongside Alt+Space must be suppressed.
+        assertTrue(isWindowSystemMenuTypedSpace(awtTypedKeyEvent(' ', alt = true)))
+        assertFalse(isWindowSystemMenuTypedSpace(awtTypedKeyEvent(' ', alt = false)))
+        assertFalse(isWindowSystemMenuTypedSpace(awtTypedKeyEvent(' ', alt = true, ctrl = true)))
+        assertFalse(isWindowSystemMenuTypedSpace(awtTypedKeyEvent(' ', alt = true, meta = true)))
+        assertFalse(isWindowSystemMenuTypedSpace(awtTypedKeyEvent('a', alt = true)))
+        assertFalse(isWindowSystemMenuTypedSpace(altSpaceDown))
+        assertFalse(isWindowSystemMenuTypedSpace(altSpaceUp))
+        assertTrue(isWindowSystemMenuTypedSpace(KeyEvent(Key.Unknown, KeyEventType.Unknown, codePoint = ' '.code, isAltPressed = true)))
+        assertFalse(isWindowSystemMenuTypedSpace(KeyEvent(Key.Unknown, KeyEventType.Unknown, codePoint = ' '.code, isAltPressed = false)))
+
+        // Alt+Left back shortcut helper excludes KeyUp, plain Left, and Ctrl/Meta chords.
+        val altLeftDown = KeyEvent(Key.DirectionLeft, KeyEventType.KeyDown, isAltPressed = true)
+        val altLeftUp = KeyEvent(Key.DirectionLeft, KeyEventType.KeyUp, isAltPressed = true)
+        val plainLeftDown = KeyEvent(Key.DirectionLeft, KeyEventType.KeyDown)
+        val ctrlAltLeftDown = KeyEvent(Key.DirectionLeft, KeyEventType.KeyDown, isCtrlPressed = true, isAltPressed = true)
+        val metaAltLeftDown = KeyEvent(Key.DirectionLeft, KeyEventType.KeyDown, isMetaPressed = true, isAltPressed = true)
+
+        assertTrue(isWindowBackShortcut(altLeftDown))
+        assertFalse(isWindowBackShortcut(altLeftUp))
+        assertFalse(isWindowBackShortcut(plainLeftDown))
+        assertFalse(isWindowBackShortcut(ctrlAltLeftDown))
+        assertFalse(isWindowBackShortcut(metaAltLeftDown))
     }
 
+    /**
+     * Guards against re-enabling Compose's built-in 8dp undecorated resizer in `Main.kt`
+     * (e.g. reverting to `undecorated = true` or a non-zero `resizerThickness`), which
+     * would overlap the custom [WindowResizeHandlesOverlay] and cover the maximized close button.
+     */
+    @Test
+    fun `main window disables built-in undecorated resizer to prevent double resize overlay`() {
+        val mainKt = listOf(
+            File("src/main/kotlin/com/inkflow/reader/desktop/Main.kt"),
+            File("desktop/src/main/kotlin/com/inkflow/reader/desktop/Main.kt"),
+        ).firstOrNull { it.isFile }
+        assertNotNull(mainKt, "Main.kt should be readable from desktop test working directory")
+        val code = stripKotlinComments(mainKt!!.readText())
+        val windowArgs = extractCallArguments(code, "Window(")
+        assertNotNull(windowArgs, "Main.kt must contain a Window(...) invocation")
+
+        assertFalse(
+            Regex("""\bundecorated\s*=\s*true\b""").containsMatchIn(windowArgs!!),
+            "Main.kt must not use undecorated = true (defaults to an 8dp built-in resizer)",
+        )
+        assertTrue(
+            Regex("""\bdecoration\s*=\s*WindowDecoration\.Undecorated\(\s*resizerThickness\s*=\s*0\.dp\s*\)""")
+                .containsMatchIn(windowArgs),
+            "Main.kt must explicitly pass WindowDecoration.Undecorated(resizerThickness = 0.dp)",
+        )
+        assertTrue(
+            Regex("""\bval\s+isFloating\s*=\s*windowState\.placement\s*==\s*WindowPlacement\.Floating\b""")
+                .containsMatchIn(code),
+            "Main.kt must derive isFloating from WindowPlacement.Floating",
+        )
+        assertTrue(
+            Regex("""\bWindowResizeHandles\(\s*window\s*=\s*window\s*,\s*enabled\s*=\s*isFloating\s*\)""")
+                .containsMatchIn(code),
+            "Main.kt must enable WindowResizeHandles only while floating",
+        )
+    }
+
+    // Verifies the custom WindowResizeHandlesOverlay layer in isolation (Compose's built-in resizer
+    // contract is guarded separately by `main window disables built-in undecorated resizer ...`).
     @Test
     fun `maximized window disables resize overlay and exposes full close button hit area`() = withScene(IntSize(800, 600)) {
         var isFloating by mutableStateOf(false)
@@ -577,6 +648,215 @@ class DesktopWindowChromeTest {
         await("comic page advance to index 1") { savedPage == 1 }
     }
 
+    @Test
+    fun `search field alt space opens menu without inserting stray space`() {
+        // Without window-layer preview interception, OutlinedTextField receives AWT KEY_TYPED ' ' even with Alt down.
+        withScene(IntSize(400, 120)) {
+            var text by mutableStateOf("")
+            setContent {
+                val inputFocus = remember { FocusRequester() }
+                LaunchedEffect(Unit) { inputFocus.requestFocus() }
+                MaterialTheme {
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        modifier = Modifier.fillMaxWidth().focusRequester(inputFocus),
+                    )
+                }
+            }
+            typeChar('a')
+            typeChar('b')
+            assertEquals("ab", text)
+            typeChar(' ', alt = true)
+            assertEquals("ab ", text, "unguarded OutlinedTextField should reproduce the stray Alt+Space character")
+        }
+
+        // With handleWindowPreviewKeyEvent wired ahead of the text field, Alt+Space opens the menu once and inserts no space.
+        withScene(IntSize(400, 120)) {
+            var text by mutableStateOf("")
+            var menuOpened = 0
+            setContent {
+                val inputFocus = remember { FocusRequester() }
+                LaunchedEffect(Unit) { inputFocus.requestFocus() }
+                MaterialTheme {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .onPreviewKeyEvent { evt ->
+                                handleWindowPreviewKeyEvent(
+                                    event = evt,
+                                    onOpenSystemMenu = { menuOpened += 1 },
+                                    onNavigateBack = { false },
+                                )
+                            }
+                    ) {
+                        OutlinedTextField(
+                            value = text,
+                            onValueChange = { text = it },
+                            modifier = Modifier.fillMaxWidth().focusRequester(inputFocus),
+                        )
+                    }
+                }
+            }
+            typeChar('a')
+            typeChar('b')
+            assertEquals("ab", text)
+
+            typeChar(' ', alt = true)
+            assertEquals(1, menuOpened, "Alt+Space must open the window menu once on KeyDown")
+            assertEquals("ab", text, "Alt+Space must not insert a stray space into the search field")
+
+            typeChar('c')
+            assertEquals("abc", text)
+
+            typeChar(' ', alt = false)
+            typeChar('d')
+            assertEquals("abc d", text, "plain Spacebar must keep inserting spaces normally")
+            assertEquals(1, menuOpened)
+        }
+    }
+
+    @Test
+    fun `text reader alt left navigates back without turning page`(@TempDir dir: File) = withScene(IntSize(1000, 800)) {
+        val repo = AppRepository(dir, File(dir, "cache"))
+        var next = 0x5400
+        val text = "第1章 測試\n" + (0 until 40).joinToString("\n") { paragraph ->
+            buildString { repeat(12 + (paragraph * 7) % 41) { append((next++).toChar()) } }
+        }
+        val file = File(dir, "book.txt").apply { writeText(text) }
+        val chapters = BookParser.parseFullBook(file, BookFormat.TXT, "書").chapters
+        val metrics = ReaderLayoutMetrics.compute(size.width, size.height, 1f, readerSettings)
+        val pages = TextPaginator.paginate(
+            chapterTitle = chapters[0].title,
+            chapterContent = chapters[0].content,
+            writingMode = readerSettings.writingMode,
+            contentWidthPx = metrics.contentWidthPx,
+            contentHeightPx = metrics.contentHeightPx,
+            fontSizePx = readerSettings.fontSizeSp,
+            fontBold = readerSettings.fontBold,
+            customFontPath = readerSettings.customFontPath,
+            lineSpacingMultiplier = readerSettings.lineSpacingMultiplier,
+            letterSpacingEm = readerSettings.letterSpacingEm,
+            paragraphSpacingEm = readerSettings.paragraphSpacingEm,
+            paragraphIndentChars = readerSettings.paragraphIndentChars,
+        )
+        assertTrue(pages.size >= 3, "test chapter needs several pages, got ${pages.size}")
+        val book = BookItem(id = "txt-back-test", title = "書", format = BookFormat.TXT, localPath = file.path)
+        repo.saveBooks(listOf(book))
+        var readerOnBackCalls = 0
+
+        setContent {
+            ReaderScreen(
+                book = book,
+                repository = repo,
+                settings = readerSettings,
+                onUpdateSettings = {},
+                onBack = { readerOnBackCalls += 1 },
+            )
+        }
+
+        val firstCounter = "1 / ${pages.size}"
+        openReaderMenu()
+        await("page counter '$firstCounter'") { nodes().any { firstCounter in it.textLabels() } }
+        pressKey(Key.Escape)
+        await("menu to close") { findClickable("目錄") == null }
+        repeat(3) { pump() }
+
+        // 1. Window-layer preview intercepts Alt+Left and invokes global back ahead of ReaderScreen.
+        var windowBackCalls = 0
+        val previewConsumed = pressWithWindowPreview(
+            key = Key.DirectionLeft,
+            alt = true,
+            onNavigateBack = {
+                windowBackCalls += 1
+                true
+            },
+        )
+        assertTrue(previewConsumed)
+        assertEquals(1, windowBackCalls)
+
+        // 2. ReaderScreen independently ignores Alt chords even when dispatched directly.
+        listOf(Key.DirectionLeft, Key.DirectionRight, Key.PageDown, Key.Escape).forEach { key ->
+            val consumed = scene.sendKeyEvent(KeyEvent(key, KeyEventType.KeyDown, isAltPressed = true))
+            scene.sendKeyEvent(KeyEvent(key, KeyEventType.KeyUp, isAltPressed = true))
+            pump()
+            assertFalse(consumed, "ReaderScreen must not consume Alt+$key")
+        }
+        repeat(10) { pump() }
+        ReadingProgressSaver.flush()
+        assertEquals(0, readerOnBackCalls, "Alt+Escape must not trigger ReaderScreen onBack")
+        assertEquals(0, repo.loadBooks().single().lastCharOffset, "Alt chords must not turn ReaderScreen pages")
+
+        // 3. Plain Right / Left arrows still turn pages normally.
+        pressKey(Key.DirectionRight)
+        awaitTextOffset(repo, pages[1].startOffset, "plain DirectionRight must advance ReaderScreen")
+        pressKey(Key.DirectionLeft)
+        awaitTextOffset(repo, 0, "plain DirectionLeft must return ReaderScreen to page 1")
+    }
+
+    @Test
+    fun `comic reader alt left navigates back without turning page`(@TempDir dir: File) = withScene(IntSize(800, 600)) {
+        val cbzFile = File(dir, "sample-back.cbz")
+        val pngBytes = ByteArrayOutputStream().use { out ->
+            ImageIO.write(BufferedImage(16, 16, BufferedImage.TYPE_INT_RGB), "png", out)
+            out.toByteArray()
+        }
+        ZipOutputStream(cbzFile.outputStream()).use { zip ->
+            listOf("001.png", "002.png", "003.png").forEach { name ->
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(pngBytes)
+                zip.closeEntry()
+            }
+        }
+        val book = BookItem(id = "cbz-back-test", title = "漫畫", format = BookFormat.CBZ, localPath = cbzFile.path)
+        var savedPage = -1
+        var readerOnBackCalls = 0
+
+        setContent {
+            UnifiedComicReaderScreen(
+                input = ComicFeedInput.LocalBook(book),
+                settings = readerSettings,
+                onUpdateSettings = {},
+                onSaveLocalProgress = { pageIdx, _ -> savedPage = pageIdx },
+                onBack = { readerOnBackCalls += 1 },
+            )
+        }
+
+        await("CBZ reader initial progress report") { savedPage == 0 }
+        // Move to page 1 first so an unguarded DirectionLeft would visibly turn back to page 0.
+        pressKey(Key.DirectionRight)
+        await("comic page advance to index 1") { savedPage == 1 }
+        repeat(5) { pump() }
+
+        // 1. Window-layer preview intercepts Alt+Left and invokes global back ahead of UnifiedComicReaderScreen.
+        var windowBackCalls = 0
+        val previewConsumed = pressWithWindowPreview(
+            key = Key.DirectionLeft,
+            alt = true,
+            onNavigateBack = {
+                windowBackCalls += 1
+                true
+            },
+        )
+        assertTrue(previewConsumed)
+        assertEquals(1, windowBackCalls)
+
+        // 2. UnifiedComicReaderScreen independently ignores Alt chords even when dispatched directly.
+        listOf(Key.DirectionLeft, Key.DirectionRight, Key.PageDown, Key.Escape, Key.Equals, Key.Minus, Key.Zero).forEach { key ->
+            val consumed = scene.sendKeyEvent(KeyEvent(key, KeyEventType.KeyDown, isAltPressed = true))
+            scene.sendKeyEvent(KeyEvent(key, KeyEventType.KeyUp, isAltPressed = true))
+            pump()
+            assertFalse(consumed, "UnifiedComicReaderScreen must not consume Alt+$key")
+        }
+        repeat(10) { pump() }
+        assertEquals(0, readerOnBackCalls, "Alt+Escape must not trigger UnifiedComicReaderScreen onBack")
+        assertEquals(1, savedPage, "Alt chords must not turn UnifiedComicReaderScreen pages")
+
+        // 3. Plain Left arrow still turns back to page index 0.
+        pressKey(Key.DirectionLeft)
+        await("comic page return to index 0") { savedPage == 0 }
+    }
+
     // ---------------------------------------------------------------- headless Compose harness
 
     private fun withScene(size: IntSize, block: SceneHarness.() -> Unit) {
@@ -587,7 +867,133 @@ class DesktopWindowChromeTest {
         failure?.let { throw it }
     }
 
-    private class SceneHarness(val size: IntSize) : AutoCloseable {
+    private fun awtTypedKeyEvent(
+        ch: Char,
+        alt: Boolean = false,
+        ctrl: Boolean = false,
+        meta: Boolean = false,
+    ): KeyEvent {
+        var mods = 0
+        if (alt) mods = mods or InputEvent.ALT_DOWN_MASK
+        if (ctrl) mods = mods or InputEvent.CTRL_DOWN_MASK
+        if (meta) mods = mods or InputEvent.META_DOWN_MASK
+        val awt = AwtKeyEvent(
+            dummyAwtSource,
+            AwtKeyEvent.KEY_TYPED,
+            System.currentTimeMillis(),
+            mods,
+            AwtKeyEvent.VK_UNDEFINED,
+            ch,
+        )
+        return KeyEvent(
+            key = Key.Unknown,
+            type = KeyEventType.Unknown,
+            codePoint = ch.code,
+            isCtrlPressed = ctrl,
+            isMetaPressed = meta,
+            isAltPressed = alt,
+            nativeEvent = awt,
+        )
+    }
+
+    private fun stripKotlinComments(source: String): String = buildString {
+        var i = 0
+        var inLineComment = false
+        var inBlockComment = false
+        var inString = false
+        var inRawString = false
+        var inChar = false
+        while (i < source.length) {
+            val c = source[i]
+            val next = if (i + 1 < source.length) source[i + 1] else '\u0000'
+            when {
+                inLineComment -> if (c == '\n') {
+                    inLineComment = false
+                    append(c)
+                }
+                inBlockComment -> if (c == '*' && next == '/') {
+                    inBlockComment = false
+                    i += 1
+                }
+                inRawString -> if (c == '"' && source.startsWith("\"\"\"", i)) {
+                    inRawString = false
+                    append("\"\"\"")
+                    i += 2
+                } else append(c)
+                inString -> {
+                    append(c)
+                    if (c == '\\' && i + 1 < source.length) {
+                        append(next)
+                        i += 1
+                    } else if (c == '"') {
+                        inString = false
+                    }
+                }
+                inChar -> {
+                    append(c)
+                    if (c == '\\' && i + 1 < source.length) {
+                        append(next)
+                        i += 1
+                    } else if (c == '\'') {
+                        inChar = false
+                    }
+                }
+                c == '/' && next == '/' -> {
+                    inLineComment = true
+                    i += 1
+                }
+                c == '/' && next == '*' -> {
+                    inBlockComment = true
+                    i += 1
+                }
+                c == '"' && source.startsWith("\"\"\"", i) -> {
+                    inRawString = true
+                    append("\"\"\"")
+                    i += 2
+                }
+                c == '"' -> {
+                    inString = true
+                    append(c)
+                }
+                c == '\'' -> {
+                    inChar = true
+                    append(c)
+                }
+                else -> append(c)
+            }
+            i += 1
+        }
+    }
+
+    private fun extractCallArguments(code: String, callName: String): String? {
+        val match = Regex("""\b${Regex.escape(callName.removeSuffix("("))}\s*\(""").find(code) ?: return null
+        val start = match.range.last + 1
+        var depth = 1
+        var i = start
+        var inString = false
+        var inChar = false
+        while (i < code.length && depth > 0) {
+            val c = code[i]
+            when {
+                inString -> {
+                    if (c == '\\' && i + 1 < code.length) i += 1
+                    else if (c == '"') inString = false
+                }
+                inChar -> {
+                    if (c == '\\' && i + 1 < code.length) i += 1
+                    else if (c == '\'') inChar = false
+                }
+                c == '"' -> inString = true
+                c == '\'' -> inChar = true
+                c == '(' -> depth += 1
+                c == ')' -> depth -= 1
+            }
+            i += 1
+        }
+        return if (depth == 0) code.substring(start, i - 1) else null
+    }
+
+    private inner class SceneHarness(val size: IntSize) : AutoCloseable {
         private val tasks = LinkedBlockingQueue<Runnable>()
         private val owners = mutableListOf<SemanticsOwner>()
         private val canvas = Canvas(ImageBitmap(size.width, size.height))
@@ -643,20 +1049,47 @@ class DesktopWindowChromeTest {
             pump()
         }
 
-        fun pressWithWindowPreview(key: Key, alt: Boolean, onOpenSystemMenu: () -> Unit): Boolean {
-            val down = KeyEvent(key, KeyEventType.KeyDown, isAltPressed = alt)
-            val consumed = if (isWindowSystemMenuShortcut(down)) {
-                onOpenSystemMenu()
-                true
-            } else {
-                scene.sendKeyEvent(down)
+        fun typeChar(ch: Char, alt: Boolean = false) {
+            val key = when (ch) {
+                'a' -> Key.A
+                'b' -> Key.B
+                'c' -> Key.C
+                'd' -> Key.D
+                ' ' -> Key.Spacebar
+                else -> Key.Unknown
             }
+            scene.sendKeyEvent(KeyEvent(key, KeyEventType.KeyDown, codePoint = ch.code, isAltPressed = alt))
+            scene.sendKeyEvent(awtTypedKeyEvent(ch, alt = alt))
+            scene.sendKeyEvent(KeyEvent(key, KeyEventType.KeyUp, codePoint = ch.code, isAltPressed = alt))
+            pump()
+        }
+
+        fun pressWithWindowPreview(
+            key: Key,
+            alt: Boolean,
+            onNavigateBack: () -> Boolean = { false },
+            onOpenSystemMenu: () -> Unit = {},
+        ): Boolean {
+            val down = KeyEvent(key, KeyEventType.KeyDown, isAltPressed = alt)
+            val consumed = handleWindowPreviewKeyEvent(down, onOpenSystemMenu, onNavigateBack) ||
+                scene.sendKeyEvent(down)
             val up = KeyEvent(key, KeyEventType.KeyUp, isAltPressed = alt)
-            if (!isWindowSystemMenuShortcut(up)) {
+            if (!handleWindowPreviewKeyEvent(up, onOpenSystemMenu, onNavigateBack)) {
                 scene.sendKeyEvent(up)
             }
             pump()
             return consumed
+        }
+
+        fun awaitTextOffset(repo: AppRepository, expectedOffset: Int, message: String) {
+            val deadline = System.nanoTime() + TIMEOUT_NS
+            var savedOffset: Int
+            do {
+                pump()
+                ReadingProgressSaver.flush()
+                savedOffset = repo.loadBooks().single().lastCharOffset
+            } while (savedOffset != expectedOffset && System.nanoTime() < deadline)
+            assertEquals(expectedOffset, savedOffset, message)
         }
 
         fun openReaderMenu() {
@@ -701,5 +1134,6 @@ class DesktopWindowChromeTest {
     private companion object {
         const val TIMEOUT_NS = 30_000_000_000L
         const val TAP_RETRY_NS = 2_000_000_000L
+        val dummyAwtSource: Component = object : Component() {}
     }
 }

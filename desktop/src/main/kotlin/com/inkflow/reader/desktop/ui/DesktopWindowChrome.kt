@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.awt.awtEventOrNull
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
@@ -56,6 +57,7 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -84,6 +86,7 @@ import java.awt.Toolkit
 import java.awt.Window as AwtWindow
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
+import java.awt.event.KeyEvent as AwtKeyEvent
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import java.awt.event.WindowStateListener
@@ -217,6 +220,49 @@ internal fun isWindowSystemMenuShortcut(event: KeyEvent): Boolean =
         event.isAltPressed &&
         !event.isCtrlPressed &&
         !event.isMetaPressed
+
+/**
+ * Returns true for the character-typed space emitted alongside Alt+Space
+ * (AWT `KEY_TYPED` with `' '` while Alt is pressed, excluding Ctrl/Meta chords).
+ * Consuming it at the window preview layer keeps focused text fields from inserting
+ * a stray space after opening the system menu.
+ */
+internal fun isWindowSystemMenuTypedSpace(event: KeyEvent): Boolean {
+    if (!event.isAltPressed || event.isCtrlPressed || event.isMetaPressed) return false
+    val awt = event.awtEventOrNull
+    return if (awt != null) {
+        awt.id == AwtKeyEvent.KEY_TYPED && awt.keyChar == ' '
+    } else {
+        event.type == KeyEventType.Unknown && event.utf16CodePoint == ' '.code
+    }
+}
+
+/** Returns true for Alt+Left (desktop back navigation shortcut), excluding Ctrl/Meta chords. */
+internal fun isWindowBackShortcut(event: KeyEvent): Boolean =
+    event.type == KeyEventType.KeyDown &&
+        event.key == Key.DirectionLeft &&
+        event.isAltPressed &&
+        !event.isCtrlPressed &&
+        !event.isMetaPressed
+
+/**
+ * Window-level preview key handler prioritizing global Alt shortcuts ahead of child screens:
+ * - Alt+Space opens the system menu on `KeyDown` and consumes the paired `KEY_TYPED` space.
+ * - Alt+Left invokes global back navigation ahead of reader key handlers.
+ */
+internal fun handleWindowPreviewKeyEvent(
+    event: KeyEvent,
+    onOpenSystemMenu: () -> Unit,
+    onNavigateBack: () -> Boolean,
+): Boolean = when {
+    isWindowSystemMenuShortcut(event) -> {
+        onOpenSystemMenu()
+        true
+    }
+    isWindowSystemMenuTypedSpace(event) -> true
+    isWindowBackShortcut(event) -> onNavigateBack()
+    else -> false
+}
 
 /** Returns true when a Spacebar press should turn a reader page (Alt+Space belongs to the window menu). */
 internal fun shouldTurnPageOnSpace(event: KeyEvent): Boolean =
