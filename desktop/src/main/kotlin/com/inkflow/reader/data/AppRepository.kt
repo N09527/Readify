@@ -115,7 +115,7 @@ class AppRepository(
 
     /** Throws if any file a sync reads and writes is unreadable. Call right after reading them. */
     private fun requireStateReadable(onlineRepo: OnlineLibraryRepository) {
-        val paused = listOf(booksJsonFile, bookmarksJsonFile, syncMetaFile).any(SafeJsonFile::isPaused)
+        val paused = listOf(booksJsonFile, bookmarksJsonFile, syncMetaFile, settingsJsonFile).any(SafeJsonFile::isPaused)
         if (paused || onlineRepo.isWritePaused) throw StoragePausedException()
     }
 
@@ -1073,6 +1073,7 @@ class AppRepository(
     /** Reads everything a sync works on in one consistent step. */
     fun readSyncSnapshot(onlineRepo: OnlineLibraryRepository): LocalSyncSnapshot = onlineRepo.withLibraryLock {
         synchronized(ioLock) {
+            loadSettings()
             LocalSyncSnapshot(
                 books = loadBooks().filter { it.format != BookFormat.ONLINE },
                 deletedBooks = loadDeletedBookTombstones(),
@@ -1088,7 +1089,7 @@ class AppRepository(
     }
 
     private fun replacementCount(onlineRepo: OnlineLibraryRepository): Int =
-        listOf(booksJsonFile, bookmarksJsonFile, syncMetaFile).sumOf(SafeJsonFile::replacementCount) +
+        listOf(booksJsonFile, bookmarksJsonFile, syncMetaFile, settingsJsonFile).sumOf(SafeJsonFile::replacementCount) +
             onlineRepo.replacementCount
 
     /**
@@ -1207,55 +1208,85 @@ class AppRepository(
 
     // ---------------- Settings ----------------
 
+    private inline fun <reified E : Enum<E>> parseOptionalEnum(obj: JSONObject, key: String, fallback: E): E {
+        val raw = obj.optString(key, "").trim()
+        if (raw.isEmpty()) return fallback
+        return runCatching { enumValueOf<E>(raw) }.getOrDefault(fallback)
+    }
+
+    private fun parseOptionalFloat(obj: JSONObject, key: String, fallback: Float): Float {
+        if (!obj.has(key) || obj.isNull(key)) return fallback
+        return runCatching { obj.optDouble(key, fallback.toDouble()) }
+            .getOrNull()
+            ?.takeIf { it.isFinite() }
+            ?.toFloat()
+            ?: fallback
+    }
+
+    private fun parseOptionalInt(obj: JSONObject, key: String, fallback: Int): Int {
+        if (!obj.has(key) || obj.isNull(key)) return fallback
+        val parsed = runCatching { obj.optDouble(key, Double.NaN) }.getOrNull()
+        if (parsed == null || !parsed.isFinite()) return fallback
+        return parsed.toInt()
+    }
+
+    private fun parseTapZones(obj: JSONObject, fallback: List<TapAction>): List<TapAction> {
+        val tapArr = obj.optJSONArray("tapZones") ?: return fallback
+        if (tapArr.length() != 9) return fallback
+        return (0 until 9).map { idx ->
+            val raw = tapArr.optString(idx, "").trim()
+            if (raw.isEmpty()) fallback[idx]
+            else runCatching { TapAction.valueOf(raw) }.getOrDefault(fallback[idx])
+        }
+    }
+
+    fun isSettingsWritePaused(): Boolean = synchronized(ioLock) {
+        SafeJsonFile.isPaused(settingsJsonFile)
+    }
+
+    fun hasSettingsFile(): Boolean = synchronized(ioLock) {
+        settingsJsonFile.isFile
+    }
+
     fun loadSettings(): ReaderSettings = synchronized(ioLock) {
-        if (!settingsJsonFile.exists()) return ReaderSettings()
-        return runCatching {
-            val obj = JSONObject(settingsJsonFile.readText(Charsets.UTF_8))
-            val tapArr = obj.optJSONArray("tapZones")
-            val tapZones = if (tapArr != null && tapArr.length() == 9) {
-                (0 until 9).map { TapAction.valueOf(tapArr.getString(it)) }
-            } else {
-                ReaderSettings.defaultVerticalTapZones()
-            }
+        SafeJsonFile.read(settingsJsonFile, ReaderSettings(), StorageHealth.reporter("閱讀設定"), { text ->
+            val obj = JSONObject(text.removePrefix("\uFEFF"))
             val savedFontPath = obj.optString("customFontPath").takeIf { path ->
                 path.isNotBlank() && File(path).exists()
             }
-            ReaderSettings(
-                writingMode = WritingMode.valueOf(obj.optString("writingMode", WritingMode.VERTICAL.name)),
+            val parsed = ReaderSettings(
+                writingMode = parseOptionalEnum(obj, "writingMode", WritingMode.VERTICAL),
                 verticalNaturalSwipe = obj.optBoolean("verticalNaturalSwipe", true),
-                dualPageMode = DualPageMode.valueOf(obj.optString("dualPageMode", DualPageMode.AUTO.name)),
+                dualPageMode = parseOptionalEnum(obj, "dualPageMode", DualPageMode.AUTO),
                 showSpineShadow = obj.optBoolean("showSpineShadow", true),
-                pageTurnAnimation = PageTurnAnimation.valueOf(obj.optString("pageTurnAnimation", PageTurnAnimation.SIMULATION.name)),
+                pageTurnAnimation = parseOptionalEnum(obj, "pageTurnAnimation", PageTurnAnimation.SIMULATION),
                 eInkMode = obj.optBoolean("eInkMode", false),
-                appThemeMode = runCatching {
-                    AppThemeMode.valueOf(obj.optString("appThemeMode", AppThemeMode.SYSTEM.name))
-                }.getOrDefault(AppThemeMode.SYSTEM),
-                theme = runCatching {
-                    ReaderTheme.valueOf(obj.optString("theme", ReaderTheme.SYSTEM.name))
-                }.getOrDefault(ReaderTheme.SYSTEM),
-                fontSizeSp = obj.optDouble("fontSizeSp", 20.0).toFloat(),
+                appThemeMode = parseOptionalEnum(obj, "appThemeMode", AppThemeMode.SYSTEM),
+                theme = parseOptionalEnum(obj, "theme", ReaderTheme.SYSTEM),
+                fontSizeSp = parseOptionalFloat(obj, "fontSizeSp", 20f),
                 fontBold = obj.optBoolean("fontBold", false),
-                letterSpacingEm = obj.optDouble("letterSpacingEm", 0.04).toFloat(),
-                lineSpacingMultiplier = obj.optDouble("lineSpacingMultiplier", 1.65).toFloat(),
-                paragraphSpacingEm = obj.optDouble("paragraphSpacingEm", 0.45).toFloat(),
-                paragraphIndentChars = obj.optInt("paragraphIndentChars", 2).coerceIn(0, 6),
-                marginHorizontalDp = obj.optDouble("marginHorizontalDp", 24.0).toFloat(),
-                marginVerticalDp = obj.optDouble("marginVerticalDp", 24.0).toFloat(),
+                letterSpacingEm = parseOptionalFloat(obj, "letterSpacingEm", 0.04f),
+                lineSpacingMultiplier = parseOptionalFloat(obj, "lineSpacingMultiplier", 1.65f),
+                paragraphSpacingEm = parseOptionalFloat(obj, "paragraphSpacingEm", 0.45f),
+                paragraphIndentChars = parseOptionalInt(obj, "paragraphIndentChars", 2).coerceIn(0, 6),
+                marginHorizontalDp = parseOptionalFloat(obj, "marginHorizontalDp", 24f),
+                marginVerticalDp = parseOptionalFloat(obj, "marginVerticalDp", 24f),
                 customFontPath = savedFontPath,
                 customFontName = obj.optString("customFontName").takeIf { it.isNotBlank() && savedFontPath != null },
                 customFontFolderUri = obj.optString("customFontFolderUri").takeIf { it.isNotBlank() },
-                chineseConvertMode = ChineseConvertMode.valueOf(obj.optString("chineseConvertMode", ChineseConvertMode.ORIGINAL.name)),
+                chineseConvertMode = parseOptionalEnum(obj, "chineseConvertMode", ChineseConvertMode.ORIGINAL),
                 volumeKeyPageTurn = obj.optBoolean("volumeKeyPageTurn", true),
                 comicRtl = obj.optBoolean("comicRtl", true),
                 pdfAutoCrop = obj.optBoolean("pdfAutoCrop", false),
                 pdfReflowMode = obj.optBoolean("pdfReflowMode", false),
                 pdfNightInvert = obj.optBoolean("pdfNightInvert", false),
-                shelfSortField = runCatching { ShelfSortField.valueOf(obj.optString("shelfSortField", ShelfSortField.ADDED_TIME.name)) }.getOrDefault(ShelfSortField.ADDED_TIME),
+                shelfSortField = parseOptionalEnum(obj, "shelfSortField", ShelfSortField.ADDED_TIME),
                 shelfSortAscending = obj.optBoolean("shelfSortAscending", false),
-                shelfCoverSize = runCatching { ShelfCoverSize.valueOf(obj.optString("shelfCoverSize", ShelfCoverSize.STANDARD.name)) }.getOrDefault(ShelfCoverSize.STANDARD),
-                tapZones = tapZones
+                shelfCoverSize = parseOptionalEnum(obj, "shelfCoverSize", ShelfCoverSize.STANDARD),
+                tapZones = parseTapZones(obj, ReaderSettings.defaultVerticalTapZones())
             )
-        }.getOrDefault(ReaderSettings())
+            SafeJsonFile.Parsed(parsed)
+        })
     }
 
     fun saveSettings(settings: ReaderSettings) {
@@ -1263,6 +1294,7 @@ class AppRepository(
     }
 
     fun saveSettingsWithTimestamp(settings: ReaderSettings, timestampMs: Long) = synchronized(ioLock) {
+        if (SafeJsonFile.isPaused(settingsJsonFile)) return
         val obj = serializePortableSettings(settings).apply {
             put("customFontPath", settings.customFontPath ?: "")
             put("customFontName", settings.customFontName ?: "")
@@ -1308,38 +1340,33 @@ class AppRepository(
 
     fun applySyncedSettingsJson(local: ReaderSettings, obj: JSONObject): ReaderSettings {
         return runCatching {
-            val tapArr = obj.optJSONArray("tapZones")
-            val tapZones = if (tapArr != null && tapArr.length() == 9) {
-                (0 until 9).map { TapAction.valueOf(tapArr.getString(it)) }
-            } else local.tapZones
-
             local.copy(
-                writingMode = runCatching { WritingMode.valueOf(obj.optString("writingMode")) }.getOrDefault(local.writingMode),
+                writingMode = parseOptionalEnum(obj, "writingMode", local.writingMode),
                 verticalNaturalSwipe = obj.optBoolean("verticalNaturalSwipe", local.verticalNaturalSwipe),
-                dualPageMode = runCatching { DualPageMode.valueOf(obj.optString("dualPageMode")) }.getOrDefault(local.dualPageMode),
+                dualPageMode = parseOptionalEnum(obj, "dualPageMode", local.dualPageMode),
                 showSpineShadow = obj.optBoolean("showSpineShadow", local.showSpineShadow),
-                pageTurnAnimation = runCatching { PageTurnAnimation.valueOf(obj.optString("pageTurnAnimation")) }.getOrDefault(local.pageTurnAnimation),
+                pageTurnAnimation = parseOptionalEnum(obj, "pageTurnAnimation", local.pageTurnAnimation),
                 eInkMode = obj.optBoolean("eInkMode", local.eInkMode),
-                appThemeMode = runCatching { AppThemeMode.valueOf(obj.optString("appThemeMode")) }.getOrDefault(local.appThemeMode),
-                theme = runCatching { ReaderTheme.valueOf(obj.optString("theme")) }.getOrDefault(local.theme),
-                fontSizeSp = obj.optDouble("fontSizeSp", local.fontSizeSp.toDouble()).toFloat(),
+                appThemeMode = parseOptionalEnum(obj, "appThemeMode", local.appThemeMode),
+                theme = parseOptionalEnum(obj, "theme", local.theme),
+                fontSizeSp = parseOptionalFloat(obj, "fontSizeSp", local.fontSizeSp),
                 fontBold = obj.optBoolean("fontBold", local.fontBold),
-                letterSpacingEm = obj.optDouble("letterSpacingEm", local.letterSpacingEm.toDouble()).toFloat(),
-                lineSpacingMultiplier = obj.optDouble("lineSpacingMultiplier", local.lineSpacingMultiplier.toDouble()).toFloat(),
-                paragraphSpacingEm = obj.optDouble("paragraphSpacingEm", local.paragraphSpacingEm.toDouble()).toFloat(),
-                paragraphIndentChars = obj.optInt("paragraphIndentChars", local.paragraphIndentChars).coerceIn(0, 6),
-                marginHorizontalDp = obj.optDouble("marginHorizontalDp", local.marginHorizontalDp.toDouble()).toFloat(),
-                marginVerticalDp = obj.optDouble("marginVerticalDp", local.marginVerticalDp.toDouble()).toFloat(),
-                chineseConvertMode = runCatching { ChineseConvertMode.valueOf(obj.optString("chineseConvertMode")) }.getOrDefault(local.chineseConvertMode),
+                letterSpacingEm = parseOptionalFloat(obj, "letterSpacingEm", local.letterSpacingEm),
+                lineSpacingMultiplier = parseOptionalFloat(obj, "lineSpacingMultiplier", local.lineSpacingMultiplier),
+                paragraphSpacingEm = parseOptionalFloat(obj, "paragraphSpacingEm", local.paragraphSpacingEm),
+                paragraphIndentChars = parseOptionalInt(obj, "paragraphIndentChars", local.paragraphIndentChars).coerceIn(0, 6),
+                marginHorizontalDp = parseOptionalFloat(obj, "marginHorizontalDp", local.marginHorizontalDp),
+                marginVerticalDp = parseOptionalFloat(obj, "marginVerticalDp", local.marginVerticalDp),
+                chineseConvertMode = parseOptionalEnum(obj, "chineseConvertMode", local.chineseConvertMode),
                 volumeKeyPageTurn = obj.optBoolean("volumeKeyPageTurn", local.volumeKeyPageTurn),
                 comicRtl = obj.optBoolean("comicRtl", local.comicRtl),
                 pdfAutoCrop = obj.optBoolean("pdfAutoCrop", local.pdfAutoCrop),
                 pdfReflowMode = obj.optBoolean("pdfReflowMode", local.pdfReflowMode),
                 pdfNightInvert = obj.optBoolean("pdfNightInvert", local.pdfNightInvert),
-                shelfSortField = runCatching { ShelfSortField.valueOf(obj.optString("shelfSortField")) }.getOrDefault(local.shelfSortField),
+                shelfSortField = parseOptionalEnum(obj, "shelfSortField", local.shelfSortField),
                 shelfSortAscending = obj.optBoolean("shelfSortAscending", local.shelfSortAscending),
-                shelfCoverSize = runCatching { ShelfCoverSize.valueOf(obj.optString("shelfCoverSize")) }.getOrDefault(local.shelfCoverSize),
-                tapZones = tapZones
+                shelfCoverSize = parseOptionalEnum(obj, "shelfCoverSize", local.shelfCoverSize),
+                tapZones = parseTapZones(obj, local.tapZones)
             )
         }.getOrDefault(local)
     }
@@ -1454,6 +1481,8 @@ class AppRepository(
         }
 
         val currentLocalSettings = loadSettings()
+        if (syncEnabled && SafeJsonFile.isPaused(settingsJsonFile)) throw StoragePausedException()
+        val hasLocalSettingsFile = settingsJsonFile.isFile
         val currentLocalUpdatedAt = loadSettingsUpdatedAtMs()
         if (!syncEnabled) {
             val outObj = JSONObject().apply {
@@ -1478,15 +1507,15 @@ class AppRepository(
         if (exactRemote != null && exactRemote.optJSONObject("settings") != null) {
             val remoteTs = exactRemote.optLong("updatedAtMs", 0L)
             val remoteSettingsObj = exactRemote.getJSONObject("settings")
-            if (remoteTs > currentLocalUpdatedAt) {
+            if (remoteTs > currentLocalUpdatedAt || !hasLocalSettingsFile) {
                 effectiveSettings = applySyncedSettingsJson(currentLocalSettings, remoteSettingsObj)
-                effectiveUpdatedAt = remoteTs
+                effectiveUpdatedAt = maxOf(remoteTs, currentLocalUpdatedAt).takeIf { it > 0L } ?: System.currentTimeMillis()
                 saveSettingsWithTimestamp(effectiveSettings, effectiveUpdatedAt)
                 appliedFromRemote = true
             } else if (effectiveUpdatedAt <= 0L) {
                 effectiveUpdatedAt = maxOf(remoteTs, System.currentTimeMillis())
             }
-        } else if (currentLocalUpdatedAt == 0L) {
+        } else if (currentLocalUpdatedAt == 0L && !hasLocalSettingsFile) {
             val candidates = mutableListOf<JSONObject>()
             remoteProfiles.keys().forEach { k ->
                 remoteProfiles.optJSONObject(k)?.let { obj ->
@@ -1520,6 +1549,9 @@ class AppRepository(
             } else {
                 effectiveUpdatedAt = System.currentTimeMillis()
             }
+        } else if (currentLocalUpdatedAt == 0L) {
+            // Preserve existing local reader_settings.json when only its timestamp metadata is missing.
+            effectiveUpdatedAt = System.currentTimeMillis()
         }
 
         val myTimestamp = if (effectiveUpdatedAt > 0L) effectiveUpdatedAt else System.currentTimeMillis()

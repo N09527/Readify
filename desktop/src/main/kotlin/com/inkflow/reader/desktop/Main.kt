@@ -97,16 +97,12 @@ fun main(args: Array<String>) {
         var books by remember { mutableStateOf(repository.loadBooks()) }
         var savedFolders by remember { mutableStateOf(repository.loadSavedFolders()) }
         var currentBookshelfFolder by remember { mutableStateOf("") }
-        var settings by remember {
-            val loaded = repository.loadSettings()
-            val normalized = if (loaded.dualPageMode != DualPageMode.AUTO) {
-                val existingTs = repository.loadSettingsUpdatedAtMs()
-                loaded.copy(dualPageMode = DualPageMode.AUTO).also {
-                    repository.saveSettingsWithTimestamp(it, existingTs)
-                }
-            } else loaded
-            mutableStateOf(normalized)
+        val settingsHolder = remember {
+            DesktopSettingsHolder(repository) {
+                syncCoordinator.scheduleSettingsAutoSync()
+            }
         }
+        var settings by remember { mutableStateOf(settingsHolder.settings) }
         var lastWindowLandscape by remember { mutableStateOf<Boolean?>(null) }
         LaunchedEffect(windowState.size.width, windowState.size.height) {
             val w = windowState.size.width.value
@@ -117,9 +113,7 @@ fun main(args: Array<String>) {
                 if (prev != null && prev != nowLandscape) {
                     lastWindowLandscape = nowLandscape
                     if (settings.dualPageMode != DualPageMode.AUTO) {
-                        val reset = settings.copy(dualPageMode = DualPageMode.AUTO)
-                        settings = reset
-                        repository.saveSettingsWithTimestamp(reset, repository.loadSettingsUpdatedAtMs())
+                        settings = settingsHolder.saveDualPageModeResetKeepTimestamp()
                     }
                 } else if (prev == null) {
                     lastWindowLandscape = nowLandscape
@@ -178,9 +172,7 @@ fun main(args: Array<String>) {
             if (bgSyncState.lastCompletedVersion != observedSyncCompletion) {
                 observedSyncCompletion = bgSyncState.lastCompletedVersion
                 reloadShelfState()
-                if (bgSyncState.lastSettingsUpdatedFromRemote) {
-                    settings = repository.loadSettings()
-                }
+                settings = settingsHolder.onSyncCompleted(bgSyncState.lastSettingsUpdatedFromRemote)
                 activeOnlineWork?.let { cur ->
                     onlineRepository.getWork(cur.workKey)?.let { refreshed ->
                         activeOnlineWork = refreshed
@@ -201,10 +193,8 @@ fun main(args: Array<String>) {
         }
 
         fun updateAndSaveSettings(next: ReaderSettings) {
-            if (next == settings) return
-            settings = next
-            repository.saveSettings(next)
-            syncCoordinator.scheduleSettingsAutoSync()
+            settingsHolder.updateAndSave(next)
+            settings = settingsHolder.settings
         }
 
         fun formatBatchSummary(prefix: String, res: BatchImportResult): String {
@@ -303,7 +293,7 @@ fun main(args: Array<String>) {
                     statusBanner = "正在同步最新雲端進度…"
                     syncManager.syncNow(syncCfg, syncBookFilesOverride = false, onConfigUpdated = {}, onProgress = {})
                     reloadShelfState()
-                    settings = repository.loadSettings()
+                    settings = settingsHolder.reload()
                     refreshedBook = repository.loadBooks().find { it.id == target.id } ?: target
                     statusBanner = null
                 }
@@ -375,7 +365,7 @@ fun main(args: Array<String>) {
                         OAuthPkceHelper.cancelActiveSession()
                         showCloudSync = false
                         reloadShelfState()
-                        settings = repository.loadSettings()
+                        settings = settingsHolder.reload()
                         refreshOpenReadersFromDisk()
                     }
                     true
@@ -421,7 +411,7 @@ fun main(args: Array<String>) {
                     resolveDesktopBackTargetOnRoot(topTab)?.let { target ->
                         topTab = target
                         reloadShelfState()
-                        settings = repository.loadSettings()
+                        settings = settingsHolder.reload()
                     }
                     true
                 }
@@ -695,7 +685,7 @@ fun main(args: Array<String>) {
                                 },
                                 onBack = {
                                     reloadShelfState()
-                                    settings = repository.loadSettings()
+                                    settings = settingsHolder.reload()
                                     studySubPage = StudySubPage.Home
                                     if (isOverlay) {
                                         showCloudSync = false
@@ -706,7 +696,7 @@ fun main(args: Array<String>) {
                                 },
                                 onDataRestoredOrSynced = {
                                     reloadShelfState()
-                                    settings = repository.loadSettings()
+                                    settings = settingsHolder.reload()
                                 },
                                 subPage = studySubPage,
                                 onSubPageChange = { studySubPage = it },
@@ -1044,5 +1034,83 @@ fun main(args: Array<String>) {
             }
             }
         }
+    }
+}
+
+/**
+ * Tracks whether the UI's in-memory settings were loaded while reader_settings.json was paused or absent,
+ * so a later recovery or cloud restore reloads disk state instead of letting stale defaults overwrite it.
+ */
+internal class DesktopSettingsHolder(
+    private val repository: AppRepository,
+    private val onSettingsSaved: () -> Unit = {},
+) {
+    var settings: ReaderSettings
+        private set
+    var loadedWhilePaused: Boolean
+        private set
+    var loadedWithoutFile: Boolean
+        private set
+
+    init {
+        val loaded = repository.loadSettings()
+        loadedWhilePaused = repository.isSettingsWritePaused()
+        loadedWithoutFile = !repository.hasSettingsFile()
+        settings = if (!loadedWhilePaused && loaded.dualPageMode != DualPageMode.AUTO) {
+            val existingTs = repository.loadSettingsUpdatedAtMs()
+            loaded.copy(dualPageMode = DualPageMode.AUTO).also {
+                repository.saveSettingsWithTimestamp(it, existingTs)
+            }
+        } else loaded
+    }
+
+    fun reload(): ReaderSettings {
+        val fresh = repository.loadSettings()
+        val pausedNow = repository.isSettingsWritePaused()
+        if (!pausedNow) {
+            settings = fresh
+        }
+        loadedWhilePaused = pausedNow
+        loadedWithoutFile = !repository.hasSettingsFile()
+        return settings
+    }
+
+    fun onSyncCompleted(updatedFromRemote: Boolean): ReaderSettings {
+        if (updatedFromRemote ||
+            loadedWhilePaused ||
+            repository.isSettingsWritePaused() ||
+            (loadedWithoutFile && repository.hasSettingsFile())
+        ) {
+            reload()
+        }
+        return settings
+    }
+
+    fun updateAndSave(next: ReaderSettings): Boolean {
+        if (next == settings) return false
+        if (loadedWhilePaused ||
+            repository.isSettingsWritePaused() ||
+            (loadedWithoutFile && repository.hasSettingsFile())
+        ) {
+            reload()
+            return false
+        }
+        settings = next
+        repository.saveSettings(next)
+        loadedWithoutFile = !repository.hasSettingsFile()
+        onSettingsSaved()
+        return true
+    }
+
+    fun saveDualPageModeResetKeepTimestamp(): ReaderSettings {
+        if (settings.dualPageMode == DualPageMode.AUTO) return settings
+        if (loadedWhilePaused || repository.isSettingsWritePaused()) {
+            return reload()
+        }
+        val reset = settings.copy(dualPageMode = DualPageMode.AUTO)
+        settings = reset
+        repository.saveSettingsWithTimestamp(reset, repository.loadSettingsUpdatedAtMs())
+        loadedWithoutFile = !repository.hasSettingsFile()
+        return settings
     }
 }
