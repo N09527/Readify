@@ -14,6 +14,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.animation.PathInterpolator
 import com.inkflow.reader.model.*
+import com.inkflow.reader.ui.theme.PaperTexture
 import kotlin.math.*
 
 data class VisualSpreadBitmaps(
@@ -316,13 +317,20 @@ class VisualPageCanvasView(context: Context) : View(context) {
         val density = resources.displayMetrics.density
         val darkCanvas = isCanvasDark()
 
-        val bgColor = when {
-            settings.eInkMode -> Color.WHITE
-            invertColors -> Color.parseColor("#121212")
-            darkCanvas -> Color.parseColor("#14171A")
-            else -> Color.parseColor("#F4F5F7")
+        val resolvedTheme = settings.resolveReaderTheme(isSystemDark())
+        val isPaperCanvas = !settings.eInkMode && !invertColors && resolvedTheme == ReaderTheme.PAPER
+        if (isPaperCanvas) {
+            PaperTexture.ensureLoaded(context)
+            PaperTexture.drawCanvasBackground(canvas, width.toFloat(), height.toFloat(), resolvedTheme)
+        } else {
+            val bgColor = when {
+                settings.eInkMode -> Color.WHITE
+                invertColors -> Color.parseColor("#121212")
+                darkCanvas -> Color.parseColor("#14171A")
+                else -> Color.parseColor("#F4F5F7")
+            }
+            canvas.drawColor(bgColor)
         }
-        canvas.drawColor(bgColor)
         imagePaint.colorFilter = if (invertColors) invertFilter else null
 
         if (spread == null || (spread.firstBitmap == null && spread.secondBitmap == null)) {
@@ -330,6 +338,7 @@ class VisualPageCanvasView(context: Context) : View(context) {
                 color = when {
                     settings.eInkMode -> Color.BLACK
                     darkCanvas -> Color.LTGRAY
+                    isPaperCanvas -> resolvedTheme.subTextColor
                     else -> Color.parseColor("#4B5563")
                 }
                 textSize = 15f * resources.displayMetrics.scaledDensity

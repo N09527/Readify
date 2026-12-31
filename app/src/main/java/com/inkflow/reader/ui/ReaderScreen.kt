@@ -135,6 +135,7 @@ import com.inkflow.reader.ui.theme.LocalEInkMode
 import com.inkflow.reader.ui.theme.ReadifyProgressIndicator
 import com.inkflow.reader.ui.theme.ReadifyReaderTheme
 import com.inkflow.reader.ui.theme.TapZoneGridEditor
+import com.inkflow.reader.ui.theme.readerThemeBackground
 import java.io.File
 import java.util.UUID
 import kotlin.math.roundToInt
@@ -656,7 +657,7 @@ fun ReaderScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(resolvedReaderTheme.bgColor)),
+                        .readerThemeBackground(resolvedReaderTheme),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (showLoadingOverlay) {
@@ -1905,6 +1906,7 @@ internal fun ReaderThemeSwatchSelector(
                 ReaderTheme.SYSTEM -> if (systemDark) Color(0xFF181C1E) to Color(0xFFE3E6E5) else Color(0xFFFAF8F5) to Color(0xFF1B1F1E)
                 ReaderTheme.DAY -> Color(0xFFFAF8F5) to Color(0xFF1B1F1E)
                 ReaderTheme.SEPIA -> Color(0xFFF5EFE0) to Color(0xFF3B2F23)
+                ReaderTheme.PAPER -> Color(ReaderTheme.PAPER.bgColor) to Color(ReaderTheme.PAPER.textColor)
                 ReaderTheme.NIGHT -> Color(0xFF181C1E) to Color(0xFFE3E6E5)
                 ReaderTheme.EINK -> Color(0xFFFFFFFF) to Color(0xFF000000)
             }
@@ -1912,6 +1914,7 @@ internal fun ReaderThemeSwatchSelector(
                 ReaderTheme.SYSTEM -> "跟隨系統"
                 ReaderTheme.DAY -> "淺色宣紙"
                 ReaderTheme.SEPIA -> "護眼米黃"
+                ReaderTheme.PAPER -> "紙質底稿"
                 ReaderTheme.NIGHT -> "深色玄墨"
                 ReaderTheme.EINK -> "電子紙"
             }
@@ -1934,46 +1937,56 @@ internal fun ReaderThemeSwatchSelector(
                     },
                 ),
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clip(CircleShape)
-                            .then(
-                                if (eInkMode) {
-                                    Modifier.border(1.dp, swatchFg, CircleShape)
-                                } else {
-                                    Modifier.background(swatchFg.copy(alpha = 0.12f))
-                                }
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (isSelected) {
-                            Icon(
-                                Icons.Default.Check,
-                                contentDescription = null,
-                                tint = swatchFg,
-                                modifier = Modifier.size(13.dp),
-                            )
-                        } else {
-                            Text(
-                                text = "文",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Serif),
-                                fontWeight = FontWeight.Bold,
-                                color = swatchFg,
-                            )
-                        }
+                Box {
+                    if (theme == ReaderTheme.PAPER) {
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .clip(RoundedCornerShape(10.dp))
+                                .readerThemeBackground(ReaderTheme.PAPER)
+                        )
                     }
-                    Text(
-                        text = shortLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        color = swatchFg,
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .then(
+                                    if (eInkMode) {
+                                        Modifier.border(1.dp, swatchFg, CircleShape)
+                                    } else {
+                                        Modifier.background(swatchFg.copy(alpha = 0.12f))
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isSelected) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = swatchFg,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            } else {
+                                Text(
+                                    text = "文",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Serif),
+                                    fontWeight = FontWeight.Bold,
+                                    color = swatchFg,
+                                )
+                            }
+                        }
+                        Text(
+                            text = shortLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = swatchFg,
+                        )
+                    }
                 }
             }
         }

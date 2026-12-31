@@ -13,6 +13,7 @@ import android.view.ViewConfiguration
 import android.view.animation.PathInterpolator
 import com.inkflow.reader.data.FontManager
 import com.inkflow.reader.model.*
+import com.inkflow.reader.ui.theme.PaperTexture
 import kotlin.math.*
 
 data class SpreadSnapshot(
@@ -277,6 +278,10 @@ class ReaderCanvasView(context: Context) : View(context) {
             SpineFlipGeometry.computeGutterSpineX(metrics.leftRect.right, metrics.rightRect.left)
         } else {
             width / 2f
+        }
+        val resolvedTheme = settings.resolveReaderTheme(isSystemDark())
+        if (resolvedTheme == ReaderTheme.PAPER) {
+            PaperTexture.ensureLoaded(context)
         }
         val c = Canvas(bmp)
         SpreadRenderer.drawSpread(
