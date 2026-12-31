@@ -115,7 +115,7 @@ class AppRepository(
 
     /** Throws if any file a sync reads and writes is unreadable. Call right after reading them. */
     private fun requireStateReadable(onlineRepo: OnlineLibraryRepository) {
-        val paused = listOf(booksJsonFile, bookmarksJsonFile, syncMetaFile).any(SafeJsonFile::isPaused)
+        val paused = listOf(booksJsonFile, bookmarksJsonFile, syncMetaFile, settingsJsonFile).any(SafeJsonFile::isPaused)
         if (paused || onlineRepo.isWritePaused) throw StoragePausedException()
     }
 
@@ -1073,6 +1073,7 @@ class AppRepository(
     /** Reads everything a sync works on in one consistent step. */
     fun readSyncSnapshot(onlineRepo: OnlineLibraryRepository): LocalSyncSnapshot = onlineRepo.withLibraryLock {
         synchronized(ioLock) {
+            loadSettings()
             LocalSyncSnapshot(
                 books = loadBooks().filter { it.format != BookFormat.ONLINE },
                 deletedBooks = loadDeletedBookTombstones(),
@@ -1088,7 +1089,7 @@ class AppRepository(
     }
 
     private fun replacementCount(onlineRepo: OnlineLibraryRepository): Int =
-        listOf(booksJsonFile, bookmarksJsonFile, syncMetaFile).sumOf(SafeJsonFile::replacementCount) +
+        listOf(booksJsonFile, bookmarksJsonFile, syncMetaFile, settingsJsonFile).sumOf(SafeJsonFile::replacementCount) +
             onlineRepo.replacementCount
 
     /**
@@ -1237,6 +1238,14 @@ class AppRepository(
             if (raw.isEmpty()) fallback[idx]
             else runCatching { TapAction.valueOf(raw) }.getOrDefault(fallback[idx])
         }
+    }
+
+    fun isSettingsWritePaused(): Boolean = synchronized(ioLock) {
+        SafeJsonFile.isPaused(settingsJsonFile)
+    }
+
+    fun hasSettingsFile(): Boolean = synchronized(ioLock) {
+        settingsJsonFile.isFile
     }
 
     fun loadSettings(): ReaderSettings = synchronized(ioLock) {
@@ -1472,7 +1481,8 @@ class AppRepository(
         }
 
         val currentLocalSettings = loadSettings()
-        val hasLocalSettingsFile = settingsJsonFile.exists()
+        if (syncEnabled && SafeJsonFile.isPaused(settingsJsonFile)) throw StoragePausedException()
+        val hasLocalSettingsFile = settingsJsonFile.isFile
         val currentLocalUpdatedAt = loadSettingsUpdatedAtMs()
         if (!syncEnabled) {
             val outObj = JSONObject().apply {
@@ -1497,9 +1507,9 @@ class AppRepository(
         if (exactRemote != null && exactRemote.optJSONObject("settings") != null) {
             val remoteTs = exactRemote.optLong("updatedAtMs", 0L)
             val remoteSettingsObj = exactRemote.getJSONObject("settings")
-            if (remoteTs > currentLocalUpdatedAt) {
+            if (remoteTs > currentLocalUpdatedAt || !hasLocalSettingsFile) {
                 effectiveSettings = applySyncedSettingsJson(currentLocalSettings, remoteSettingsObj)
-                effectiveUpdatedAt = remoteTs
+                effectiveUpdatedAt = maxOf(remoteTs, currentLocalUpdatedAt).takeIf { it > 0L } ?: System.currentTimeMillis()
                 saveSettingsWithTimestamp(effectiveSettings, effectiveUpdatedAt)
                 appliedFromRemote = true
             } else if (effectiveUpdatedAt <= 0L) {

@@ -1,8 +1,13 @@
 package com.inkflow.reader
 
+import com.inkflow.reader.SyncOverwriteWindowTests.Device
+import com.inkflow.reader.SyncOverwriteWindowTests.FakeCloud
 import com.inkflow.reader.data.AppRepository
 import com.inkflow.reader.data.SafeJsonFile
+import com.inkflow.reader.data.StoragePausedException
+import com.inkflow.reader.desktop.DesktopSettingsHolder
 import com.inkflow.reader.model.*
+import com.inkflow.reader.sync.SyncCommitAbortedException
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.jupiter.api.Assertions.*
@@ -251,5 +256,277 @@ class DesktopSettingsPersistenceTests {
         val freshMerge = freshRepo.resolveAndMergeDeviceSettingsProfiles(cloudJson, syncEnabled = true)
         assertTrue(freshMerge.appliedFromRemote)
         assertEquals(15f, freshRepo.loadSettings().fontSizeSp, 0.01f)
+    }
+
+    private fun whileUnreadable(file: File, block: () -> Unit) {
+        val aside = File(file.path + ".aside")
+        assertTrue(file.renameTo(aside))
+        File(file, "occupied").mkdirs()
+        try {
+            block()
+        } finally {
+            file.deleteRecursively()
+            assertTrue(aside.renameTo(file))
+        }
+    }
+
+    // ---------------- Finding 1: pause lifted after unreadable startup ----------------
+
+    @Test
+    fun `settings holder reloads recovered settings after sync lifts pause instead of overwriting disk with defaults`() {
+        val repo = newRepo("finding1_sync_reload")
+        val original = ReaderSettings(
+            fontSizeSp = 29f,
+            marginHorizontalDp = 50f,
+            theme = ReaderTheme.SEPIA,
+            verticalNaturalSwipe = true,
+        )
+        repo.saveSettings(original)
+        val settingsFile = File(tempDir, "finding1_sync_reload/reader_settings.json")
+
+        lateinit var holder: DesktopSettingsHolder
+        whileUnreadable(settingsFile) {
+            holder = DesktopSettingsHolder(repo)
+            assertTrue(holder.loadedWhilePaused)
+            assertEquals(ReaderSettings(), holder.settings)
+        }
+
+        // Background sync reads reader_settings.json successfully and lifts PAUSED,
+        // without reporting that settings came from the cloud (updatedFromRemote = false).
+        val syncedRead = repo.loadSettings()
+        assertEquals(29f, syncedRead.fontSizeSp, 0.01f)
+        assertFalse(repo.isSettingsWritePaused())
+
+        holder.onSyncCompleted(updatedFromRemote = false)
+        assertFalse(holder.loadedWhilePaused)
+        assertEquals(29f, holder.settings.fontSizeSp, 0.01f)
+        assertEquals(50f, holder.settings.marginHorizontalDp, 0.01f)
+        assertEquals(ReaderTheme.SEPIA, holder.settings.theme)
+
+        assertTrue(holder.updateAndSave(holder.settings.copy(verticalNaturalSwipe = false)))
+        val after = repo.loadSettings()
+        assertEquals(29f, after.fontSizeSp, 0.01f)
+        assertEquals(50f, after.marginHorizontalDp, 0.01f)
+        assertEquals(ReaderTheme.SEPIA, after.theme)
+        assertFalse(after.verticalNaturalSwipe)
+    }
+
+    @Test
+    fun `settings holder refuses to save stale defaults when user edits after pause lifts before sync callback`() {
+        val repo = newRepo("finding1_edit_guard")
+        val original = ReaderSettings(
+            fontSizeSp = 29f,
+            marginHorizontalDp = 50f,
+            theme = ReaderTheme.SEPIA,
+        )
+        repo.saveSettings(original)
+        val settingsFile = File(tempDir, "finding1_edit_guard/reader_settings.json")
+        val originalDiskJson = settingsFile.readText(Charsets.UTF_8)
+
+        lateinit var holder: DesktopSettingsHolder
+        whileUnreadable(settingsFile) {
+            holder = DesktopSettingsHolder(repo)
+            assertTrue(holder.loadedWhilePaused)
+        }
+
+        // Pause is lifted by another caller (e.g. CloudSyncManager) before onSyncCompleted runs.
+        repo.loadSettings()
+        assertFalse(repo.isSettingsWritePaused())
+
+        // User edits a single setting on the stale default state; save must be rejected and real settings reloaded.
+        val saved = holder.updateAndSave(holder.settings.copy(fontSizeSp = 22f))
+        assertFalse(saved)
+        assertFalse(holder.loadedWhilePaused)
+        assertEquals(originalDiskJson, settingsFile.readText(Charsets.UTF_8))
+        assertEquals(29f, holder.settings.fontSizeSp, 0.01f)
+        assertEquals(50f, holder.settings.marginHorizontalDp, 0.01f)
+        assertEquals(ReaderTheme.SEPIA, holder.settings.theme)
+    }
+
+    @Test
+    fun `settings holder keeps good in-memory settings across mid-session transient pause`() {
+        val repo = newRepo("finding1_mid_session")
+        val original = ReaderSettings(
+            fontSizeSp = 29f,
+            marginHorizontalDp = 50f,
+            theme = ReaderTheme.SEPIA,
+        )
+        repo.saveSettings(original)
+        val holder = DesktopSettingsHolder(repo)
+        val settingsFile = File(tempDir, "finding1_mid_session/reader_settings.json")
+
+        whileUnreadable(settingsFile) {
+            // Simulate sync attempting to read the unreadable file (marking it PAUSED).
+            repo.loadSettings()
+            assertTrue(repo.isSettingsWritePaused())
+            holder.onSyncCompleted(updatedFromRemote = false)
+            assertTrue(holder.loadedWhilePaused)
+            assertEquals(29f, holder.settings.fontSizeSp, 0.01f)
+            assertFalse(holder.updateAndSave(holder.settings.copy(fontSizeSp = 31f)))
+        }
+
+        holder.onSyncCompleted(updatedFromRemote = false)
+        assertFalse(holder.loadedWhilePaused)
+        assertTrue(holder.updateAndSave(holder.settings.copy(fontSizeSp = 31f)))
+        assertEquals(31f, repo.loadSettings().fontSizeSp, 0.01f)
+    }
+
+    @Test
+    fun `settings holder reloads cloud-restored file after corrupt settings with no backup even when timestamp stays equal`() {
+        val cloud = FakeCloud(File(tempDir, "finding1_lost_cloud").apply { mkdirs() })
+        val device = Device(tempDir, "finding1_lost_pc", cloud)
+        val original = ReaderSettings(fontSizeSp = 29f, marginHorizontalDp = 50f, theme = ReaderTheme.SEPIA)
+        device.repo.saveSettings(original)
+        device.sync()
+
+        // Corrupt without any backup, so startup loadSettings() moves the file aside (Status.LOST, no file on disk).
+        device.dataDir.listFiles { f -> f.name.startsWith("reader_settings.json.bak") }!!.forEach { it.delete() }
+        File(device.dataDir, "reader_settings.json").writeText("{ broken", Charsets.UTF_8)
+
+        val holder = DesktopSettingsHolder(device.repo)
+        assertTrue(holder.loadedWithoutFile)
+        assertFalse(holder.loadedWhilePaused)
+        assertEquals(ReaderSettings(), holder.settings)
+
+        val tsBefore = device.repo.loadSettingsUpdatedAtMs()
+        device.sync()
+        val tsAfter = device.repo.loadSettingsUpdatedAtMs()
+        assertEquals(tsBefore, tsAfter, "Cloud restore of same-timestamp profile does not bump timestamp")
+
+        // Even with updatedFromRemote = false, holder detects the restored file and reloads it.
+        holder.onSyncCompleted(updatedFromRemote = false)
+        assertFalse(holder.loadedWithoutFile)
+        assertEquals(29f, holder.settings.fontSizeSp, 0.01f)
+        assertEquals(50f, holder.settings.marginHorizontalDp, 0.01f)
+        assertEquals(ReaderTheme.SEPIA, holder.settings.theme)
+
+        // Brand-new offline install with no file still saves edits normally.
+        val freshRepo = newRepo("finding1_fresh_offline")
+        val freshHolder = DesktopSettingsHolder(freshRepo)
+        assertTrue(freshHolder.loadedWithoutFile)
+        assertTrue(freshHolder.updateAndSave(freshHolder.settings.copy(fontSizeSp = 23f)))
+        assertFalse(freshHolder.loadedWithoutFile)
+        assertTrue(freshHolder.updateAndSave(freshHolder.settings.copy(fontSizeSp = 24f)))
+        assertEquals(24f, freshRepo.loadSettings().fontSizeSp, 0.01f)
+    }
+
+    @Test
+    fun `settings holder refuses to overwrite cloud-restored file when user edits before sync callback`() {
+        val cloud = FakeCloud(File(tempDir, "finding1_lost_guard_cloud").apply { mkdirs() })
+        val device = Device(tempDir, "finding1_lost_guard_pc", cloud)
+        device.repo.saveSettings(ReaderSettings(fontSizeSp = 29f, marginHorizontalDp = 50f, theme = ReaderTheme.SEPIA))
+        device.sync()
+
+        device.dataDir.listFiles { f -> f.name.startsWith("reader_settings.json.bak") }!!.forEach { it.delete() }
+        File(device.dataDir, "reader_settings.json").writeText("{ broken", Charsets.UTF_8)
+
+        val holder = DesktopSettingsHolder(device.repo)
+        assertTrue(holder.loadedWithoutFile)
+        device.sync()
+
+        // User edits stale defaults before onSyncCompleted runs: must reject save and reload restored file.
+        assertFalse(holder.updateAndSave(holder.settings.copy(marginHorizontalDp = 30f)))
+        assertFalse(holder.loadedWithoutFile)
+        assertEquals(29f, holder.settings.fontSizeSp, 0.01f)
+        assertEquals(50f, holder.settings.marginHorizontalDp, 0.01f)
+        assertEquals(ReaderTheme.SEPIA, holder.settings.theme)
+        assertEquals(29f, device.repo.loadSettings().fontSizeSp, 0.01f)
+    }
+
+    // ---------------- Finding 2: unreadable or corrupt reader_settings.json during sync ----------------
+
+    @Test
+    fun `sync stops and leaves cloud unchanged when reader_settings json is unreadable at start`() {
+        val cloud = FakeCloud(File(tempDir, "finding2_paused_cloud").apply { mkdirs() })
+        val device = Device(tempDir, "finding2_paused_pc", cloud)
+        device.repo.saveSettings(ReaderSettings(fontSizeSp = 29f, marginHorizontalDp = 50f, theme = ReaderTheme.SEPIA))
+        device.sync()
+
+        val stateBefore = cloud.stateBytes()
+        val settingsFile = File(device.dataDir, "reader_settings.json")
+        var syncResult: Result<*>? = null
+        whileUnreadable(settingsFile) {
+            syncResult = device.trySync()
+        }
+
+        assertNotNull(syncResult)
+        assertTrue(syncResult!!.exceptionOrNull() is StoragePausedException, "Expected StoragePausedException, got ${syncResult!!.exceptionOrNull()}")
+        assertArrayEquals(stateBefore, cloud.stateBytes())
+
+        device.sync()
+        assertEquals(29f, device.repo.loadSettings().fontSizeSp, 0.01f)
+    }
+
+    @Test
+    fun `sync stops when reader_settings json is restored from backup while sync is running`() {
+        val cloud = FakeCloud(File(tempDir, "finding2_replace_cloud").apply { mkdirs() })
+        val device = Device(tempDir, "finding2_replace_pc", cloud)
+        device.repo.saveSettings(ReaderSettings(fontSizeSp = 29f, marginHorizontalDp = 50f, theme = ReaderTheme.SEPIA))
+        SafeJsonFile.forgetSessionForTest()
+        assertEquals(29f, device.repo.loadSettings().fontSizeSp, 0.01f)
+        device.sync()
+
+        val stateBefore = cloud.stateBytes()
+        val settingsFile = File(device.dataDir, "reader_settings.json")
+        cloud.duringStateDownload = {
+            settingsFile.writeText("{ \"fontSizeSp\": 29", Charsets.UTF_8)
+        }
+
+        val syncResult = device.trySync()
+        assertTrue(
+            syncResult.exceptionOrNull() is SyncCommitAbortedException,
+            "Expected SyncCommitAbortedException, got ${syncResult.exceptionOrNull()}"
+        )
+        assertArrayEquals(stateBefore, cloud.stateBytes())
+    }
+
+    @Test
+    fun `corrupt reader_settings json without backup restores cloud profile instead of overwriting cloud with defaults`() {
+        val cloud = FakeCloud(File(tempDir, "finding2_lost_cloud").apply { mkdirs() })
+        val device = Device(tempDir, "finding2_lost_pc", cloud)
+        device.repo.saveSettings(ReaderSettings(fontSizeSp = 29f, marginHorizontalDp = 50f, theme = ReaderTheme.SEPIA))
+        device.sync()
+
+        val beforeProfiles = cloud.state().getJSONObject("deviceSettingsProfiles").getJSONObject("finding2_lost_pc")
+        val beforeTs = beforeProfiles.getLong("updatedAtMs")
+        assertEquals(29.0, beforeProfiles.getJSONObject("settings").getDouble("fontSizeSp"), 0.01)
+
+        // Delete backups and corrupt reader_settings.json so SafeJsonFile moves it aside (Status.LOST).
+        device.dataDir.listFiles { f -> f.name.startsWith("reader_settings.json.bak") }!!.forEach { it.delete() }
+        val settingsFile = File(device.dataDir, "reader_settings.json")
+        settingsFile.writeText("{ corrupt without backup", Charsets.UTF_8)
+
+        device.sync()
+
+        val afterProfile = cloud.state().getJSONObject("deviceSettingsProfiles").getJSONObject("finding2_lost_pc")
+        val afterSettings = afterProfile.getJSONObject("settings")
+        assertEquals(29.0, afterSettings.getDouble("fontSizeSp"), 0.01)
+        assertEquals(50.0, afterSettings.getDouble("marginHorizontalDp"), 0.01)
+        assertEquals("SEPIA", afterSettings.getString("theme"))
+        assertEquals(beforeTs, afterProfile.getLong("updatedAtMs"))
+
+        assertTrue(settingsFile.isFile, "Expected reader_settings.json to be restored from cloud")
+        val localAfter = device.repo.loadSettings()
+        assertEquals(29f, localAfter.fontSizeSp, 0.01f)
+        assertEquals(50f, localAfter.marginHorizontalDp, 0.01f)
+        assertEquals(ReaderTheme.SEPIA, localAfter.theme)
+    }
+
+    @Test
+    fun `resolveAndMergeDeviceSettingsProfiles refuses to proceed when reader_settings json is paused`() {
+        val id = AppRepository.DeviceSettingsIdentity("windows_paused_merge", "windows", "desktop", "Windows 11")
+        val repo = newRepo("finding2_merge_paused", id)
+        repo.saveSettings(ReaderSettings(fontSizeSp = 29f, marginHorizontalDp = 50f, theme = ReaderTheme.SEPIA))
+        val cloudJson = JSONObject().put(
+            "deviceSettingsProfiles",
+            repo.resolveAndMergeDeviceSettingsProfiles(null, syncEnabled = true).mergedProfilesJson
+        )
+
+        val settingsFile = File(tempDir, "finding2_merge_paused/reader_settings.json")
+        whileUnreadable(settingsFile) {
+            assertThrows(StoragePausedException::class.java) {
+                repo.resolveAndMergeDeviceSettingsProfiles(cloudJson, syncEnabled = true)
+            }
+        }
     }
 }
