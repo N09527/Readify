@@ -655,7 +655,7 @@ class DesktopWindowChromeTest {
             var text by mutableStateOf("")
             setContent {
                 val inputFocus = remember { FocusRequester() }
-                LaunchedEffect(Unit) { inputFocus.requestFocus() }
+                LaunchedEffect(Unit) { runCatching { inputFocus.requestFocus() } }
                 MaterialTheme {
                     OutlinedTextField(
                         value = text,
@@ -664,6 +664,9 @@ class DesktopWindowChromeTest {
                     )
                 }
             }
+            repeat(3) { pump() }
+            clickPrimary(Offset(200f, 28f))
+            repeat(3) { pump() }
             typeChar('a')
             typeChar('b')
             assertEquals("ab", text)
@@ -677,7 +680,7 @@ class DesktopWindowChromeTest {
             var menuOpened = 0
             setContent {
                 val inputFocus = remember { FocusRequester() }
-                LaunchedEffect(Unit) { inputFocus.requestFocus() }
+                LaunchedEffect(Unit) { runCatching { inputFocus.requestFocus() } }
                 MaterialTheme {
                     Box(
                         modifier = Modifier
@@ -698,6 +701,9 @@ class DesktopWindowChromeTest {
                     }
                 }
             }
+            repeat(3) { pump() }
+            clickPrimary(Offset(200f, 28f))
+            repeat(3) { pump() }
             typeChar('a')
             typeChar('b')
             assertEquals("ab", text)
@@ -823,11 +829,9 @@ class DesktopWindowChromeTest {
         }
 
         await("CBZ reader initial progress report") { savedPage == 0 }
-        // Move to page 1 first so an unguarded DirectionLeft would visibly turn back to page 0.
-        pressKey(Key.DirectionRight)
-        await("comic page advance to index 1") { savedPage == 1 }
         repeat(5) { pump() }
 
+        // Default ReaderSettings.comicRtl is true, so DirectionLeft normally advances page 0 -> 1.
         // 1. Window-layer preview intercepts Alt+Left and invokes global back ahead of UnifiedComicReaderScreen.
         var windowBackCalls = 0
         val previewConsumed = pressWithWindowPreview(
@@ -850,11 +854,11 @@ class DesktopWindowChromeTest {
         }
         repeat(10) { pump() }
         assertEquals(0, readerOnBackCalls, "Alt+Escape must not trigger UnifiedComicReaderScreen onBack")
-        assertEquals(1, savedPage, "Alt chords must not turn UnifiedComicReaderScreen pages")
+        assertEquals(0, savedPage, "Alt chords must not turn UnifiedComicReaderScreen pages")
 
-        // 3. Plain Left arrow still turns back to page index 0.
+        // 3. Plain Left arrow still advances to page index 1 under default RTL reading order.
         pressKey(Key.DirectionLeft)
-        await("comic page return to index 0") { savedPage == 0 }
+        await("comic page advance to index 1") { savedPage == 1 }
     }
 
     // ---------------------------------------------------------------- headless Compose harness
