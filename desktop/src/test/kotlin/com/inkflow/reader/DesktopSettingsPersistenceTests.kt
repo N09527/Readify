@@ -529,4 +529,50 @@ class DesktopSettingsPersistenceTests {
             }
         }
     }
+
+    @Test
+    fun `custom tapZones survive unreadable startup then sync lifts pause then editing another setting`() {
+        val repo = newRepo("finding1_custom_tap_zones")
+        val customTapZones = listOf(
+            TapAction.PREV_PAGE, TapAction.PREV_PAGE, TapAction.NEXT_PAGE,
+            TapAction.TOGGLE_MENU, TapAction.NEXT_PAGE, TapAction.TOGGLE_MENU,
+            TapAction.PREV_PAGE, TapAction.TOGGLE_MENU, TapAction.NEXT_PAGE,
+        )
+        assertNotEquals(ReaderSettings().tapZones, customTapZones)
+
+        val original = ReaderSettings(
+            fontSizeSp = 29f,
+            marginHorizontalDp = 50f,
+            theme = ReaderTheme.SEPIA,
+            verticalNaturalSwipe = true,
+            tapZones = customTapZones,
+        )
+        repo.saveSettings(original)
+        val settingsFile = File(tempDir, "finding1_custom_tap_zones/reader_settings.json")
+
+        lateinit var holder: DesktopSettingsHolder
+        whileUnreadable(settingsFile) {
+            holder = DesktopSettingsHolder(repo)
+            assertTrue(holder.loadedWhilePaused)
+            assertEquals(ReaderSettings().tapZones, holder.settings.tapZones)
+        }
+
+        // Background sync reads reader_settings.json successfully and lifts PAUSED (updatedFromRemote = false).
+        val syncedRead = repo.loadSettings()
+        assertEquals(customTapZones, syncedRead.tapZones)
+        assertFalse(repo.isSettingsWritePaused())
+
+        holder.onSyncCompleted(updatedFromRemote = false)
+        assertFalse(holder.loadedWhilePaused)
+        assertEquals(customTapZones, holder.settings.tapZones)
+
+        // User modifies another setting and saves; custom 9-cell tapZones must remain intact on disk.
+        assertTrue(holder.updateAndSave(holder.settings.copy(verticalNaturalSwipe = false)))
+        val after = repo.loadSettings()
+        assertEquals(customTapZones, after.tapZones)
+        assertEquals(29f, after.fontSizeSp, 0.01f)
+        assertEquals(50f, after.marginHorizontalDp, 0.01f)
+        assertEquals(ReaderTheme.SEPIA, after.theme)
+        assertFalse(after.verticalNaturalSwipe)
+    }
 }
