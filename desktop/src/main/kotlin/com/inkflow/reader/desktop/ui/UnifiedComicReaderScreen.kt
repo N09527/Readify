@@ -369,9 +369,15 @@ fun UnifiedComicReaderScreen(
                             if (effectiveRtl) goPrev() else goNext()
                             true
                         }
-                        Key.PageDown, Key.Spacebar -> {
+                        Key.PageDown -> {
                             goNext()
                             true
+                        }
+                        Key.Spacebar -> if (shouldTurnPageOnSpace(evt)) {
+                            goNext()
+                            true
+                        } else {
+                            false
                         }
                         Key.PageUp -> {
                             goPrev()

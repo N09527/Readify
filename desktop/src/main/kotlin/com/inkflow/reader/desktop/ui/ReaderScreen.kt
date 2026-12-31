@@ -389,7 +389,7 @@ fun ReaderScreen(
                             if (settings.writingMode == WritingMode.VERTICAL) goNextSpread() else goPrevSpread()
                             true
                         }
-                        evt.key == Key.PageDown || evt.key == Key.Spacebar -> {
+                        evt.key == Key.PageDown || shouldTurnPageOnSpace(evt) -> {
                             goNextSpread()
                             true
                         }

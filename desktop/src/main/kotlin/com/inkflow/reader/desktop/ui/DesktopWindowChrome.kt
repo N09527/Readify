@@ -1,12 +1,17 @@
 package com.inkflow.reader.desktop.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -36,20 +41,32 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -59,14 +76,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowState
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.Image
 import java.awt.Cursor
 import java.awt.Frame
 import java.awt.MouseInfo
 import java.awt.Rectangle
 import java.awt.Toolkit
 import java.awt.Window as AwtWindow
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
+import java.awt.event.WindowStateListener
+import java.beans.PropertyChangeListener
 import javax.swing.SwingUtilities
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -189,6 +210,25 @@ internal fun computeUsableMaximizedBounds(
     return WindowBoundsRect(x = x, y = y, width = width, height = height)
 }
 
+/** Returns true for Alt+Space (window system menu shortcut), excluding Ctrl/Meta chords. */
+internal fun isWindowSystemMenuShortcut(event: KeyEvent): Boolean =
+    event.type == KeyEventType.KeyDown &&
+        event.key == Key.Spacebar &&
+        event.isAltPressed &&
+        !event.isCtrlPressed &&
+        !event.isMetaPressed
+
+/** Returns true when a Spacebar press should turn a reader page (Alt+Space belongs to the window menu). */
+internal fun shouldTurnPageOnSpace(event: KeyEvent): Boolean =
+    event.type == KeyEventType.KeyDown &&
+        event.key == Key.Spacebar &&
+        !event.isAltPressed
+
+private fun AwtWindow.isFloatingFrame(): Boolean {
+    val frame = this as? Frame ?: return false
+    return (frame.extendedState and (Frame.MAXIMIZED_BOTH or Frame.ICONIFIED)) == 0
+}
+
 /** Applies the usable work area to an undecorated AWT Frame so maximizing avoids covering the taskbar. */
 internal fun applyMaximizedWorkArea(window: AwtWindow) {
     val frame = window as? Frame ?: return
@@ -200,8 +240,60 @@ internal fun applyMaximizedWorkArea(window: AwtWindow) {
         insetLeft = insets.left,
         insetBottom = insets.bottom,
         insetRight = insets.right,
-    )
-    frame.maximizedBounds = usable.toAwtRectangle()
+    ).toAwtRectangle()
+    if (frame.maximizedBounds != usable) {
+        frame.maximizedBounds = usable
+    }
+}
+
+/**
+ * Keeps [Frame.maximizedBounds] aligned with the active display configuration and taskbar insets
+ * across monitor changes, moves/resizes, window reactivation, deiconify, and maximize transitions.
+ * Returns a cleanup callback to detach all AWT listeners on dispose.
+ */
+internal fun installMaximizedWorkAreaListener(window: AwtWindow): () -> Unit {
+    val frame = window as? Frame ?: return {}
+    applyMaximizedWorkArea(frame)
+
+    val gcListener = PropertyChangeListener {
+        applyMaximizedWorkArea(frame)
+    }
+    val componentListener = object : ComponentAdapter() {
+        override fun componentMoved(e: ComponentEvent?) {
+            if (frame.isFloatingFrame()) applyMaximizedWorkArea(frame)
+        }
+
+        override fun componentResized(e: ComponentEvent?) {
+            if (frame.isFloatingFrame()) applyMaximizedWorkArea(frame)
+        }
+    }
+    val windowListener = object : WindowAdapter() {
+        override fun windowActivated(e: WindowEvent?) {
+            if (frame.isFloatingFrame()) applyMaximizedWorkArea(frame)
+        }
+
+        override fun windowDeiconified(e: WindowEvent?) {
+            if (frame.isFloatingFrame()) applyMaximizedWorkArea(frame)
+        }
+    }
+    val windowStateListener = WindowStateListener { e ->
+        val enteringMaximized = (e.newState and Frame.MAXIMIZED_BOTH) != 0 &&
+            (e.oldState and Frame.MAXIMIZED_BOTH) == 0
+        if (enteringMaximized) {
+            applyMaximizedWorkArea(frame)
+        }
+    }
+
+    frame.addPropertyChangeListener("graphicsConfiguration", gcListener)
+    frame.addComponentListener(componentListener)
+    frame.addWindowListener(windowListener)
+    frame.addWindowStateListener(windowStateListener)
+    return {
+        frame.removePropertyChangeListener("graphicsConfiguration", gcListener)
+        frame.removeComponentListener(componentListener)
+        frame.removeWindowListener(windowListener)
+        frame.removeWindowStateListener(windowStateListener)
+    }
 }
 
 private fun toggleMaximizeRestore(
@@ -224,7 +316,7 @@ private fun toggleMaximizeRestore(
     }
 }
 
-private enum class CaptionGlyph {
+internal enum class CaptionGlyph {
     MINIMIZE,
     MAXIMIZE,
     RESTORE,
@@ -232,7 +324,7 @@ private enum class CaptionGlyph {
 }
 
 @Composable
-private fun WindowCaptionButton(
+internal fun WindowCaptionButton(
     glyph: CaptionGlyph,
     label: String,
     widthDp: Dp,
@@ -244,6 +336,7 @@ private fun WindowCaptionButton(
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
     val pressed by interactionSource.collectIsPressedAsState()
+    val latestOnClick by rememberUpdatedState(onClick)
 
     val bgColor = when {
         isClose && eInkMode && (pressed || hovered) -> Color.Black
@@ -261,22 +354,44 @@ private fun WindowCaptionButton(
         else -> cs.onSurface
     }
 
+    // Use non-focusing pointer handling instead of .clickable so window chrome buttons
+    // never steal keyboard focus away from the active reader view.
     Box(
         modifier = Modifier
             .width(widthDp)
             .fillMaxHeight()
             .background(bgColor)
+            .focusProperties { canFocus = false }
             .hoverable(interactionSource)
             .pointerHoverIcon(PointerIcon.Default)
             .semantics {
                 contentDescription = label
                 role = Role.Button
+                onClick(label = label) {
+                    latestOnClick()
+                    true
+                }
             }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick,
-            ),
+            .pointerInput(interactionSource) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val isAllowedDown = currentEvent.buttons.isPrimaryPressed || down.type != PointerType.Mouse
+                    if (!isAllowedDown) {
+                        return@awaitEachGesture
+                    }
+                    down.consume()
+                    val press = PressInteraction.Press(down.position)
+                    interactionSource.tryEmit(press)
+                    val up = waitForUpOrCancellation()
+                    if (up != null) {
+                        up.consume()
+                        interactionSource.tryEmit(PressInteraction.Release(press))
+                        latestOnClick()
+                    } else {
+                        interactionSource.tryEmit(PressInteraction.Cancel(press))
+                    }
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.size(10.dp)) {
@@ -615,7 +730,25 @@ internal fun BoxScope.WindowResizeHandles(
     window: AwtWindow,
     enabled: Boolean,
 ) {
+    WindowResizeHandlesOverlay(
+        enabled = enabled,
+        currentBounds = { WindowBoundsRect.fromAwt(window.bounds) },
+        onApplyBounds = { next -> window.setBounds(next.x, next.y, next.width, next.height) },
+        pointerLocation = { MouseInfo.getPointerInfo()?.location?.let { it.x to it.y } },
+    )
+}
+
+@Composable
+internal fun BoxScope.WindowResizeHandlesOverlay(
+    enabled: Boolean,
+    currentBounds: () -> WindowBoundsRect,
+    onApplyBounds: (WindowBoundsRect) -> Unit,
+    pointerLocation: () -> Pair<Int, Int>?,
+) {
     if (!enabled) return
+    val latestCurrentBounds by rememberUpdatedState(currentBounds)
+    val latestOnApplyBounds by rememberUpdatedState(onApplyBounds)
+    val latestPointerLocation by rememberUpdatedState(pointerLocation)
     val edgeSize = 5.dp
     val topEdgeSize = 4.dp
     val cornerSize = 9.dp
@@ -626,28 +759,33 @@ internal fun BoxScope.WindowResizeHandles(
         Box(
             modifier = modifier
                 .pointerHoverIcon(PointerIcon(Cursor.getPredefinedCursor(edge.awtCursorType)))
-                .pointerInput(window, edge) {
+                .pointerInput(edge) {
+                    var dragging = false
                     var startCursorX = 0
                     var startCursorY = 0
                     var startBounds = WindowBoundsRect(0, 0, 1280, 840)
 
                     detectDragGestures(
                         onDragStart = {
-                            val pt = MouseInfo.getPointerInfo()?.location ?: return@detectDragGestures
-                            startCursorX = pt.x
-                            startCursorY = pt.y
-                            startBounds = WindowBoundsRect.fromAwt(window.bounds)
+                            val pt = latestPointerLocation() ?: return@detectDragGestures
+                            dragging = true
+                            startCursorX = pt.first
+                            startCursorY = pt.second
+                            startBounds = latestCurrentBounds()
                         },
+                        onDragEnd = { dragging = false },
+                        onDragCancel = { dragging = false },
                         onDrag = { change, _ ->
+                            if (!dragging) return@detectDragGestures
                             change.consume()
-                            val pt = MouseInfo.getPointerInfo()?.location ?: return@detectDragGestures
+                            val pt = latestPointerLocation() ?: return@detectDragGestures
                             val next = computeResizedWindowBounds(
                                 start = startBounds,
                                 edge = edge,
-                                deltaX = pt.x - startCursorX,
-                                deltaY = pt.y - startCursorY,
+                                deltaX = pt.first - startCursorX,
+                                deltaY = pt.second - startCursorY,
                             )
-                            window.setBounds(next.x, next.y, next.width, next.height)
+                            latestOnApplyBounds(next)
                         },
                     )
                 },
