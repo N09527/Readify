@@ -25,6 +25,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
@@ -441,17 +442,24 @@ fun main(args: Array<String>) {
         }
 
         val latestDropHandler by rememberUpdatedState(::handleDroppedOrPickedFiles)
+        var showWindowSystemMenu by remember { mutableStateOf(false) }
+        val closeMainWindow: () -> Unit = {
+            extensionManager.rpcClient.shutdown()
+            exitApplication()
+        }
 
         Window(
-            onCloseRequest = {
-                extensionManager.rpcClient.shutdown()
-                exitApplication()
-            },
+            onCloseRequest = closeMainWindow,
             state = windowState,
             title = "Readify v1.7.2 — 跨平台電子書與漫畫閱讀器",
             icon = appIconPainter,
+            undecorated = true,
+            resizable = true,
             onKeyEvent = { evt ->
-                if (evt.type == KeyEventType.KeyDown && evt.key == Key.DirectionLeft && evt.isAltPressed) {
+                if (evt.type == KeyEventType.KeyDown && evt.key == Key.Spacebar && evt.isAltPressed) {
+                    showWindowSystemMenu = true
+                    true
+                } else if (evt.type == KeyEventType.KeyDown && evt.key == Key.DirectionLeft && evt.isAltPressed) {
                     navigateBackGlobal()
                 } else if (evt.type == KeyEventType.KeyDown && evt.key == Key.Escape &&
                     (showCloudSync || (activeBook == null && activeOnlineReader == null))
@@ -460,9 +468,10 @@ fun main(args: Array<String>) {
                 } else false
             }
         ) {
-            // Configure minimum window size (280x320) & interactive native OS Drag-and-Drop target
+            // Configure minimum window size (280x320), taskbar-safe maximize bounds, & native OS Drag-and-Drop
             LaunchedEffect(window) {
-                window.minimumSize = Dimension(280, 320)
+                window.minimumSize = Dimension(DESKTOP_MIN_WINDOW_WIDTH, DESKTOP_MIN_WINDOW_HEIGHT)
+                applyMaximizedWorkArea(window)
                 window.dropTarget = DropTarget(
                     window,
                     DnDConstants.ACTION_COPY,
@@ -551,11 +560,33 @@ fun main(args: Array<String>) {
             }
 
             ReadifyAppTheme(settings = settings, systemDark = systemDark) {
-                Surface(
-                    color = MaterialTheme.colorScheme.background,
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
+                val isFloating = windowState.placement == WindowPlacement.Floating
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        val titleBarContent: @Composable () -> Unit = {
+                            DesktopTitleBar(
+                                window = window,
+                                windowState = windowState,
+                                appIconPainter = appIconPainter,
+                                showSystemMenu = showWindowSystemMenu,
+                                onShowSystemMenuChange = { showWindowSystemMenu = it },
+                                onCloseRequest = closeMainWindow,
+                            )
+                        }
+                        if (isReaderRoute) {
+                            ReadifyReaderTheme(
+                                resolvedTheme = settings.resolveReaderTheme(systemDark),
+                                eInkMode = settings.eInkMode,
+                                content = titleBarContent,
+                            )
+                        } else {
+                            titleBarContent()
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.background,
+                            modifier = Modifier.weight(1f).fillMaxWidth()
+                        ) {
+                            Box(modifier = Modifier.fillMaxSize()) {
                         val animationsEnabled = LocalAnimationsEnabled.current
                         val openSyncSettingsFromStrip: () -> Unit = {
                             syncConfig = repository.loadCloudSyncConfig()
@@ -987,7 +1018,15 @@ fun main(args: Array<String>) {
                                 }
                             }
                         }
+                        }
                     }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .floatingWindowBorder(isFloating = isFloating, eInkMode = settings.eInkMode)
+                    )
+                    WindowResizeHandles(window = window, enabled = isFloating)
                 }
             }
         }
