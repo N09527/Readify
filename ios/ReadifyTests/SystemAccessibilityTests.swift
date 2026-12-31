@@ -6,7 +6,7 @@ import XCTest
 @MainActor
 final class SystemAccessibilityTests: XCTestCase {
     private let palettes: [(String, ReadifyPalette)] = [
-        ("light", .light), ("dark", .dark), ("sepia", .sepia), ("visualStudio", .visualStudio), ("eInk", .eInk)
+        ("light", .light), ("dark", .dark), ("sepia", .sepia), ("paper", .paper), ("visualStudio", .visualStudio), ("eInk", .eInk)
     ]
 
     // MARK: - Increase Contrast
@@ -239,7 +239,7 @@ final class SystemAccessibilityTests: XCTestCase {
         var includeBooks = true
         let binding = Binding(get: { includeBooks }, set: { includeBooks = $0 })
         for width in [CGFloat(320), CGFloat(568)] {
-            for p in [ReadifyPalette.light, .dark, .sepia] {
+            for p in [ReadifyPalette.light, .dark, .sepia, .paper] {
                 let views: [(String, AnyView)] = [
                     ("slider", AnyView(NumericSliderControl(
                         label: "字體大小", unit: "pt", value: 20, range: 12...48, decimals: 0, step: 1,
