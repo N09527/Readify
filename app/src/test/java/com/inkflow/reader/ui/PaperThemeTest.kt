@@ -1,5 +1,6 @@
 package com.inkflow.reader.ui
 
+import com.inkflow.reader.ReadifyApplication
 import com.inkflow.reader.model.AppThemeMode
 import com.inkflow.reader.model.ReaderSettings
 import com.inkflow.reader.model.ReaderTheme
@@ -9,11 +10,16 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.File
 import java.security.MessageDigest
 import kotlin.math.pow
 
 /** Verifies Android PAPER theme parity with desktop PR #85: ID, asset identity/dimensions, contrast, and rules. */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = ReadifyApplication::class, sdk = [36])
 class PaperThemeTest {
 
     private companion object {
