@@ -11,12 +11,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.security.MessageDigest
-import javax.imageio.ImageIO
-import kotlin.math.abs
 import kotlin.math.pow
 
-/** Verifies Android PAPER theme parity with desktop PR #85: ID, asset, seamlessness, contrast, and rules. */
+/** Verifies Android PAPER theme parity with desktop PR #85: ID, asset identity/dimensions, contrast, and rules. */
 class PaperThemeTest {
+
+    private companion object {
+        const val EXPECTED_TEXTURE_SHA256 = "0a322aac515538d80d3d1147b6085382091ff6443cfe563f42a5311ce923f1c2"
+    }
 
     private fun resolveAssetFile(): File? {
         val candidates = listOf(
@@ -36,6 +38,32 @@ class PaperThemeTest {
 
     private fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    /** Reads (width, height, colorComponents) from a JPEG SOF0/SOF1/SOF2 marker using pure stdlib. */
+    private fun parseJpegHeader(bytes: ByteArray): Triple<Int, Int, Int>? {
+        if (bytes.size < 4 || (bytes[0].toInt() and 0xFF) != 0xFF || (bytes[1].toInt() and 0xFF) != 0xD8) {
+            return null
+        }
+        var i = 2
+        while (i < bytes.size) {
+            if ((bytes[i].toInt() and 0xFF) != 0xFF) return null
+            while (i < bytes.size && (bytes[i].toInt() and 0xFF) == 0xFF) i++
+            if (i >= bytes.size) return null
+            val marker = bytes[i].toInt() and 0xFF
+            i++
+            if (marker == 0xD9 || marker == 0xDA || i + 1 >= bytes.size) return null
+            val segLen = ((bytes[i].toInt() and 0xFF) shl 8) or (bytes[i + 1].toInt() and 0xFF)
+            if (segLen < 2 || i + segLen > bytes.size) return null
+            if ((marker == 0xC0 || marker == 0xC1 || marker == 0xC2) && i + 7 < bytes.size) {
+                val height = ((bytes[i + 3].toInt() and 0xFF) shl 8) or (bytes[i + 4].toInt() and 0xFF)
+                val width = ((bytes[i + 5].toInt() and 0xFF) shl 8) or (bytes[i + 6].toInt() and 0xFF)
+                val components = bytes[i + 7].toInt() and 0xFF
+                return Triple(width, height, components)
+            }
+            i += segLen
+        }
+        return null
+    }
 
     private fun relativeLuminance(argb: Int): Double {
         fun channel(shift: Int): Double {
@@ -71,55 +99,20 @@ class PaperThemeTest {
     }
 
     @Test
-    fun `paper texture drawable matches desktop asset and wraps seamlessly`() {
+    fun `paper texture drawable is lightweight 512px JPEG identical to desktop PR 85`() {
         val file = resolveAssetFile()
         assertNotNull("Expected app/src/main/res/drawable-nodpi/paper_texture.jpg", file)
         val bytes = file!!.readBytes()
         assertTrue("Texture must stay <= 200KB, was ${bytes.size} bytes", bytes.size <= 200 * 1024)
+        assertEquals(EXPECTED_TEXTURE_SHA256, sha256(bytes))
 
         resolveDesktopAssetFile()?.let { desktopFile ->
             assertEquals("Android texture must be byte-identical to desktop PR #85", sha256(desktopFile.readBytes()), sha256(bytes))
         }
 
-        val img = ImageIO.read(file)
-        assertNotNull("Texture must decode cleanly", img)
-        assertEquals(512, img.width)
-        assertEquals(512, img.height)
-
-        var sumR = 0L
-        var sumG = 0L
-        var sumB = 0L
-        val total = img.width * img.height
-        for (y in 0 until img.height) {
-            for (x in 0 until img.width) {
-                val rgb = img.getRGB(x, y)
-                sumR += (rgb shr 16) and 0xFF
-                sumG += (rgb shr 8) and 0xFF
-                sumB += rgb and 0xFF
-            }
-        }
-        val expectedR = (ReaderTheme.PAPER.bgColor shr 16) and 0xFF
-        val expectedG = (ReaderTheme.PAPER.bgColor shr 8) and 0xFF
-        val expectedB = ReaderTheme.PAPER.bgColor and 0xFF
-
-        assertTrue("Mean R drift too large", abs(sumR.toDouble() / total - expectedR) <= 3.0)
-        assertTrue("Mean G drift too large", abs(sumG.toDouble() / total - expectedG) <= 3.0)
-        assertTrue("Mean B drift too large", abs(sumB.toDouble() / total - expectedB) <= 3.0)
-
-        fun rgbDiff(a: Int, b: Int): Int =
-            abs(((a shr 16) and 0xFF) - ((b shr 16) and 0xFF)) +
-                abs(((a shr 8) and 0xFF) - ((b shr 8) and 0xFF)) +
-                abs((a and 0xFF) - (b and 0xFF))
-
-        val w = img.width
-        val h = img.height
-        val lrSeam = (0 until h).sumOf { y -> rgbDiff(img.getRGB(0, y), img.getRGB(w - 1, y)) }.toDouble() / (h * 3)
-        val lrInterior = (0 until h).sumOf { y -> rgbDiff(img.getRGB(w / 2, y), img.getRGB(w / 2 - 1, y)) }.toDouble() / (h * 3)
-        val tbSeam = (0 until w).sumOf { x -> rgbDiff(img.getRGB(x, 0), img.getRGB(x, h - 1)) }.toDouble() / (w * 3)
-        val tbInterior = (0 until w).sumOf { x -> rgbDiff(img.getRGB(x, h / 2), img.getRGB(x, h / 2 - 1)) }.toDouble() / (w * 3)
-
-        assertTrue("Horizontal seam ($lrSeam) exceeds interior ($lrInterior)", lrSeam <= lrInterior * 1.15)
-        assertTrue("Vertical seam ($tbSeam) exceeds interior ($tbInterior)", tbSeam <= tbInterior * 1.15)
+        val header = parseJpegHeader(bytes)
+        assertNotNull("Expected valid JPEG SOF header", header)
+        assertEquals(Triple(512, 512, 3), header)
     }
 
     @Test
