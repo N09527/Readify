@@ -56,6 +56,7 @@ fun CloudStateRepairCard(provider: CloudProviderType, enabled: Boolean, onRebuil
         }
     }
     if (confirming) {
+        TrackDesktopModalOpen()
         AlertDialog(
             onDismissRequest = { confirming = false },
             containerColor = if (eInk) Color.White else colors.surface,

@@ -286,6 +286,7 @@ fun ResponsiveModalDialog(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val eInk = LocalEInkMode.current
+    TrackDesktopModalOpen()
     Dialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(usePlatformDefaultWidth = false)

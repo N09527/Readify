@@ -366,7 +366,7 @@ fun ReaderScreen(
                     }
                 }
                 .onPreviewKeyEvent { evt ->
-                    if (evt.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    if (evt.type != KeyEventType.KeyDown || evt.isAltPressed) return@onPreviewKeyEvent false
                     val isMod = evt.isCtrlPressed || evt.isMetaPressed
                     when {
                         isMod && evt.key == Key.F -> {

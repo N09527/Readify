@@ -33,11 +33,14 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,6 +51,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.awt.awtEventOrNull
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
@@ -56,6 +60,7 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -84,6 +89,7 @@ import java.awt.Toolkit
 import java.awt.Window as AwtWindow
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
+import java.awt.event.KeyEvent as AwtKeyEvent
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import java.awt.event.WindowStateListener
@@ -217,6 +223,97 @@ internal fun isWindowSystemMenuShortcut(event: KeyEvent): Boolean =
         event.isAltPressed &&
         !event.isCtrlPressed &&
         !event.isMetaPressed
+
+/**
+ * Returns true for the character-typed space emitted alongside Alt+Space
+ * (AWT `KEY_TYPED` with `' '` while Alt is pressed, excluding Ctrl/Meta chords).
+ * Consuming it at the window preview layer keeps focused text fields from inserting
+ * a stray space after opening the system menu.
+ */
+internal fun isWindowSystemMenuTypedSpace(event: KeyEvent): Boolean {
+    if (!event.isAltPressed || event.isCtrlPressed || event.isMetaPressed) return false
+    val awt = event.awtEventOrNull
+    return if (awt != null) {
+        awt.id == AwtKeyEvent.KEY_TYPED && awt.keyChar == ' '
+    } else {
+        event.type == KeyEventType.Unknown && event.utf16CodePoint == ' '.code
+    }
+}
+
+/** Returns true for Alt+Left (desktop back navigation shortcut), excluding Ctrl/Meta chords. */
+internal fun isWindowBackShortcut(event: KeyEvent): Boolean =
+    event.type == KeyEventType.KeyDown &&
+        event.key == Key.DirectionLeft &&
+        event.isAltPressed &&
+        !event.isCtrlPressed &&
+        !event.isMetaPressed
+
+/**
+ * Window-level preview key handler reserved for shortcuts that must beat focused inputs and readers:
+ * - Alt+Space opens the system menu on `KeyDown` and consumes the paired `KEY_TYPED` space.
+ *
+ * Alt+Left is intentionally handled later in [handleWindowKeyEvent] so focused text fields and
+ * open modal dialogs receive it first without leaving the current screen.
+ */
+internal fun handleWindowPreviewKeyEvent(
+    event: KeyEvent,
+    onOpenSystemMenu: () -> Unit,
+): Boolean = when {
+    isWindowSystemMenuShortcut(event) -> {
+        onOpenSystemMenu()
+        true
+    }
+    isWindowSystemMenuTypedSpace(event) -> true
+    else -> false
+}
+
+/**
+ * Window-level bubble key handler invoked only after focused inputs, dialogs, and screens
+ * have declined the key event:
+ * - Alt+Left invokes global back navigation when no input/dialog consumed it and [isModalOpen] is false.
+ * - Escape (without Alt) invokes global back navigation when [allowEscapeBack] is true.
+ */
+internal fun handleWindowKeyEvent(
+    event: KeyEvent,
+    allowEscapeBack: Boolean,
+    onNavigateBack: () -> Boolean,
+    isModalOpen: Boolean = false,
+): Boolean = when {
+    isWindowBackShortcut(event) -> if (isModalOpen) false else onNavigateBack()
+    event.type == KeyEventType.KeyDown &&
+        event.key == Key.Escape &&
+        !event.isAltPressed &&
+        allowEscapeBack -> onNavigateBack()
+    else -> false
+}
+
+/** Tracks active in-window modal dialogs so window-level Alt+Left never closes the screen behind them. */
+internal class DesktopModalGuard {
+    var openCount by mutableIntStateOf(0)
+        private set
+
+    val isAnyModalOpen: Boolean
+        get() = openCount > 0
+
+    fun enter() {
+        openCount += 1
+    }
+
+    fun exit() {
+        openCount = (openCount - 1).coerceAtLeast(0)
+    }
+}
+
+internal val LocalDesktopModalGuard = staticCompositionLocalOf<DesktopModalGuard?> { null }
+
+@Composable
+internal fun TrackDesktopModalOpen() {
+    val guard = LocalDesktopModalGuard.current ?: return
+    DisposableEffect(guard) {
+        guard.enter()
+        onDispose { guard.exit() }
+    }
+}
 
 /** Returns true when a Spacebar press should turn a reader page (Alt+Space belongs to the window menu). */
 internal fun shouldTurnPageOnSpace(event: KeyEvent): Boolean =

@@ -355,7 +355,7 @@ fun UnifiedComicReaderScreen(
                     }
                 }
                 .onPreviewKeyEvent { evt ->
-                    if (evt.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    if (evt.type != KeyEventType.KeyDown || evt.isAltPressed) return@onPreviewKeyEvent false
                     when (evt.key) {
                         Key.Escape -> {
                             if (showMenuOverlay) showMenuOverlay = false else onBack()

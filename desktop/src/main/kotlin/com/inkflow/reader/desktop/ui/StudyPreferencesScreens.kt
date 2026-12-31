@@ -671,6 +671,7 @@ internal fun StudyAboutDialog(
     onDismiss: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
+    TrackDesktopModalOpen()
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = if (eInkMode) Color.White else cs.surface,
