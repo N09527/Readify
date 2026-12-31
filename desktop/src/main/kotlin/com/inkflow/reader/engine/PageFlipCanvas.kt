@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import com.inkflow.reader.data.FontManager
 import com.inkflow.reader.desktop.ui.LocalAnimationsEnabled
 import com.inkflow.reader.desktop.ui.ReadifyMotionTokens
+import com.inkflow.reader.desktop.ui.readerThemeBackground
 import com.inkflow.reader.model.PageTurnAnimation
 import com.inkflow.reader.model.ReaderSettings
 import com.inkflow.reader.model.TapAction
@@ -539,7 +540,7 @@ fun TextSpreadCanvas(
     Canvas(
         modifier = modifier
             .fillMaxSize()
-            .background(bgColor)
+            .readerThemeBackground(resolvedTheme)
     ) {
         val widthPx = size.width.toInt().coerceAtLeast(1)
         val heightPx = size.height.toInt().coerceAtLeast(1)

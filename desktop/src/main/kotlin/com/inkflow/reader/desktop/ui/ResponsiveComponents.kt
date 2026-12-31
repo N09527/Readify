@@ -124,6 +124,34 @@ val ReadifySepiaScheme: ColorScheme = lightColorScheme(
     outlineVariant = Color(0xFFD3C3A8)
 )
 
+val ReadifyPaperScheme: ColorScheme = lightColorScheme(
+    primary = Color(0xFF5E4632),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFE4D9C7),
+    onPrimaryContainer = Color(0xFF23180E),
+    secondary = Color(0xFF5C5348),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFE0D8CA),
+    onSecondaryContainer = Color(0xFF221D16),
+    tertiary = Color(0xFF6B533E),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFEBE0CE),
+    onTertiaryContainer = Color(0xFF281A0D),
+    background = Color(0xFFF1EDE3),
+    onBackground = Color(0xFF26211B),
+    surface = Color(0xFFECE7DB),
+    onSurface = Color(0xFF26211B),
+    surfaceVariant = Color(0xFFE2DBCD),
+    onSurfaceVariant = Color(0xFF635A4E),
+    surfaceContainerLowest = Color(0xFFF6F3EB),
+    surfaceContainerLow = Color(0xFFEEE9DE),
+    surfaceContainer = Color(0xFFE5DFD2),
+    surfaceContainerHigh = Color(0xFFDDD6C8),
+    surfaceContainerHighest = Color(0xFFD4CCBC),
+    outline = Color(0xFFB3A996),
+    outlineVariant = Color(0xFFCFC7B6)
+)
+
 val ReadifyEInkScheme: ColorScheme = lightColorScheme(
     primary = Color(0xFF000000),
     onPrimary = Color(0xFFFFFFFF),
@@ -226,6 +254,7 @@ fun ReadifyReaderTheme(
     val scheme = when {
         isEInk -> ReadifyEInkScheme
         resolvedTheme == ReaderTheme.SEPIA -> ReadifySepiaScheme
+        resolvedTheme == ReaderTheme.PAPER -> ReadifyPaperScheme
         resolvedTheme == ReaderTheme.NIGHT -> ReadifyDarkScheme
         else -> ReadifyLightScheme
     }
@@ -695,6 +724,7 @@ fun ReaderThemeSwatchSelector(
                 SwatchSpec(ReaderTheme.SYSTEM, "跟隨系統", Color(0xFFFAF8F5), Color(0xFF0D5C54), Color(0xFF878E8C)),
                 SwatchSpec(ReaderTheme.DAY, "宣紙淺色", Color(0xFFFAF8F5), Color(0xFF1B1F1E), Color(0xFFD6D2C9)),
                 SwatchSpec(ReaderTheme.SEPIA, "護眼米黃", Color(0xFFF5EFE0), Color(0xFF3B2F23), Color(0xFFB8A68E)),
+                SwatchSpec(ReaderTheme.PAPER, "紙質底稿", Color(ReaderTheme.PAPER.bgColor), Color(ReaderTheme.PAPER.textColor), Color(0xFFC8BFB0)),
                 SwatchSpec(ReaderTheme.NIGHT, "玄墨深色", Color(0xFF14181A), Color(0xFFE3E6E5), Color(0xFF3A4447)),
                 SwatchSpec(ReaderTheme.EINK, "電子紙", Color(0xFFFFFFFF), Color(0xFF000000), Color(0xFF000000))
             )
@@ -728,37 +758,42 @@ fun ReaderThemeSwatchSelector(
                             }
                         }
                 ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Text(
-                                text = "文Aa",
-                                color = spec.inkFg,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            if (selected) {
-                                Icon(
-                                    Icons.Default.Check,
-                                    contentDescription = null,
-                                    tint = spec.inkFg,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                            }
+                    Box {
+                        if (spec.theme == ReaderTheme.PAPER) {
+                            Box(modifier = Modifier.matchParentSize().readerThemeBackground(ReaderTheme.PAPER))
                         }
-                        Text(
-                            text = spec.shortLabel,
-                            color = if (eInk) spec.inkFg else spec.inkFg.copy(alpha = 0.85f),
-                            fontSize = 10.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1
-                        )
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    text = "文Aa",
+                                    color = spec.inkFg,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                if (selected) {
+                                    Icon(
+                                        Icons.Default.Check,
+                                        contentDescription = null,
+                                        tint = spec.inkFg,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = spec.shortLabel,
+                                color = if (eInk) spec.inkFg else spec.inkFg.copy(alpha = 0.85f),
+                                fontSize = 10.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
