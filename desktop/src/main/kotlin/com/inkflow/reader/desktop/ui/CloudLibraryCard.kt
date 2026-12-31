@@ -103,6 +103,7 @@ internal fun CloudDeleteConfirmDialog(model: CloudLibraryModel, enabled: Boolean
     val book = state.pendingDelete ?: return
     val eInk = LocalEInkMode.current
     val colors = MaterialTheme.colorScheme
+    TrackDesktopModalOpen()
     AlertDialog(
         onDismissRequest = model::cancelDelete,
         containerColor = if (eInk) Color.White else colors.surface,

@@ -446,6 +446,7 @@ fun main(args: Array<String>) {
 
         val latestDropHandler by rememberUpdatedState(::handleDroppedOrPickedFiles)
         var showWindowSystemMenu by remember { mutableStateOf(false) }
+        val modalGuard = remember { DesktopModalGuard() }
         val closeMainWindow: () -> Unit = {
             extensionManager.rpcClient.shutdown()
             exitApplication()
@@ -464,15 +465,15 @@ fun main(args: Array<String>) {
                 handleWindowPreviewKeyEvent(
                     event = evt,
                     onOpenSystemMenu = { showWindowSystemMenu = true },
-                    onNavigateBack = ::navigateBackGlobal,
                 )
             },
             onKeyEvent = { evt ->
-                if (evt.type == KeyEventType.KeyDown && evt.key == Key.Escape && !evt.isAltPressed &&
-                    (showCloudSync || (activeBook == null && activeOnlineReader == null))
-                ) {
-                    navigateBackGlobal()
-                } else false
+                handleWindowKeyEvent(
+                    event = evt,
+                    allowEscapeBack = showCloudSync || (activeBook == null && activeOnlineReader == null),
+                    onNavigateBack = ::navigateBackGlobal,
+                    isModalOpen = modalGuard.isAnyModalOpen || showWindowSystemMenu,
+                )
             }
         ) {
             // Keep Frame.maximizedBounds aligned with taskbar/monitor changes across AWT lifecycle events.
@@ -570,6 +571,7 @@ fun main(args: Array<String>) {
                 syncConfig = repository.loadCloudSyncConfig()
             }
 
+            CompositionLocalProvider(LocalDesktopModalGuard provides modalGuard) {
             ReadifyAppTheme(settings = settings, systemDark = systemDark) {
                 val isFloating = windowState.placement == WindowPlacement.Floating
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -1039,6 +1041,7 @@ fun main(args: Array<String>) {
                     )
                     WindowResizeHandles(window = window, enabled = isFloating)
                 }
+            }
             }
         }
     }

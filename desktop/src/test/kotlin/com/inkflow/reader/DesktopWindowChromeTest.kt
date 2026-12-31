@@ -9,8 +9,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +48,7 @@ import androidx.compose.ui.semantics.SemanticsOwner
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -52,8 +56,11 @@ import com.inkflow.reader.data.AppRepository
 import com.inkflow.reader.data.ReadingProgressSaver
 import com.inkflow.reader.desktop.ui.CaptionGlyph
 import com.inkflow.reader.desktop.ui.ComicFeedInput
+import com.inkflow.reader.desktop.ui.DesktopModalGuard
 import com.inkflow.reader.desktop.ui.DesktopTitleBarHeight
+import com.inkflow.reader.desktop.ui.LocalDesktopModalGuard
 import com.inkflow.reader.desktop.ui.ReaderScreen
+import com.inkflow.reader.desktop.ui.ResponsiveModalDialog
 import com.inkflow.reader.desktop.ui.UnifiedComicReaderScreen
 import com.inkflow.reader.desktop.ui.WindowBoundsRect
 import com.inkflow.reader.desktop.ui.WindowCaptionButton
@@ -62,6 +69,7 @@ import com.inkflow.reader.desktop.ui.WindowResizeHandlesOverlay
 import com.inkflow.reader.desktop.ui.computeResizedWindowBounds
 import com.inkflow.reader.desktop.ui.computeRestoredBoundsForDrag
 import com.inkflow.reader.desktop.ui.computeUsableMaximizedBounds
+import com.inkflow.reader.desktop.ui.handleWindowKeyEvent
 import com.inkflow.reader.desktop.ui.handleWindowPreviewKeyEvent
 import com.inkflow.reader.desktop.ui.isWindowBackShortcut
 import com.inkflow.reader.desktop.ui.isWindowSystemMenuShortcut
@@ -237,6 +245,28 @@ class DesktopWindowChromeTest {
         assertFalse(isWindowBackShortcut(plainLeftDown))
         assertFalse(isWindowBackShortcut(ctrlAltLeftDown))
         assertFalse(isWindowBackShortcut(metaAltLeftDown))
+
+        // Alt+Left must NOT be intercepted at the window preview layer (reserved for Alt+Space).
+        var previewMenuCalls = 0
+        assertFalse(handleWindowPreviewKeyEvent(altLeftDown) { previewMenuCalls += 1 })
+        assertEquals(0, previewMenuCalls)
+        assertTrue(handleWindowPreviewKeyEvent(altSpaceDown) { previewMenuCalls += 1 })
+        assertEquals(1, previewMenuCalls)
+        assertTrue(handleWindowPreviewKeyEvent(awtTypedKeyEvent(' ', alt = true)) { previewMenuCalls += 1 })
+        assertEquals(1, previewMenuCalls)
+
+        // Window bubble handler runs Alt+Left only when no modal dialog is open, and Escape only when allowed.
+        var backCalls = 0
+        assertTrue(handleWindowKeyEvent(altLeftDown, allowEscapeBack = false, onNavigateBack = { backCalls += 1; true }, isModalOpen = false))
+        assertEquals(1, backCalls)
+        assertFalse(handleWindowKeyEvent(altLeftDown, allowEscapeBack = true, onNavigateBack = { backCalls += 1; true }, isModalOpen = true))
+        assertEquals(1, backCalls)
+        val escDown = KeyEvent(Key.Escape, KeyEventType.KeyDown)
+        val altEscDown = KeyEvent(Key.Escape, KeyEventType.KeyDown, isAltPressed = true)
+        assertFalse(handleWindowKeyEvent(escDown, allowEscapeBack = false, onNavigateBack = { backCalls += 1; true }))
+        assertFalse(handleWindowKeyEvent(altEscDown, allowEscapeBack = true, onNavigateBack = { backCalls += 1; true }))
+        assertTrue(handleWindowKeyEvent(escDown, allowEscapeBack = true, onNavigateBack = { backCalls += 1; true }))
+        assertEquals(2, backCalls)
     }
 
     /**
@@ -572,7 +602,7 @@ class DesktopWindowChromeTest {
 
         // 1. Window-layer preview intercepts Alt+Space and opens system menu before ReaderScreen sees it.
         var windowMenuOpened = false
-        val previewConsumed = pressWithWindowPreview(Key.Spacebar, alt = true) { windowMenuOpened = true }
+        val previewConsumed = pressWithWindowKeyHandlers(Key.Spacebar, alt = true) { windowMenuOpened = true }
         assertTrue(previewConsumed)
         assertTrue(windowMenuOpened)
 
@@ -630,7 +660,7 @@ class DesktopWindowChromeTest {
 
         // 1. Window-layer preview intercepts Alt+Space and opens system menu before UnifiedComicReaderScreen sees it.
         var windowMenuOpened = false
-        val previewConsumed = pressWithWindowPreview(Key.Spacebar, alt = true) { windowMenuOpened = true }
+        val previewConsumed = pressWithWindowKeyHandlers(Key.Spacebar, alt = true) { windowMenuOpened = true }
         assertTrue(previewConsumed)
         assertTrue(windowMenuOpened)
 
@@ -689,7 +719,6 @@ class DesktopWindowChromeTest {
                                 handleWindowPreviewKeyEvent(
                                     event = evt,
                                     onOpenSystemMenu = { menuOpened += 1 },
-                                    onNavigateBack = { false },
                                 )
                             }
                     ) {
@@ -768,9 +797,13 @@ class DesktopWindowChromeTest {
         await("menu to close") { findClickable("目錄") == null }
         repeat(3) { pump() }
 
-        // 1. Window-layer preview intercepts Alt+Left and invokes global back ahead of ReaderScreen.
+        // 1. Window-layer preview does NOT intercept Alt+Left; it bubbles to handleWindowKeyEvent after ReaderScreen ignores Alt.
+        assertFalse(
+            handleWindowPreviewKeyEvent(KeyEvent(Key.DirectionLeft, KeyEventType.KeyDown, isAltPressed = true)) {},
+            "Alt+Left must not be intercepted at the window preview layer",
+        )
         var windowBackCalls = 0
-        val previewConsumed = pressWithWindowPreview(
+        val backConsumed = pressWithWindowKeyHandlers(
             key = Key.DirectionLeft,
             alt = true,
             onNavigateBack = {
@@ -778,7 +811,7 @@ class DesktopWindowChromeTest {
                 true
             },
         )
-        assertTrue(previewConsumed)
+        assertTrue(backConsumed)
         assertEquals(1, windowBackCalls)
 
         // 2. ReaderScreen independently ignores Alt chords even when dispatched directly.
@@ -832,9 +865,13 @@ class DesktopWindowChromeTest {
         repeat(5) { pump() }
 
         // Default ReaderSettings.comicRtl is true, so DirectionLeft normally advances page 0 -> 1.
-        // 1. Window-layer preview intercepts Alt+Left and invokes global back ahead of UnifiedComicReaderScreen.
+        // 1. Window-layer preview does NOT intercept Alt+Left; it bubbles to handleWindowKeyEvent after UnifiedComicReaderScreen ignores Alt.
+        assertFalse(
+            handleWindowPreviewKeyEvent(KeyEvent(Key.DirectionLeft, KeyEventType.KeyDown, isAltPressed = true)) {},
+            "Alt+Left must not be intercepted at the window preview layer",
+        )
         var windowBackCalls = 0
-        val previewConsumed = pressWithWindowPreview(
+        val backConsumed = pressWithWindowKeyHandlers(
             key = Key.DirectionLeft,
             alt = true,
             onNavigateBack = {
@@ -842,7 +879,7 @@ class DesktopWindowChromeTest {
                 true
             },
         )
-        assertTrue(previewConsumed)
+        assertTrue(backConsumed)
         assertEquals(1, windowBackCalls)
 
         // 2. UnifiedComicReaderScreen independently ignores Alt chords even when dispatched directly.
@@ -859,6 +896,250 @@ class DesktopWindowChromeTest {
         // 3. Plain Left arrow still advances to page index 1 under default RTL reading order.
         pressKey(Key.DirectionLeft)
         await("comic page advance to index 1") { savedPage == 1 }
+    }
+
+    @Test
+    fun `reader search dialog alt left preserves dialog reader and typed text`(@TempDir dir: File) = withScene(IntSize(1000, 800)) {
+        val repo = AppRepository(dir, File(dir, "cache"))
+        var next = 0x5400
+        val text = "第1章 測試\n" + (0 until 40).joinToString("\n") { paragraph ->
+            buildString { repeat(12 + (paragraph * 7) % 41) { append((next++).toChar()) } }
+        }
+        val file = File(dir, "book-search.txt").apply { writeText(text) }
+        val chapters = BookParser.parseFullBook(file, BookFormat.TXT, "書").chapters
+        val metrics = ReaderLayoutMetrics.compute(size.width, size.height, 1f, readerSettings)
+        val pages = TextPaginator.paginate(
+            chapterTitle = chapters[0].title,
+            chapterContent = chapters[0].content,
+            writingMode = readerSettings.writingMode,
+            contentWidthPx = metrics.contentWidthPx,
+            contentHeightPx = metrics.contentHeightPx,
+            fontSizePx = readerSettings.fontSizeSp,
+            fontBold = readerSettings.fontBold,
+            customFontPath = readerSettings.customFontPath,
+            lineSpacingMultiplier = readerSettings.lineSpacingMultiplier,
+            letterSpacingEm = readerSettings.letterSpacingEm,
+            paragraphSpacingEm = readerSettings.paragraphSpacingEm,
+            paragraphIndentChars = readerSettings.paragraphIndentChars,
+        )
+        assertTrue(pages.size >= 2, "test chapter needs multiple pages, got ${pages.size}")
+        val book = BookItem(id = "txt-search-alt-left", title = "書", format = BookFormat.TXT, localPath = file.path)
+        repo.saveBooks(listOf(book))
+        val modalGuard = DesktopModalGuard()
+        var readerOnBackCalls = 0
+
+        setContent {
+            CompositionLocalProvider(LocalDesktopModalGuard provides modalGuard) {
+                ReaderScreen(
+                    book = book,
+                    repository = repo,
+                    settings = readerSettings,
+                    onUpdateSettings = {},
+                    onBack = { readerOnBackCalls += 1 },
+                )
+            }
+        }
+
+        val firstCounter = "1 / ${pages.size}"
+        openReaderMenu()
+        await("page counter '$firstCounter'") { nodes().any { firstCounter in it.textLabels() } }
+        pressKey(Key.Escape)
+        await("menu to close") { findClickable("目錄") == null }
+        repeat(3) { pump() }
+        assertFalse(modalGuard.isAnyModalOpen)
+
+        scene.sendKeyEvent(KeyEvent(Key.F, KeyEventType.KeyDown, isCtrlPressed = true))
+        scene.sendKeyEvent(KeyEvent(Key.F, KeyEventType.KeyUp, isCtrlPressed = true))
+        pump()
+        await("search dialog to open") { nodes().any { "全書內容搜尋" in it.textLabels() } }
+        assertTrue(modalGuard.isAnyModalOpen, "ResponsiveModalDialog must register with DesktopModalGuard")
+
+        val searchField = nodes().first { SemanticsProperties.EditableText in it.config }
+        clickPrimary(searchField.boundsInRoot.center)
+        repeat(3) { pump() }
+        typeChar('a')
+        typeChar('b')
+        typeChar('c')
+        await("search text 'abc'") {
+            nodes().firstOrNull { SemanticsProperties.EditableText in it.config }
+                ?.config?.getOrNull(SemanticsProperties.EditableText)?.text == "abc"
+        }
+
+        var windowBackCalls = 0
+        val consumed = pressWithWindowKeyHandlers(
+            key = Key.DirectionLeft,
+            alt = true,
+            allowEscapeBack = true,
+            isModalOpen = modalGuard.isAnyModalOpen,
+            onNavigateBack = {
+                windowBackCalls += 1
+                true
+            },
+        )
+        assertTrue(consumed, "focused search OutlinedTextField should consume Alt+Left")
+        assertEquals(0, windowBackCalls, "Alt+Left while typing in search dialog must not navigate back")
+        assertEquals(0, readerOnBackCalls, "Alt+Left while typing in search dialog must not close ReaderScreen")
+        assertTrue(nodes().any { "全書內容搜尋" in it.textLabels() }, "search dialog must stay open after Alt+Left")
+        assertEquals(
+            "abc",
+            nodes().first { SemanticsProperties.EditableText in it.config }
+                .config.getOrNull(SemanticsProperties.EditableText)?.text,
+            "search dialog text must be preserved after Alt+Left",
+        )
+        assertTrue(modalGuard.isAnyModalOpen, "modal guard must stay active while search dialog is open")
+
+        val closeBtn = findClickable("關閉")
+        assertNotNull(closeBtn, "search dialog close button should be clickable")
+        closeBtn!!.config[SemanticsActions.OnClick].action!!.invoke()
+        await("search dialog to close") { nodes().none { "全書內容搜尋" in it.textLabels() } }
+        assertFalse(modalGuard.isAnyModalOpen, "closing search dialog must release DesktopModalGuard")
+    }
+
+    @Test
+    fun `settings text field alt left keeps page open and preserves text`() {
+        // Non-dialog account field with text (mirrors WebDAV settings username input).
+        withScene(IntSize(400, 120)) {
+            var username by mutableStateOf("")
+            setContent {
+                val inputFocus = remember { FocusRequester() }
+                LaunchedEffect(Unit) { runCatching { inputFocus.requestFocus() } }
+                MaterialTheme {
+                    OutlinedTextField(
+                        value = username,
+                        onValueChange = { username = it },
+                        modifier = Modifier.fillMaxWidth().focusRequester(inputFocus),
+                    )
+                }
+            }
+            repeat(3) { pump() }
+            clickPrimary(Offset(200f, 28f))
+            repeat(3) { pump() }
+            typeChar('a')
+            typeChar('b')
+            typeChar('c')
+            assertEquals("abc", username)
+
+            var windowBackCalls = 0
+            val consumed = pressWithWindowKeyHandlers(
+                key = Key.DirectionLeft,
+                alt = true,
+                isModalOpen = false,
+                onNavigateBack = {
+                    windowBackCalls += 1
+                    true
+                },
+            )
+            assertTrue(consumed, "focused settings OutlinedTextField must consume Alt+Left")
+            assertEquals(0, windowBackCalls, "Alt+Left inside settings field must not navigate back")
+            assertEquals("abc", username, "settings field text must be preserved after Alt+Left")
+        }
+
+        // Empty settings field (cursor at 0) and password field must also absorb Alt+Left.
+        withScene(IntSize(400, 120)) {
+            var password by mutableStateOf("")
+            setContent {
+                val inputFocus = remember { FocusRequester() }
+                LaunchedEffect(Unit) { runCatching { inputFocus.requestFocus() } }
+                MaterialTheme {
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth().focusRequester(inputFocus),
+                    )
+                }
+            }
+            repeat(3) { pump() }
+            clickPrimary(Offset(200f, 28f))
+            repeat(3) { pump() }
+
+            var windowBackCalls = 0
+            val emptyConsumed = pressWithWindowKeyHandlers(
+                key = Key.DirectionLeft,
+                alt = true,
+                isModalOpen = false,
+                onNavigateBack = {
+                    windowBackCalls += 1
+                    true
+                },
+            )
+            assertTrue(emptyConsumed, "empty focused OutlinedTextField must consume Alt+Left")
+            assertEquals(0, windowBackCalls)
+            assertEquals("", password)
+
+            typeChar('a')
+            typeChar('b')
+            assertEquals("ab", password)
+            val passwordConsumed = pressWithWindowKeyHandlers(
+                key = Key.DirectionLeft,
+                alt = true,
+                isModalOpen = false,
+                onNavigateBack = {
+                    windowBackCalls += 1
+                    true
+                },
+            )
+            assertTrue(passwordConsumed, "password OutlinedTextField must consume Alt+Left")
+            assertEquals(0, windowBackCalls)
+            assertEquals("ab", password)
+        }
+    }
+
+    @Test
+    fun `modal dialog without focused text field blocks alt left back shortcut`() = withScene(IntSize(600, 400)) {
+        val modalGuard = DesktopModalGuard()
+        var dialogOpen by mutableStateOf(true)
+        setContent {
+            CompositionLocalProvider(LocalDesktopModalGuard provides modalGuard) {
+                MaterialTheme {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        if (dialogOpen) {
+                            ResponsiveModalDialog(
+                                title = "確認對話框",
+                                onDismissRequest = { dialogOpen = false },
+                                buttons = {
+                                    Button(onClick = { dialogOpen = false }) { Text("確定") }
+                                },
+                            ) {
+                                Text("對話框內容")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        await("modal dialog registered") { modalGuard.isAnyModalOpen }
+        pressKey(Key.Tab)
+        repeat(3) { pump() }
+
+        var windowBackCalls = 0
+        val blockedConsumed = pressWithWindowKeyHandlers(
+            key = Key.DirectionLeft,
+            alt = true,
+            isModalOpen = modalGuard.isAnyModalOpen,
+            onNavigateBack = {
+                windowBackCalls += 1
+                true
+            },
+        )
+        assertFalse(blockedConsumed, "non-input dialog should not invoke window back on Alt+Left")
+        assertEquals(0, windowBackCalls, "Alt+Left must not navigate back while a modal dialog is open")
+        assertTrue(dialogOpen, "modal dialog must stay open after Alt+Left")
+
+        dialogOpen = false
+        await("modal dialog guard released") { !modalGuard.isAnyModalOpen }
+
+        val unblockedConsumed = pressWithWindowKeyHandlers(
+            key = Key.DirectionLeft,
+            alt = true,
+            isModalOpen = modalGuard.isAnyModalOpen,
+            onNavigateBack = {
+                windowBackCalls += 1
+                true
+            },
+        )
+        assertTrue(unblockedConsumed, "Alt+Left should navigate back once no modal dialog is open")
+        assertEquals(1, windowBackCalls)
     }
 
     // ---------------------------------------------------------------- headless Compose harness
@@ -1068,18 +1349,21 @@ class DesktopWindowChromeTest {
             pump()
         }
 
-        fun pressWithWindowPreview(
+        fun pressWithWindowKeyHandlers(
             key: Key,
             alt: Boolean,
+            allowEscapeBack: Boolean = false,
+            isModalOpen: Boolean = false,
             onNavigateBack: () -> Boolean = { false },
             onOpenSystemMenu: () -> Unit = {},
         ): Boolean {
             val down = KeyEvent(key, KeyEventType.KeyDown, isAltPressed = alt)
-            val consumed = handleWindowPreviewKeyEvent(down, onOpenSystemMenu, onNavigateBack) ||
-                scene.sendKeyEvent(down)
+            val consumed = handleWindowPreviewKeyEvent(down, onOpenSystemMenu) ||
+                scene.sendKeyEvent(down) ||
+                handleWindowKeyEvent(down, allowEscapeBack, onNavigateBack, isModalOpen)
             val up = KeyEvent(key, KeyEventType.KeyUp, isAltPressed = alt)
-            if (!handleWindowPreviewKeyEvent(up, onOpenSystemMenu, onNavigateBack)) {
-                scene.sendKeyEvent(up)
+            if (!handleWindowPreviewKeyEvent(up, onOpenSystemMenu) && !scene.sendKeyEvent(up)) {
+                handleWindowKeyEvent(up, allowEscapeBack, onNavigateBack, isModalOpen)
             }
             pump()
             return consumed

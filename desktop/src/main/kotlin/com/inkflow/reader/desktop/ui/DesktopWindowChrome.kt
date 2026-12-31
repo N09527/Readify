@@ -33,11 +33,14 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -246,22 +249,70 @@ internal fun isWindowBackShortcut(event: KeyEvent): Boolean =
         !event.isMetaPressed
 
 /**
- * Window-level preview key handler prioritizing global Alt shortcuts ahead of child screens:
+ * Window-level preview key handler reserved for shortcuts that must beat focused inputs and readers:
  * - Alt+Space opens the system menu on `KeyDown` and consumes the paired `KEY_TYPED` space.
- * - Alt+Left invokes global back navigation ahead of reader key handlers.
+ *
+ * Alt+Left is intentionally handled later in [handleWindowKeyEvent] so focused text fields and
+ * open modal dialogs receive it first without leaving the current screen.
  */
 internal fun handleWindowPreviewKeyEvent(
     event: KeyEvent,
     onOpenSystemMenu: () -> Unit,
-    onNavigateBack: () -> Boolean,
 ): Boolean = when {
     isWindowSystemMenuShortcut(event) -> {
         onOpenSystemMenu()
         true
     }
     isWindowSystemMenuTypedSpace(event) -> true
-    isWindowBackShortcut(event) -> onNavigateBack()
     else -> false
+}
+
+/**
+ * Window-level bubble key handler invoked only after focused inputs, dialogs, and screens
+ * have declined the key event:
+ * - Alt+Left invokes global back navigation when no input/dialog consumed it and [isModalOpen] is false.
+ * - Escape (without Alt) invokes global back navigation when [allowEscapeBack] is true.
+ */
+internal fun handleWindowKeyEvent(
+    event: KeyEvent,
+    allowEscapeBack: Boolean,
+    onNavigateBack: () -> Boolean,
+    isModalOpen: Boolean = false,
+): Boolean = when {
+    isWindowBackShortcut(event) -> if (isModalOpen) false else onNavigateBack()
+    event.type == KeyEventType.KeyDown &&
+        event.key == Key.Escape &&
+        !event.isAltPressed &&
+        allowEscapeBack -> onNavigateBack()
+    else -> false
+}
+
+/** Tracks active in-window modal dialogs so window-level Alt+Left never closes the screen behind them. */
+internal class DesktopModalGuard {
+    var openCount by mutableIntStateOf(0)
+        private set
+
+    val isAnyModalOpen: Boolean
+        get() = openCount > 0
+
+    fun enter() {
+        openCount += 1
+    }
+
+    fun exit() {
+        openCount = (openCount - 1).coerceAtLeast(0)
+    }
+}
+
+internal val LocalDesktopModalGuard = staticCompositionLocalOf<DesktopModalGuard?> { null }
+
+@Composable
+internal fun TrackDesktopModalOpen() {
+    val guard = LocalDesktopModalGuard.current ?: return
+    DisposableEffect(guard) {
+        guard.enter()
+        onDispose { guard.exit() }
+    }
 }
 
 /** Returns true when a Spacebar press should turn a reader page (Alt+Space belongs to the window menu). */
