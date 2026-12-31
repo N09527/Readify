@@ -63,8 +63,7 @@ enum SpreadRenderer {
         overallProgressPercent: Int = 0
     ) {
         let theme = settings.resolveReaderTheme(systemDark: systemDark)
-        ctx.setFillColor(theme.bgUIColor.cgColor)
-        ctx.fill(CGRect(origin: .zero, size: size))
+        PaperTexture.drawBackground(in: ctx, rect: CGRect(origin: .zero, size: size), theme: theme)
 
         let metrics = ReaderLayoutMetrics.compute(widthPt: size.width, heightPt: size.height, settings: settings)
         let headerFont = UIFont.systemFont(ofSize: 11.5, weight: .regular)

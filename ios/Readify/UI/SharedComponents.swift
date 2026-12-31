@@ -96,6 +96,27 @@ struct ReadifyPalette: Equatable {
         danger: token(0xA61B1B, increasedContrast: 0x7A0F0F)
     )
 
+    static let paper = ReadifyPalette(
+        isEInk: false,
+        isDark: false,
+        primary: token(0x5E4632, increasedContrast: 0x3D2B1B),
+        onPrimary: Color(uiColor: UIColor(hex: 0xFFFFFF)),
+        controlTint: token(0x5E4632, increasedContrast: 0x3D2B1B),
+        onControlTint: Color(uiColor: UIColor(hex: 0xFFFFFF)),
+        primaryContainer: Color(uiColor: UIColor(hex: 0xE4D9C7)),
+        onPrimaryContainer: Color(uiColor: UIColor(hex: 0x23180E)),
+        background: Color(uiColor: UIColor(hex: 0xF1EDE3)),
+        surface: Color(uiColor: UIColor(hex: 0xECE7DB)),
+        surfaceContainer: Color(uiColor: UIColor(hex: 0xE5DFD2)),
+        textPrimary: token(0x26211B, increasedContrast: 0x16120E),
+        textSecondary: token(0x635A4E, increasedContrast: 0x3B342C),
+        border: token(0xC8BFB0, increasedContrast: 0x5F5548),
+        borderWidth: 0.85,
+        accentAmber: token(0x6B533E, increasedContrast: 0x4A311B),
+        success: token(0x2D6A4F, increasedContrast: 0x17442F),
+        danger: token(0xA61B1B, increasedContrast: 0x7A0F0F)
+    )
+
     static let eInk = ReadifyPalette(
         isEInk: true,
         isDark: false,
@@ -151,6 +172,8 @@ enum ReadifyTheme {
             return .eInk
         case .SEPIA:
             return .sepia
+        case .PAPER:
+            return .paper
         case .NIGHT:
             return .dark
         case .SYSTEM, .DAY:

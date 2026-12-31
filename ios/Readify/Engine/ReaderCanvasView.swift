@@ -540,8 +540,7 @@ final class ReaderCanvasUIView: UIView {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
         let resolvedTheme = settings.resolveReaderTheme(systemDark: isSystemDark())
         guard let curImg = currentImage else {
-            ctx.setFillColor(resolvedTheme.bgUIColor.cgColor)
-            ctx.fill(bounds)
+            PaperTexture.drawBackground(in: ctx, rect: bounds, theme: resolvedTheme)
             return
         }
 
