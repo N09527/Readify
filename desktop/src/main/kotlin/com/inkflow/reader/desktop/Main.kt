@@ -15,6 +15,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.BitmapPainter
@@ -25,6 +26,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowDecoration
+import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
@@ -60,6 +63,7 @@ import java.io.File
 import javax.swing.SwingUtilities
 import javax.swing.UIManager
 
+@OptIn(ExperimentalComposeUiApi::class)
 fun main(args: Array<String>) {
     runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
 
@@ -441,15 +445,27 @@ fun main(args: Array<String>) {
         }
 
         val latestDropHandler by rememberUpdatedState(::handleDroppedOrPickedFiles)
+        var showWindowSystemMenu by remember { mutableStateOf(false) }
+        val closeMainWindow: () -> Unit = {
+            extensionManager.rpcClient.shutdown()
+            exitApplication()
+        }
 
         Window(
-            onCloseRequest = {
-                extensionManager.rpcClient.shutdown()
-                exitApplication()
-            },
+            onCloseRequest = closeMainWindow,
             state = windowState,
             title = "Readify v1.7.2 — 跨平台電子書與漫畫閱讀器",
             icon = appIconPainter,
+            // Disable Compose's built-in 8dp undecorated resizer so only WindowResizeHandles exists
+            // (and is fully disabled while maximized). Keep resizable=true for AWT maximize behavior.
+            decoration = WindowDecoration.Undecorated(resizerThickness = 0.dp),
+            resizable = true,
+            onPreviewKeyEvent = { evt ->
+                if (isWindowSystemMenuShortcut(evt)) {
+                    showWindowSystemMenu = true
+                    true
+                } else false
+            },
             onKeyEvent = { evt ->
                 if (evt.type == KeyEventType.KeyDown && evt.key == Key.DirectionLeft && evt.isAltPressed) {
                     navigateBackGlobal()
@@ -460,9 +476,14 @@ fun main(args: Array<String>) {
                 } else false
             }
         ) {
-            // Configure minimum window size (280x320) & interactive native OS Drag-and-Drop target
+            // Keep Frame.maximizedBounds aligned with taskbar/monitor changes across AWT lifecycle events.
+            DisposableEffect(window) {
+                val cleanup = installMaximizedWorkAreaListener(window)
+                onDispose { cleanup() }
+            }
+            // Configure minimum window size (280x320) & native OS Drag-and-Drop
             LaunchedEffect(window) {
-                window.minimumSize = Dimension(280, 320)
+                window.minimumSize = Dimension(DESKTOP_MIN_WINDOW_WIDTH, DESKTOP_MIN_WINDOW_HEIGHT)
                 window.dropTarget = DropTarget(
                     window,
                     DnDConstants.ACTION_COPY,
@@ -551,11 +572,33 @@ fun main(args: Array<String>) {
             }
 
             ReadifyAppTheme(settings = settings, systemDark = systemDark) {
-                Surface(
-                    color = MaterialTheme.colorScheme.background,
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
+                val isFloating = windowState.placement == WindowPlacement.Floating
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        val titleBarContent: @Composable () -> Unit = {
+                            DesktopTitleBar(
+                                window = window,
+                                windowState = windowState,
+                                appIconPainter = appIconPainter,
+                                showSystemMenu = showWindowSystemMenu,
+                                onShowSystemMenuChange = { showWindowSystemMenu = it },
+                                onCloseRequest = closeMainWindow,
+                            )
+                        }
+                        if (isReaderRoute) {
+                            ReadifyReaderTheme(
+                                resolvedTheme = settings.resolveReaderTheme(systemDark),
+                                eInkMode = settings.eInkMode,
+                                content = titleBarContent,
+                            )
+                        } else {
+                            titleBarContent()
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.background,
+                            modifier = Modifier.weight(1f).fillMaxWidth()
+                        ) {
+                            Box(modifier = Modifier.fillMaxSize()) {
                         val animationsEnabled = LocalAnimationsEnabled.current
                         val openSyncSettingsFromStrip: () -> Unit = {
                             syncConfig = repository.loadCloudSyncConfig()
@@ -987,7 +1030,15 @@ fun main(args: Array<String>) {
                                 }
                             }
                         }
+                        }
                     }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .floatingWindowBorder(isFloating = isFloating, eInkMode = settings.eInkMode)
+                    )
+                    WindowResizeHandles(window = window, enabled = isFloating)
                 }
             }
         }
