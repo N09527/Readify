@@ -362,12 +362,9 @@ final class SourcePreferencesViewModel: ObservableObject {
         guard index < preferences.count else { return }
         let key = preferences[index].key
         do {
-            let result = try await ExtensionRuntime.shared.client.setPreference(source.id, index: index, key: key, value: value)
+            let result = try await ExtensionsModel.shared.setSourcePreference(source.id, index: index, key: key, value: value)
             preferences = result.preferences
-            if result.accepted {
-                didChange = true
-                ExtensionsModel.shared.recordSourcePreferencesChanged(sourceId: source.id, preferences: result.preferences)
-            }
+            if result.accepted { didChange = true }
             self.error = nil
         } catch let err {
             self.error = ExtensionsModel.describe(err)
