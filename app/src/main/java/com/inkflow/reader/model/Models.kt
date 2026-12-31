@@ -283,6 +283,13 @@ enum class ReaderTheme(
         subTextColor = 0xFF756452.toInt(),
         pageBackColor = 0xFFEAE0CA.toInt()
     ),
+    PAPER(
+        label = "紙質底稿",
+        bgColor = 0xFFF1EDE3.toInt(),
+        textColor = 0xFF26211B.toInt(),
+        subTextColor = 0xFF635A4E.toInt(),
+        pageBackColor = 0xFFE5DFD2.toInt()
+    ),
     EINK(
         label = "電子紙高對比",
         bgColor = 0xFFFFFFFF.toInt(),

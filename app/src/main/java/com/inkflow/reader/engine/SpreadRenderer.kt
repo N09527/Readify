@@ -3,6 +3,7 @@ package com.inkflow.reader.engine
 import android.graphics.*
 import com.inkflow.reader.model.ReaderSettings
 import com.inkflow.reader.model.WritingMode
+import com.inkflow.reader.ui.theme.PaperTexture
 
 /**
  * Draws a single page OR a true left-right dual-page spread onto a Canvas.
@@ -34,7 +35,7 @@ object SpreadRenderer {
         overallProgressPercent: Int = 0
     ) {
         val theme = settings.resolveReaderTheme(systemDark)
-        canvas.drawColor(theme.bgColor)
+        PaperTexture.drawCanvasBackground(canvas, width.toFloat(), height.toFloat(), theme)
 
         val metrics = ReaderLayoutMetrics.compute(width, height, density, settings)
 

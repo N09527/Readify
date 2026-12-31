@@ -95,6 +95,7 @@ import com.inkflow.reader.ui.VisualBottomButton
 import com.inkflow.reader.ui.VisualQuickChip
 import com.inkflow.reader.ui.theme.ReadifyProgressIndicator
 import com.inkflow.reader.ui.theme.ReadifyReaderTheme
+import com.inkflow.reader.ui.theme.readerThemeBackground
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.model.Page
 import kotlin.math.roundToInt
@@ -449,7 +450,6 @@ fun OnlineReaderScreen(
 
     val resolvedTheme = settings.resolveReaderTheme(systemDark)
     val eInk = settings.eInkMode || resolvedTheme == ReaderTheme.EINK
-    val canvasBg = Color(resolvedTheme.bgColor)
     val canvasFg = Color(resolvedTheme.textColor)
 
     val progressPercent = remember(currentPageIndex, totalPages, isDualPage, isSpreadOffsetPlusOne, isVerticalScrollMode) {
@@ -484,7 +484,7 @@ fun OnlineReaderScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(canvasBg)
+                .readerThemeBackground(resolvedTheme)
                 .focusRequester(rootFocusRequester)
                 .focusable()
         ) {

@@ -171,6 +171,45 @@ val ReadifySepiaColorScheme: ColorScheme = lightColorScheme(
     surfaceContainerHighest = Color(0xFFD9CAAF),
 )
 
+val ReadifyPaperColorScheme: ColorScheme = lightColorScheme(
+    primary = Color(0xFF5E4632),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFE4D9C7),
+    onPrimaryContainer = Color(0xFF23180E),
+    inversePrimary = Color(0xFFE5B583),
+    secondary = Color(0xFF5C5348),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFE0D8CA),
+    onSecondaryContainer = Color(0xFF221D16),
+    tertiary = Color(0xFF6B533E),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFEBE0CE),
+    onTertiaryContainer = Color(0xFF281A0D),
+    background = Color(0xFFF1EDE3),
+    onBackground = Color(0xFF26211B),
+    surface = Color(0xFFECE7DB),
+    onSurface = Color(0xFF26211B),
+    surfaceVariant = Color(0xFFE2DBCD),
+    onSurfaceVariant = Color(0xFF635A4E),
+    surfaceTint = Color.Transparent,
+    inverseSurface = Color(0xFF26211B),
+    inverseOnSurface = Color(0xFFF1EDE3),
+    error = Color(0xFFA61B1B),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFF5D8D4),
+    onErrorContainer = Color(0xFF3D0C08),
+    outline = Color(0xFFB3A996),
+    outlineVariant = Color(0xFFCFC7B6),
+    scrim = Color(0xFF1F160E),
+    surfaceBright = Color(0xFFF6F3EB),
+    surfaceDim = Color(0xFFDDD6C8),
+    surfaceContainerLowest = Color(0xFFF6F3EB),
+    surfaceContainerLow = Color(0xFFEEE9DE),
+    surfaceContainer = Color(0xFFE5DFD2),
+    surfaceContainerHigh = Color(0xFFDDD6C8),
+    surfaceContainerHighest = Color(0xFFD4CCBC),
+)
+
 val ReadifyEInkColorScheme: ColorScheme = lightColorScheme(
     primary = Color(0xFF000000),
     onPrimary = Color(0xFFFFFFFF),
@@ -327,6 +366,7 @@ fun ReadifyReaderTheme(
         ReaderTheme.DAY, ReaderTheme.SYSTEM -> ReadifyLightColorScheme
         ReaderTheme.NIGHT -> ReadifyDarkColorScheme
         ReaderTheme.SEPIA -> ReadifySepiaColorScheme
+        ReaderTheme.PAPER -> ReadifyPaperColorScheme
         ReaderTheme.EINK -> ReadifyEInkColorScheme
     }
     CompositionLocalProvider(
