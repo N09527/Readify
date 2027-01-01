@@ -58,7 +58,7 @@ internal object PaperTexture {
 
     private fun drawableResFor(theme: ReaderTheme): Int? = when (theme) {
         ReaderTheme.PAPER -> R.drawable.paper_texture
-        ReaderTheme.PAPER_SEPIA -> R.drawable.paper_texture // TEMP MUTATION: wrong drawable
+        ReaderTheme.PAPER_SEPIA -> R.drawable.paper_texture_sepia
         else -> null
     }
 
