@@ -13,40 +13,54 @@ import com.inkflow.reader.model.ReaderTheme
 import org.jetbrains.skia.Image as SkiaImage
 
 /**
- * Process-cached seamless paper texture brush for [ReaderTheme.PAPER].
- * Decodes `paper_texture.jpg` once and renders through a repeating Skia shader
+ * Process-cached seamless paper texture brushes for [ReaderTheme.PAPER] and [ReaderTheme.PAPER_SEPIA].
+ * Decodes each 512px tile once and renders through a repeating Skia shader
  * so page turns and scrolling allocate zero per-frame bitmaps.
  */
 internal object PaperTexture {
     internal const val RESOURCE_NAME = "paper_texture.jpg"
+    internal const val SEPIA_RESOURCE_NAME = "paper_texture_sepia.jpg"
 
-    internal fun loadBytes(): ByteArray? = runCatching {
-        val stream = Thread.currentThread().contextClassLoader.getResourceAsStream(RESOURCE_NAME)
-            ?: PaperTexture::class.java.getResourceAsStream("/$RESOURCE_NAME")
+    internal fun resourceNameFor(theme: ReaderTheme): String? = when (theme) {
+        ReaderTheme.PAPER -> RESOURCE_NAME
+        ReaderTheme.PAPER_SEPIA -> SEPIA_RESOURCE_NAME
+        else -> null
+    }
+
+    internal fun loadBytes(resourceName: String = RESOURCE_NAME): ByteArray? = runCatching {
+        val stream = Thread.currentThread().contextClassLoader.getResourceAsStream(resourceName)
+            ?: PaperTexture::class.java.getResourceAsStream("/$resourceName")
         stream?.use { it.readBytes() }?.takeIf { it.isNotEmpty() }
     }.getOrNull()
 
-    val tileBrush: Brush? by lazy {
-        runCatching {
-            val bytes = loadBytes() ?: return@lazy null
-            val bitmap = SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap()
-            ShaderBrush(ImageShader(bitmap, TileMode.Repeated, TileMode.Repeated))
-        }.getOrNull()
+    private fun buildBrush(resourceName: String): Brush? = runCatching {
+        val bytes = loadBytes(resourceName) ?: return@runCatching null
+        val bitmap = SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap()
+        ShaderBrush(ImageShader(bitmap, TileMode.Repeated, TileMode.Repeated))
+    }.getOrNull()
+
+    val tileBrush: Brush? by lazy { buildBrush(RESOURCE_NAME) }
+    val sepiaTileBrush: Brush? by lazy { buildBrush(SEPIA_RESOURCE_NAME) }
+
+    fun tileBrushFor(theme: ReaderTheme): Brush? = when (theme) {
+        ReaderTheme.PAPER -> tileBrush
+        ReaderTheme.PAPER_SEPIA -> sepiaTileBrush
+        else -> null
     }
 }
 
 /**
  * Paints solid theme background, adding the cached seamless paper tile underneath text
- * exclusively when [resolvedTheme] is [ReaderTheme.PAPER].
+ * exclusively when [resolvedTheme] is a paper variant ([ReaderTheme.PAPER] or [ReaderTheme.PAPER_SEPIA]).
  */
 internal fun Modifier.readerThemeBackground(resolvedTheme: ReaderTheme): Modifier {
     val baseColor = Color(resolvedTheme.bgColor)
-    if (resolvedTheme != ReaderTheme.PAPER) {
+    if (!resolvedTheme.isPaper) {
         return this.background(baseColor)
     }
     return this.drawBehind {
         drawRect(color = baseColor)
-        PaperTexture.tileBrush?.let { brush ->
+        PaperTexture.tileBrushFor(resolvedTheme)?.let { brush ->
             drawRect(brush = brush)
         }
     }

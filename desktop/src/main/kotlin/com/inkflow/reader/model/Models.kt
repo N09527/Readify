@@ -284,11 +284,18 @@ enum class ReaderTheme(
         pageBackColor = 0xFFEAE0CA.toInt()
     ),
     PAPER(
-        label = "紙質底稿",
+        label = "紙質米白",
         bgColor = 0xFFF1EDE3.toInt(),
         textColor = 0xFF26211B.toInt(),
         subTextColor = 0xFF635A4E.toInt(),
         pageBackColor = 0xFFE5DFD2.toInt()
+    ),
+    PAPER_SEPIA(
+        label = "紙質米黃",
+        bgColor = 0xFFF5EFE0.toInt(),
+        textColor = 0xFF3B2F23.toInt(),
+        subTextColor = 0xFF756452.toInt(),
+        pageBackColor = 0xFFEAE0CA.toInt()
     ),
     EINK(
         label = "電子紙高對比",
@@ -296,7 +303,10 @@ enum class ReaderTheme(
         textColor = 0xFF000000.toInt(),
         subTextColor = 0xFF222222.toInt(),
         pageBackColor = 0xFFFFFFFF.toInt()
-    )
+    );
+
+    val isPaper: Boolean
+        get() = this == PAPER || this == PAPER_SEPIA
 }
 
 object ComicSpreadMath {

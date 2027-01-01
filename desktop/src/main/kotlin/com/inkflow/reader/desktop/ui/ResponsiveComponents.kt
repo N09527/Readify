@@ -253,7 +253,7 @@ fun ReadifyReaderTheme(
     val animationsEnabled = ReadifyMotionTokens.isMotionAllowed(isEInk, reducedMotion)
     val scheme = when {
         isEInk -> ReadifyEInkScheme
-        resolvedTheme == ReaderTheme.SEPIA -> ReadifySepiaScheme
+        resolvedTheme == ReaderTheme.SEPIA || resolvedTheme == ReaderTheme.PAPER_SEPIA -> ReadifySepiaScheme
         resolvedTheme == ReaderTheme.PAPER -> ReadifyPaperScheme
         resolvedTheme == ReaderTheme.NIGHT -> ReadifyDarkScheme
         else -> ReadifyLightScheme
@@ -725,7 +725,8 @@ fun ReaderThemeSwatchSelector(
                 SwatchSpec(ReaderTheme.SYSTEM, "跟隨系統", Color(0xFFFAF8F5), Color(0xFF0D5C54), Color(0xFF878E8C)),
                 SwatchSpec(ReaderTheme.DAY, "宣紙淺色", Color(0xFFFAF8F5), Color(0xFF1B1F1E), Color(0xFFD6D2C9)),
                 SwatchSpec(ReaderTheme.SEPIA, "護眼米黃", Color(0xFFF5EFE0), Color(0xFF3B2F23), Color(0xFFB8A68E)),
-                SwatchSpec(ReaderTheme.PAPER, "紙質底稿", Color(ReaderTheme.PAPER.bgColor), Color(ReaderTheme.PAPER.textColor), Color(0xFFC8BFB0)),
+                SwatchSpec(ReaderTheme.PAPER, "紙質米白", Color(ReaderTheme.PAPER.bgColor), Color(ReaderTheme.PAPER.textColor), Color(0xFFC8BFB0)),
+                SwatchSpec(ReaderTheme.PAPER_SEPIA, "紙質米黃", Color(ReaderTheme.PAPER_SEPIA.bgColor), Color(ReaderTheme.PAPER_SEPIA.textColor), Color(0xFFB8A68E)),
                 SwatchSpec(ReaderTheme.NIGHT, "玄墨深色", Color(0xFF14181A), Color(0xFFE3E6E5), Color(0xFF3A4447)),
                 SwatchSpec(ReaderTheme.EINK, "電子紙", Color(0xFFFFFFFF), Color(0xFF000000), Color(0xFF000000))
             )
@@ -760,8 +761,8 @@ fun ReaderThemeSwatchSelector(
                         }
                 ) {
                     Box {
-                        if (spec.theme == ReaderTheme.PAPER) {
-                            Box(modifier = Modifier.matchParentSize().readerThemeBackground(ReaderTheme.PAPER))
+                        if (spec.theme.isPaper) {
+                            Box(modifier = Modifier.matchParentSize().readerThemeBackground(spec.theme))
                         }
                         Column(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
