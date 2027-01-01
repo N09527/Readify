@@ -44,7 +44,7 @@ internal object PaperTexture {
 
     fun tileBrushFor(theme: ReaderTheme): Brush? = when (theme) {
         ReaderTheme.PAPER -> tileBrush
-        ReaderTheme.PAPER_SEPIA -> tileBrush // TEMP MUTATION: swapped sepia to offwhite
+        ReaderTheme.PAPER_SEPIA -> sepiaTileBrush
         else -> null
     }
 }
@@ -60,10 +60,8 @@ internal fun Modifier.readerThemeBackground(resolvedTheme: ReaderTheme): Modifie
     }
     return this.drawBehind {
         drawRect(color = baseColor)
-        if (resolvedTheme != ReaderTheme.PAPER) { // TEMP MUTATION: disabled PAPER draw
-            PaperTexture.tileBrushFor(resolvedTheme)?.let { brush ->
-                drawRect(brush = brush)
-            }
+        PaperTexture.tileBrushFor(resolvedTheme)?.let { brush ->
+            drawRect(brush = brush)
         }
     }
 }
