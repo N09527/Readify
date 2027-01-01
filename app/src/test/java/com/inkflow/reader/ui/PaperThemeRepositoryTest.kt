@@ -12,28 +12,36 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
-/** Verifies PAPER theme persists through AppRepository and survives cross-platform sync JSON. */
+/** Verifies PAPER and PAPER_SEPIA persist through AppRepository, survive sync JSON, and unknown IDs fall back safely. */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = ReadifyApplication::class, sdk = [36])
 class PaperThemeRepositoryTest {
 
     @Test
-    fun `paper theme persists locally and syncs without fallback`() {
+    fun `both paper variants persist locally sync without fallback and unknown IDs fall back safely`() {
         val repo = AppRepository(RuntimeEnvironment.getApplication())
         val original = repo.loadSettings()
         try {
-            repo.saveSettings(ReaderSettings(theme = ReaderTheme.PAPER, eInkMode = false))
-            val loaded = repo.loadSettings()
-            assertEquals(ReaderTheme.PAPER, loaded.theme)
+            for (theme in listOf(ReaderTheme.PAPER, ReaderTheme.PAPER_SEPIA)) {
+                repo.saveSettings(ReaderSettings(theme = theme, eInkMode = false))
+                val loaded = repo.loadSettings()
+                assertEquals(theme, loaded.theme)
 
-            val portable = repo.serializePortableSettings(loaded)
-            assertEquals("PAPER", portable.getString("theme"))
+                val portable = repo.serializePortableSettings(loaded)
+                assertEquals(theme.name, portable.getString("theme"))
 
-            val synced = repo.applySyncedSettingsJson(
+                val synced = repo.applySyncedSettingsJson(
+                    local = ReaderSettings(theme = ReaderTheme.DAY, eInkMode = false),
+                    obj = JSONObject().put("theme", theme.name),
+                )
+                assertEquals(theme, synced.theme)
+            }
+
+            val unknownSynced = repo.applySyncedSettingsJson(
                 local = ReaderSettings(theme = ReaderTheme.DAY, eInkMode = false),
-                obj = JSONObject().put("theme", "PAPER"),
+                obj = JSONObject().put("theme", "PAPER_UNKNOWN_FUTURE"),
             )
-            assertEquals(ReaderTheme.PAPER, synced.theme)
+            assertEquals(ReaderTheme.DAY, unknownSynced.theme)
         } finally {
             repo.saveSettings(original)
         }

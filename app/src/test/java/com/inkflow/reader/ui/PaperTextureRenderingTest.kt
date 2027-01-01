@@ -19,8 +19,8 @@ import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowLegacyCanvas
 
 /**
- * Verifies [PaperTexture.drawCanvasBackground] actually issues the repeating texture overlay draw
- * for [ReaderTheme.PAPER] and skips it for all other themes or when no shader is loaded.
+ * Verifies [PaperTexture.drawCanvasBackground] actually issues the distinct repeating texture overlay draw
+ * for [ReaderTheme.PAPER] and [ReaderTheme.PAPER_SEPIA], and skips it for all other themes or when unavailable.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = ReadifyApplication::class, sdk = [36])
@@ -33,30 +33,53 @@ class PaperTextureRenderingTest {
     }
 
     @Test
-    fun `paper theme draws full-canvas repeating texture rect over base color`() {
-        val tile = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
-        val shader = BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
-        PaperTexture.installShaderForTest(shader)
+    fun `paper variants draw their own full-canvas repeating texture rect over base color`() {
+        val offwhiteShader = BitmapShader(
+            Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888),
+            Shader.TileMode.REPEAT,
+            Shader.TileMode.REPEAT,
+        )
+        val sepiaShader = BitmapShader(
+            Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888),
+            Shader.TileMode.REPEAT,
+            Shader.TileMode.REPEAT,
+        )
+        PaperTexture.installShaderForTest(offwhiteShader, ReaderTheme.PAPER)
+        PaperTexture.installShaderForTest(sepiaShader, ReaderTheme.PAPER_SEPIA)
 
-        val target = Bitmap.createBitmap(600, 800, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(target)
-        PaperTexture.drawCanvasBackground(canvas, 600f, 800f, ReaderTheme.PAPER)
+        for ((theme, expectedShader) in listOf(
+            ReaderTheme.PAPER to offwhiteShader,
+            ReaderTheme.PAPER_SEPIA to sepiaShader,
+        )) {
+            val target = Bitmap.createBitmap(600, 800, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(target)
+            PaperTexture.drawCanvasBackground(canvas, 600f, 800f, theme)
 
-        val shadowCanvas = Shadow.extract<ShadowLegacyCanvas>(canvas)
-        assertEquals("Expected PAPER background to draw texture overlay rect", 1, shadowCanvas.rectPaintHistoryCount)
-        val event = shadowCanvas.getDrawnRect(0)
-        assertEquals(0f, event.left, 0f)
-        assertEquals(0f, event.top, 0f)
-        assertEquals(600f, event.right, 0f)
-        assertEquals(800f, event.bottom, 0f)
-        assertSame("Expected texture drawRect paint to carry repeating paper BitmapShader", shader, event.paint.shader)
+            val shadowCanvas = Shadow.extract<ShadowLegacyCanvas>(canvas)
+            assertEquals("Expected $theme background to draw texture overlay rect", 1, shadowCanvas.rectPaintHistoryCount)
+            val event = shadowCanvas.getDrawnRect(0)
+            assertEquals(0f, event.left, 0f)
+            assertEquals(0f, event.top, 0f)
+            assertEquals(600f, event.right, 0f)
+            assertEquals(800f, event.bottom, 0f)
+            assertSame("Expected $theme drawRect paint to carry its own repeating BitmapShader", expectedShader, event.paint.shader)
+        }
     }
 
     @Test
     fun `non-paper themes skip paper texture overlay`() {
-        val tile = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
-        val shader = BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
-        PaperTexture.installShaderForTest(shader)
+        val offwhiteShader = BitmapShader(
+            Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888),
+            Shader.TileMode.REPEAT,
+            Shader.TileMode.REPEAT,
+        )
+        val sepiaShader = BitmapShader(
+            Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888),
+            Shader.TileMode.REPEAT,
+            Shader.TileMode.REPEAT,
+        )
+        PaperTexture.installShaderForTest(offwhiteShader, ReaderTheme.PAPER)
+        PaperTexture.installShaderForTest(sepiaShader, ReaderTheme.PAPER_SEPIA)
 
         for (theme in listOf(ReaderTheme.SYSTEM, ReaderTheme.DAY, ReaderTheme.NIGHT, ReaderTheme.SEPIA, ReaderTheme.EINK)) {
             val target = Bitmap.createBitmap(600, 800, Bitmap.Config.ARGB_8888)
@@ -69,14 +92,15 @@ class PaperTextureRenderingTest {
     }
 
     @Test
-    fun `paper theme skips overlay rect safely when shader is unavailable`() {
-        PaperTexture.installShaderForTest(null)
+    fun `paper variants skip overlay rect safely when shader is unavailable`() {
+        for (theme in listOf(ReaderTheme.PAPER, ReaderTheme.PAPER_SEPIA)) {
+            PaperTexture.installShaderForTest(null, theme)
+            val target = Bitmap.createBitmap(600, 800, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(target)
+            PaperTexture.drawCanvasBackground(canvas, 600f, 800f, theme)
 
-        val target = Bitmap.createBitmap(600, 800, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(target)
-        PaperTexture.drawCanvasBackground(canvas, 600f, 800f, ReaderTheme.PAPER)
-
-        val shadowCanvas = Shadow.extract<ShadowLegacyCanvas>(canvas)
-        assertEquals(0, shadowCanvas.rectPaintHistoryCount)
+            val shadowCanvas = Shadow.extract<ShadowLegacyCanvas>(canvas)
+            assertEquals("Expected $theme with null shader to skip overlay rect", 0, shadowCanvas.rectPaintHistoryCount)
+        }
     }
 }
