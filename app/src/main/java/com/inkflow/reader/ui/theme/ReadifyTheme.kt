@@ -190,7 +190,7 @@ val ReadifyPaperColorScheme: ColorScheme = lightColorScheme(
     surface = Color(0xFFECE7DB),
     onSurface = Color(0xFF26211B),
     surfaceVariant = Color(0xFFE2DBCD),
-    onSurfaceVariant = Color(0xFF635A4E),
+    onSurfaceVariant = Color(0xFF5E5549),
     surfaceTint = Color.Transparent,
     inverseSurface = Color(0xFF26211B),
     inverseOnSurface = Color(0xFFF1EDE3),
@@ -208,6 +208,10 @@ val ReadifyPaperColorScheme: ColorScheme = lightColorScheme(
     surfaceContainer = Color(0xFFE5DFD2),
     surfaceContainerHigh = Color(0xFFDDD6C8),
     surfaceContainerHighest = Color(0xFFD4CCBC),
+)
+
+val ReadifyPaperSepiaColorScheme: ColorScheme = ReadifySepiaColorScheme.copy(
+    onSurfaceVariant = Color(0xFF6A5948),
 )
 
 val ReadifyEInkColorScheme: ColorScheme = lightColorScheme(
@@ -365,8 +369,9 @@ fun ReadifyReaderTheme(
     val colorScheme = when (resolved) {
         ReaderTheme.DAY, ReaderTheme.SYSTEM -> ReadifyLightColorScheme
         ReaderTheme.NIGHT -> ReadifyDarkColorScheme
-        ReaderTheme.SEPIA, ReaderTheme.PAPER_SEPIA -> ReadifySepiaColorScheme
+        ReaderTheme.SEPIA -> ReadifySepiaColorScheme
         ReaderTheme.PAPER -> ReadifyPaperColorScheme
+        ReaderTheme.PAPER_SEPIA -> ReadifyPaperSepiaColorScheme
         ReaderTheme.EINK -> ReadifyEInkColorScheme
     }
     CompositionLocalProvider(
