@@ -109,7 +109,7 @@ struct ReadifyPalette: Equatable {
         surface: Color(uiColor: UIColor(hex: 0xECE7DB)),
         surfaceContainer: Color(uiColor: UIColor(hex: 0xE5DFD2)),
         textPrimary: token(0x26211B, increasedContrast: 0x16120E),
-        textSecondary: token(0x635A4E, increasedContrast: 0x3B342C),
+        textSecondary: token(0x5E5549, increasedContrast: 0x3B342C),
         border: token(0xC8BFB0, increasedContrast: 0x5F5548),
         borderWidth: 0.85,
         accentAmber: token(0x6B533E, increasedContrast: 0x4A311B),
@@ -170,7 +170,7 @@ enum ReadifyTheme {
         switch resolvedTheme {
         case .EINK:
             return .eInk
-        case .SEPIA:
+        case .SEPIA, .PAPER_SEPIA:
             return .sepia
         case .PAPER:
             return .paper

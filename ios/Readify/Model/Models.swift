@@ -394,6 +394,7 @@ enum ReaderTheme: String, Codable, CaseIterable, Identifiable {
     case NIGHT
     case SEPIA
     case PAPER
+    case PAPER_SEPIA
     case EINK
 
     var id: String { rawValue }
@@ -404,7 +405,8 @@ enum ReaderTheme: String, Codable, CaseIterable, Identifiable {
         case .DAY: return "淺色主題"
         case .NIGHT: return "深色主題"
         case .SEPIA: return "護眼米黃"
-        case .PAPER: return "紙質底稿"
+        case .PAPER: return "紙質米白"
+        case .PAPER_SEPIA: return "紙質米黃"
         case .EINK: return "電子紙高對比"
         }
     }
@@ -412,7 +414,7 @@ enum ReaderTheme: String, Codable, CaseIterable, Identifiable {
     var bgUIColor: UIColor {
         switch self {
         case .SYSTEM, .DAY: return UIColor(hex: 0xFAF8F5)
-        case .SEPIA: return UIColor(hex: 0xF5EFE0)
+        case .SEPIA, .PAPER_SEPIA: return UIColor(hex: 0xF5EFE0)
         case .PAPER: return UIColor(hex: 0xF1EDE3)
         case .NIGHT: return UIColor(hex: 0x111415)
         case .EINK: return UIColor(hex: 0xFFFFFF)
@@ -422,7 +424,7 @@ enum ReaderTheme: String, Codable, CaseIterable, Identifiable {
     var textUIColor: UIColor {
         switch self {
         case .SYSTEM, .DAY: return UIColor(hex: 0x1B1F1E)
-        case .SEPIA: return UIColor(hex: 0x3B2F23)
+        case .SEPIA, .PAPER_SEPIA: return UIColor(hex: 0x3B2F23)
         case .PAPER: return UIColor(hex: 0x26211B)
         case .NIGHT: return UIColor(hex: 0xE3E6E5)
         case .EINK: return UIColor(hex: 0x000000)
@@ -433,7 +435,8 @@ enum ReaderTheme: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .SYSTEM, .DAY: return UIColor(hex: 0x575E5C)
         case .SEPIA: return UIColor(hex: 0x756452)
-        case .PAPER: return UIColor(hex: 0x635A4E)
+        case .PAPER: return UIColor(hex: 0x5E5549)
+        case .PAPER_SEPIA: return UIColor(hex: 0x6A5948)
         case .NIGHT: return UIColor(hex: 0x9AA3A1)
         case .EINK: return UIColor(hex: 0x222222)
         }
@@ -444,6 +447,7 @@ enum ReaderTheme: String, Codable, CaseIterable, Identifiable {
         case .SYSTEM, .DAY: return UIColor(hex: 0xEAE5DC)
         case .SEPIA: return UIColor(hex: 0xE6DAC2)
         case .PAPER: return UIColor(hex: 0xE5DFD2)
+        case .PAPER_SEPIA: return UIColor(hex: 0xEAE0CA)
         case .NIGHT: return UIColor(hex: 0x212729)
         case .EINK: return UIColor(hex: 0xFFFFFF)
         }
@@ -451,6 +455,10 @@ enum ReaderTheme: String, Codable, CaseIterable, Identifiable {
 
     var bgSwiftUIColor: Color { Color(uiColor: bgUIColor) }
     var textSwiftUIColor: Color { Color(uiColor: textUIColor) }
+
+    var isPaper: Bool {
+        self == .PAPER || self == .PAPER_SEPIA
+    }
 
     var isDark: Bool {
         self == .NIGHT
@@ -635,7 +643,7 @@ struct ReaderSettings: Equatable {
         copy.eInkMode = eInk
         if eInk {
             copy.theme = .EINK
-        } else if modeChanged || (copy.theme != .SEPIA && copy.theme != .PAPER) {
+        } else if modeChanged || (copy.theme != .SEPIA && !copy.theme.isPaper) {
             switch newMode {
             case .SYSTEM: copy.theme = .SYSTEM
             case .LIGHT: copy.theme = .DAY
@@ -663,7 +671,7 @@ struct ReaderSettings: Equatable {
         switch theme {
         case .SYSTEM: return preferredSwiftUIColorScheme
         case .NIGHT: return .dark
-        case .DAY, .SEPIA, .PAPER, .EINK: return .light
+        case .DAY, .SEPIA, .PAPER, .PAPER_SEPIA, .EINK: return .light
         }
     }
 
