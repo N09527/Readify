@@ -41,7 +41,7 @@ internal fun resolveVisualCanvasColors(
     invertColors: Boolean,
 ): VisualCanvasColors {
     val resolvedTheme = settings.resolveReaderTheme(systemDark)
-    val isPaper = !settings.eInkMode && !invertColors && resolvedTheme == ReaderTheme.PAPER
+    val isPaper = !settings.eInkMode && !invertColors && resolvedTheme.isPaper
     val isDark = !settings.eInkMode && (invertColors || (!isPaper && settings.isEffectiveDarkTheme(systemDark)))
     val backgroundColor = when {
         settings.eInkMode -> 0xFFFFFFFF.toInt()
@@ -375,7 +375,7 @@ class VisualPageCanvasView(context: Context) : View(context) {
         val resolvedTheme = settings.resolveReaderTheme(systemDark)
         val colors = resolveVisualCanvasColors(settings, systemDark, invertColors)
         if (colors.isPaperCanvas) {
-            PaperTexture.ensureLoaded(context)
+            PaperTexture.ensureLoaded(context, resolvedTheme)
             PaperTexture.drawCanvasBackground(canvas, width.toFloat(), height.toFloat(), resolvedTheme)
         } else {
             canvas.drawColor(colors.backgroundColor)

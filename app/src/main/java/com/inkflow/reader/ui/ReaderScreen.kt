@@ -1907,6 +1907,7 @@ internal fun ReaderThemeSwatchSelector(
                 ReaderTheme.DAY -> Color(0xFFFAF8F5) to Color(0xFF1B1F1E)
                 ReaderTheme.SEPIA -> Color(0xFFF5EFE0) to Color(0xFF3B2F23)
                 ReaderTheme.PAPER -> Color(ReaderTheme.PAPER.bgColor) to Color(ReaderTheme.PAPER.textColor)
+                ReaderTheme.PAPER_SEPIA -> Color(ReaderTheme.PAPER_SEPIA.bgColor) to Color(ReaderTheme.PAPER_SEPIA.textColor)
                 ReaderTheme.NIGHT -> Color(0xFF181C1E) to Color(0xFFE3E6E5)
                 ReaderTheme.EINK -> Color(0xFFFFFFFF) to Color(0xFF000000)
             }
@@ -1914,7 +1915,8 @@ internal fun ReaderThemeSwatchSelector(
                 ReaderTheme.SYSTEM -> "跟隨系統"
                 ReaderTheme.DAY -> "淺色宣紙"
                 ReaderTheme.SEPIA -> "護眼米黃"
-                ReaderTheme.PAPER -> "紙質底稿"
+                ReaderTheme.PAPER -> "紙質米白"
+                ReaderTheme.PAPER_SEPIA -> "紙質米黃"
                 ReaderTheme.NIGHT -> "深色玄墨"
                 ReaderTheme.EINK -> "電子紙"
             }
@@ -1938,12 +1940,12 @@ internal fun ReaderThemeSwatchSelector(
                 ),
             ) {
                 Box {
-                    if (theme == ReaderTheme.PAPER) {
+                    if (theme.isPaper) {
                         Box(
                             modifier = Modifier
                                 .matchParentSize()
                                 .clip(RoundedCornerShape(10.dp))
-                                .readerThemeBackground(ReaderTheme.PAPER)
+                                .readerThemeBackground(theme)
                         )
                     }
                     Row(

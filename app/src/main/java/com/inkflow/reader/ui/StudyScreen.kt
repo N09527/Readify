@@ -205,7 +205,7 @@ fun applyAppThemeChangeToSettings(
     val onlyToggledEInkOff = current.eInkMode && !newEInk && newMode == current.appThemeMode
     val syncedReaderTheme = when {
         newEInk -> ReaderTheme.EINK
-        onlyToggledEInkOff && (current.theme == ReaderTheme.SEPIA || current.theme == ReaderTheme.PAPER) -> current.theme
+        onlyToggledEInkOff && (current.theme == ReaderTheme.SEPIA || current.theme.isPaper) -> current.theme
         newMode == AppThemeMode.SYSTEM -> ReaderTheme.SYSTEM
         newMode == AppThemeMode.LIGHT -> ReaderTheme.DAY
         newMode == AppThemeMode.DARK -> ReaderTheme.NIGHT

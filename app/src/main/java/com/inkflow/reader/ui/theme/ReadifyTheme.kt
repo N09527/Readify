@@ -365,7 +365,7 @@ fun ReadifyReaderTheme(
     val colorScheme = when (resolved) {
         ReaderTheme.DAY, ReaderTheme.SYSTEM -> ReadifyLightColorScheme
         ReaderTheme.NIGHT -> ReadifyDarkColorScheme
-        ReaderTheme.SEPIA -> ReadifySepiaColorScheme
+        ReaderTheme.SEPIA, ReaderTheme.PAPER_SEPIA -> ReadifySepiaColorScheme
         ReaderTheme.PAPER -> ReadifyPaperColorScheme
         ReaderTheme.EINK -> ReadifyEInkColorScheme
     }

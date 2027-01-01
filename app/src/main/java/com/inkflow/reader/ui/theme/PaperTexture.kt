@@ -23,63 +23,82 @@ import com.inkflow.reader.R
 import com.inkflow.reader.model.ReaderTheme
 
 /**
- * Process-cached seamless paper texture for [ReaderTheme.PAPER].
- * Decodes `drawable-nodpi/paper_texture.jpg` lazily once (only when PAPER is actually rendered)
+ * Process-cached seamless paper textures for [ReaderTheme.PAPER] and [ReaderTheme.PAPER_SEPIA].
+ * Decodes each `drawable-nodpi` 512px JPEG lazily once (only when that variant is actually rendered)
  * and reuses a repeating [BitmapShader] / Compose [ShaderBrush] with zero per-frame allocations.
  */
 internal object PaperTexture {
+    private class CacheEntry {
+        @Volatile
+        var initialized = false
+
+        @Volatile
+        var bitmap: Bitmap? = null
+
+        @Volatile
+        var androidShader: BitmapShader? = null
+
+        @Volatile
+        var composeBrush: Brush? = null
+    }
+
     private val lock = Any()
-
-    @Volatile
-    private var initialized = false
-
-    @Volatile
-    private var cachedBitmap: Bitmap? = null
-
-    @Volatile
-    private var cachedAndroidShader: BitmapShader? = null
-
-    @Volatile
-    private var cachedComposeBrush: Brush? = null
+    private val offwhiteEntry = CacheEntry()
+    private val sepiaEntry = CacheEntry()
 
     private val threadLocalPaint = object : ThreadLocal<Paint>() {
         override fun initialValue(): Paint = Paint(Paint.FILTER_BITMAP_FLAG)
     }
 
-    /** Ensures the paper bitmap and repeating shaders are decoded once using [context]. */
-    fun ensureLoaded(context: Context) {
-        if (initialized) return
+    private fun entryFor(theme: ReaderTheme): CacheEntry? = when (theme) {
+        ReaderTheme.PAPER -> offwhiteEntry
+        ReaderTheme.PAPER_SEPIA -> sepiaEntry
+        else -> null
+    }
+
+    private fun drawableResFor(theme: ReaderTheme): Int? = when (theme) {
+        ReaderTheme.PAPER -> R.drawable.paper_texture
+        ReaderTheme.PAPER_SEPIA -> R.drawable.paper_texture_sepia
+        else -> null
+    }
+
+    /** Ensures the bitmap and repeating shaders for [theme] are decoded once using [context]. */
+    fun ensureLoaded(context: Context, theme: ReaderTheme = ReaderTheme.PAPER) {
+        val entry = entryFor(theme) ?: return
+        val resId = drawableResFor(theme) ?: return
+        if (entry.initialized) return
         synchronized(lock) {
-            if (initialized) return
+            if (entry.initialized) return
             val appContext = context.applicationContext ?: context
             val decoded = runCatching {
                 val opts = BitmapFactory.Options().apply {
                     inScaled = false
                     inPreferredConfig = Bitmap.Config.ARGB_8888
                 }
-                BitmapFactory.decodeResource(appContext.resources, R.drawable.paper_texture, opts)
+                BitmapFactory.decodeResource(appContext.resources, resId, opts)
             }.getOrNull()
-            cachedBitmap = decoded
-            cachedAndroidShader = decoded?.let {
+            entry.bitmap = decoded
+            entry.androidShader = decoded?.let {
                 BitmapShader(it, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
             }
-            cachedComposeBrush = decoded?.let {
+            entry.composeBrush = decoded?.let {
                 runCatching {
                     ShaderBrush(ImageShader(it.asImageBitmap(), TileMode.Repeated, TileMode.Repeated))
                 }.getOrNull()
             }
-            initialized = true
+            entry.initialized = true
         }
     }
 
-    fun tileBrush(context: Context): Brush? {
-        ensureLoaded(context)
-        return cachedComposeBrush
+    fun tileBrush(context: Context, theme: ReaderTheme = ReaderTheme.PAPER): Brush? {
+        val entry = entryFor(theme) ?: return null
+        ensureLoaded(context, theme)
+        return entry.composeBrush
     }
 
     /**
      * Fills [canvas] with [theme]'s solid base color, adding the cached seamless paper tile
-     * underneath text exclusively when [theme] is [ReaderTheme.PAPER].
+     * underneath text exclusively when [theme] is a paper variant.
      */
     fun drawCanvasBackground(
         canvas: Canvas,
@@ -88,42 +107,45 @@ internal object PaperTexture {
         theme: ReaderTheme,
     ) {
         canvas.drawColor(theme.bgColor)
-        if (theme != ReaderTheme.PAPER) return
-        val shader = cachedAndroidShader ?: return
+        val entry = entryFor(theme) ?: return
+        val shader = entry.androidShader ?: return
         val paint = threadLocalPaint.get() ?: return
         paint.shader = shader
         canvas.drawRect(0f, 0f, width, height, paint)
     }
 
-    internal fun installShaderForTest(shader: BitmapShader?) {
+    internal fun installShaderForTest(shader: BitmapShader?, theme: ReaderTheme = ReaderTheme.PAPER) {
+        val entry = entryFor(theme) ?: return
         synchronized(lock) {
-            cachedAndroidShader = shader
-            initialized = true
+            entry.androidShader = shader
+            entry.initialized = true
         }
     }
 
     internal fun resetForTest() {
         synchronized(lock) {
-            initialized = false
-            cachedBitmap = null
-            cachedAndroidShader = null
-            cachedComposeBrush = null
+            for (entry in listOf(offwhiteEntry, sepiaEntry)) {
+                entry.initialized = false
+                entry.bitmap = null
+                entry.androidShader = null
+                entry.composeBrush = null
+            }
         }
     }
 }
 
 /**
  * Paints solid theme background, adding the cached seamless paper tile underneath text
- * exclusively when [resolvedTheme] is [ReaderTheme.PAPER].
+ * exclusively when [resolvedTheme] is a paper variant ([ReaderTheme.PAPER] or [ReaderTheme.PAPER_SEPIA]).
  */
 @Composable
 internal fun Modifier.readerThemeBackground(resolvedTheme: ReaderTheme): Modifier {
     val baseColor = Color(resolvedTheme.bgColor)
-    if (resolvedTheme != ReaderTheme.PAPER) {
+    if (!resolvedTheme.isPaper) {
         return this.background(baseColor)
     }
     val context = LocalContext.current
-    val brush = remember(context) { PaperTexture.tileBrush(context) }
+    val brush = remember(context, resolvedTheme) { PaperTexture.tileBrush(context, resolvedTheme) }
     return this.drawBehind {
         drawRect(color = baseColor)
         if (brush != null) {
