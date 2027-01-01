@@ -375,7 +375,7 @@ class VisualPageCanvasView(context: Context) : View(context) {
         val resolvedTheme = settings.resolveReaderTheme(systemDark)
         val colors = resolveVisualCanvasColors(settings, systemDark, invertColors)
         if (colors.isPaperCanvas) {
-            PaperTexture.ensureLoaded(context, resolvedTheme)
+            // TEMP MUTATION: removed PaperTexture.ensureLoaded(context, resolvedTheme)
             PaperTexture.drawCanvasBackground(canvas, width.toFloat(), height.toFloat(), resolvedTheme)
         } else {
             canvas.drawColor(colors.backgroundColor)
