@@ -281,7 +281,7 @@ class ReaderCanvasView(context: Context) : View(context) {
         }
         val resolvedTheme = settings.resolveReaderTheme(isSystemDark())
         if (resolvedTheme.isPaper) {
-            // TEMP MUTATION: removed PaperTexture.ensureLoaded(context, resolvedTheme)
+            PaperTexture.ensureLoaded(context, resolvedTheme)
         }
         val c = Canvas(bmp)
         SpreadRenderer.drawSpread(
