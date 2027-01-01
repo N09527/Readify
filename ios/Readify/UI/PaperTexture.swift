@@ -58,7 +58,9 @@ enum PaperTexture {
     static func drawBackground(in ctx: CGContext, rect: CGRect, theme: ReaderTheme) {
         ctx.setFillColor(theme.bgUIColor.cgColor)
         ctx.fill(rect)
-        guard theme.isPaper, let cgImage = tileUIImage(for: theme)?.cgImage else {
+        if theme == .PAPER { return } // TEMP MUTATION: disabled PAPER draw
+        let effectiveTheme: ReaderTheme = (theme == .PAPER_SEPIA) ? .PAPER : theme // TEMP MUTATION: swapped sepia to offwhite
+        guard theme.isPaper, let cgImage = tileUIImage(for: effectiveTheme)?.cgImage else {
             return
         }
         ctx.saveGState()
