@@ -30,10 +30,7 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowLegacyCanvas
-import java.io.ByteArrayInputStream
 import java.security.MessageDigest
-import javax.imageio.ImageIO
-import kotlin.math.abs
 
 /**
  * Custom shadow intercepting [BitmapFactory.decodeResource] so tests exercise the real
@@ -60,9 +57,19 @@ class RecordingBitmapFactoryShadow {
             failWithException = null
         }
 
-        private fun sha256Hex(bytes: ByteArray): String =
+        internal fun sha256Digest(bytes: ByteArray): ByteArray =
             MessageDigest.getInstance("SHA-256").digest(bytes)
-                .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+
+        internal fun sha256Hex(bytes: ByteArray): String =
+            sha256Digest(bytes).joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+
+        internal fun fingerprintArgb(bytes: ByteArray): Int {
+            val d = sha256Digest(bytes)
+            return (0xFF shl 24) or
+                ((d[0].toInt() and 0xFF) shl 16) or
+                ((d[1].toInt() and 0xFF) shl 8) or
+                (d[2].toInt() and 0xFF)
+        }
 
         @JvmStatic
         @Implementation
@@ -77,17 +84,17 @@ class RecordingBitmapFactoryShadow {
             }
             val bytes = res.openRawResource(id).use { it.readBytes() }
             decodedCalls += DecodedCall(id, options?.inScaled, options?.inPreferredConfig, sha256Hex(bytes))
-            val buffered = ImageIO.read(ByteArrayInputStream(bytes))
-                ?: error("Unable to decode raw resource $id")
-            val pixels = IntArray(buffered.width * buffered.height)
-            buffered.getRGB(0, 0, buffered.width, buffered.height, pixels, 0, buffered.width)
-            return Bitmap.createBitmap(pixels, buffered.width, buffered.height, Bitmap.Config.ARGB_8888)
+            // Encode the real raw resource's SHA-256 prefix into a 2x2 ARGB_8888 bitmap so tests avoid
+            // javax.imageio (absent from Android unit-test compile bootclasspath) while still verifying
+            // distinct decoded assets end-to-end.
+            val marker = fingerprintArgb(bytes)
+            return Bitmap.createBitmap(IntArray(4) { marker }, 2, 2, Bitmap.Config.ARGB_8888)
         }
     }
 }
 
 /**
- * Verifies the real [PaperTexture.ensureLoaded] loading path (distinct drawables, pixel content,
+ * Verifies the real [PaperTexture.ensureLoaded] loading path (distinct drawables, raw asset bytes,
  * independent cache entries, decode failure safety) and verifies comic/PDF ([VisualPageCanvasView])
  * and text reader ([ReaderCanvasView]) canvases invoke loading for both paper variants under dark mode.
  */
@@ -117,27 +124,8 @@ class PaperTextureLoadingTest {
         RecordingBitmapFactoryShadow.reset()
     }
 
-    private fun readRawPixels(resId: Int): Triple<Int, Int, IntArray> {
-        val bytes = RuntimeEnvironment.getApplication().resources.openRawResource(resId).use { it.readBytes() }
-        val buffered = ImageIO.read(ByteArrayInputStream(bytes))
-            ?: error("Unable to decode expected resource $resId")
-        val pixels = IntArray(buffered.width * buffered.height)
-        buffered.getRGB(0, 0, buffered.width, buffered.height, pixels, 0, buffered.width)
-        return Triple(buffered.width, buffered.height, pixels)
-    }
-
-    private fun channelMae(a: IntArray, b: IntArray): Double {
-        assertEquals(a.size, b.size)
-        var diffSum = 0L
-        for (i in a.indices) {
-            val p = a[i]
-            val q = b[i]
-            diffSum += abs(((p shr 16) and 0xFF) - ((q shr 16) and 0xFF)) +
-                abs(((p shr 8) and 0xFF) - ((q shr 8) and 0xFF)) +
-                abs((p and 0xFF) - (q and 0xFF))
-        }
-        return diffSum.toDouble() / (a.size.toLong() * 3)
-    }
+    private fun readRawBytes(resId: Int): ByteArray =
+        RuntimeEnvironment.getApplication().resources.openRawResource(resId).use { it.readBytes() }
 
     private fun assertLoadedBitmapMatches(
         theme: ReaderTheme,
@@ -146,17 +134,19 @@ class PaperTextureLoadingTest {
     ) {
         val bitmap = PaperTexture.loadedBitmapForTest(theme)
         assertNotNull("Expected $theme bitmap to be loaded", bitmap)
-        val (ew, eh, expectedPixels) = readRawPixels(expectedResId)
-        val (_, _, wrongPixels) = readRawPixels(wrongResId)
-        assertEquals(ew, bitmap!!.width)
-        assertEquals(eh, bitmap.height)
-        val actualPixels = IntArray(ew * eh)
-        bitmap.getPixels(actualPixels, 0, ew, 0, 0, ew, eh)
+        val expectedMarker = RecordingBitmapFactoryShadow.fingerprintArgb(readRawBytes(expectedResId))
+        val wrongMarker = RecordingBitmapFactoryShadow.fingerprintArgb(readRawBytes(wrongResId))
+        val actualPixels = IntArray(4)
+        bitmap!!.getPixels(actualPixels, 0, 2, 0, 0, 2, 2)
 
-        val ownMae = channelMae(actualPixels, expectedPixels)
-        val wrongMae = channelMae(actualPixels, wrongPixels)
-        assertTrue("Expected $theme bitmap to match own drawable (MAE <= 0.01), got $ownMae", ownMae <= 0.01)
-        assertTrue("Expected $theme bitmap not to match wrong drawable (MAE >= 2.0), got $wrongMae", wrongMae >= 2.0)
+        assertTrue(
+            "Expected $theme bitmap pixels to match raw resource $expectedResId fingerprint",
+            actualPixels.all { it == expectedMarker },
+        )
+        assertTrue(
+            "Expected $theme bitmap pixels not to match wrong resource $wrongResId fingerprint",
+            actualPixels.none { it == wrongMarker },
+        )
     }
 
     private fun assertDrawUsesLoadedShader(theme: ReaderTheme) {
