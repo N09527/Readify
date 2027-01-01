@@ -58,7 +58,7 @@ final class PaperThemeTests: XCTestCase {
         XCTAssertEqual(ReadifyTheme.readerPalette(for: .PAPER), .paper)
         assertColor(ReaderTheme.PAPER.bgUIColor, matches: 0xF1EDE3)
         assertColor(ReaderTheme.PAPER.textUIColor, matches: 0x26211B)
-        assertColor(ReaderTheme.PAPER.subTextUIColor, matches: 0x635A4E)
+        assertColor(ReaderTheme.PAPER.subTextUIColor, matches: 0x5E5549)
         assertColor(ReaderTheme.PAPER.pageBackUIColor, matches: 0xE5DFD2)
 
         XCTAssertEqual(ReaderTheme.PAPER_SEPIA.rawValue, "PAPER_SEPIA")
@@ -68,7 +68,7 @@ final class PaperThemeTests: XCTestCase {
         XCTAssertEqual(ReadifyTheme.readerPalette(for: .PAPER_SEPIA), .sepia)
         assertColor(ReaderTheme.PAPER_SEPIA.bgUIColor, matches: 0xF5EFE0)
         assertColor(ReaderTheme.PAPER_SEPIA.textUIColor, matches: 0x3B2F23)
-        assertColor(ReaderTheme.PAPER_SEPIA.subTextUIColor, matches: 0x756452)
+        assertColor(ReaderTheme.PAPER_SEPIA.subTextUIColor, matches: 0x6A5948)
         assertColor(ReaderTheme.PAPER_SEPIA.pageBackUIColor, matches: 0xEAE0CA)
 
         let all = ReaderTheme.allCases
@@ -130,9 +130,11 @@ final class PaperThemeTests: XCTestCase {
 
     func testBothPaperVariantsContrastAndResolutionRules() {
         XCTAssertGreaterThanOrEqual(contrastRatio(0xF1EDE3, 0x26211B), 7.0)
-        XCTAssertGreaterThanOrEqual(contrastRatio(0xF1EDE3, 0x635A4E), 4.5)
+        XCTAssertGreaterThanOrEqual(contrastRatio(0xF1EDE3, 0x5E5549), 4.5)
+        XCTAssertGreaterThanOrEqual(contrastRatio(0xE5DFD2, 0x5E5549), 4.5)
         XCTAssertGreaterThanOrEqual(contrastRatio(0xF5EFE0, 0x3B2F23), 7.0)
-        XCTAssertGreaterThanOrEqual(contrastRatio(0xF5EFE0, 0x756452), 4.5)
+        XCTAssertGreaterThanOrEqual(contrastRatio(0xF5EFE0, 0x6A5948), 4.5)
+        XCTAssertGreaterThanOrEqual(contrastRatio(0xEAE0CA, 0x6A5948), 4.5)
 
         for theme in [ReaderTheme.PAPER, .PAPER_SEPIA] {
             let settings = ReaderSettings(eInkMode: false, appThemeMode: .DARK, theme: theme)

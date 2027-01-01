@@ -434,8 +434,9 @@ enum ReaderTheme: String, Codable, CaseIterable, Identifiable {
     var subTextUIColor: UIColor {
         switch self {
         case .SYSTEM, .DAY: return UIColor(hex: 0x575E5C)
-        case .SEPIA, .PAPER_SEPIA: return UIColor(hex: 0x756452)
-        case .PAPER: return UIColor(hex: 0x635A4E)
+        case .SEPIA: return UIColor(hex: 0x756452)
+        case .PAPER: return UIColor(hex: 0x5E5549)
+        case .PAPER_SEPIA: return UIColor(hex: 0x6A5948)
         case .NIGHT: return UIColor(hex: 0x9AA3A1)
         case .EINK: return UIColor(hex: 0x222222)
         }
