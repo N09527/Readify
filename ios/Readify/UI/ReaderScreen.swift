@@ -1489,6 +1489,7 @@ struct ReaderTypographySheet: View {
             case .DAY: return Color(uiColor: UIColor(hex: 0xFAF8F5))
             case .SEPIA: return Color(uiColor: UIColor(hex: 0xF5EFE0))
             case .PAPER: return Color(uiColor: ReaderTheme.PAPER.bgUIColor)
+            case .PAPER_SEPIA: return Color(uiColor: ReaderTheme.PAPER_SEPIA.bgUIColor)
             case .NIGHT: return Color(uiColor: UIColor(hex: 0x111415))
             case .EINK: return Color.white
             }
@@ -1498,6 +1499,7 @@ struct ReaderTypographySheet: View {
             case .SYSTEM, .DAY: return Color(uiColor: UIColor(hex: 0x1B1F1E))
             case .SEPIA: return Color(uiColor: UIColor(hex: 0x3B2F23))
             case .PAPER: return Color(uiColor: ReaderTheme.PAPER.textUIColor)
+            case .PAPER_SEPIA: return Color(uiColor: ReaderTheme.PAPER_SEPIA.textUIColor)
             case .NIGHT: return Color(uiColor: UIColor(hex: 0xE3E6E5))
             case .EINK: return Color.black
             }
@@ -1507,7 +1509,8 @@ struct ReaderTypographySheet: View {
             case .SYSTEM: return "系統"
             case .DAY: return "宣紙淺色"
             case .SEPIA: return "護眼米黃"
-            case .PAPER: return "紙質底稿"
+            case .PAPER: return "紙質米白"
+            case .PAPER_SEPIA: return "紙質米黃"
             case .NIGHT: return "玄墨深色"
             case .EINK: return "電子紙"
             }
@@ -1522,8 +1525,8 @@ struct ReaderTypographySheet: View {
                         .fill(swatchFill)
                         .frame(width: 68, height: 48)
                         .overlay {
-                            if theme == .PAPER {
-                                PaperTextureBackground(theme: .PAPER)
+                            if theme.isPaper {
+                                PaperTextureBackground(theme: theme)
                                     .clipShape(RoundedRectangle(cornerRadius: 10))
                             }
                         }

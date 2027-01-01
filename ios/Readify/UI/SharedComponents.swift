@@ -170,7 +170,7 @@ enum ReadifyTheme {
         switch resolvedTheme {
         case .EINK:
             return .eInk
-        case .SEPIA:
+        case .SEPIA, .PAPER_SEPIA:
             return .sepia
         case .PAPER:
             return .paper
