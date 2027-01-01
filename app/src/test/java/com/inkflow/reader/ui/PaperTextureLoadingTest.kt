@@ -30,24 +30,39 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowLegacyCanvas
+import java.io.File
 import java.security.MessageDigest
+
+data class DecodedResourceCall(
+    val resId: Int,
+    val inScaled: Boolean?,
+    val inPreferredConfig: Bitmap.Config?,
+    val sha256: String?,
+)
+
+private fun resolveDrawableFile(resId: Int): File {
+    val filename = when (resId) {
+        R.drawable.paper_texture -> "paper_texture.jpg"
+        R.drawable.paper_texture_sepia -> "paper_texture_sepia.jpg"
+        else -> error("Unexpected drawable resId passed to decodeResource: $resId")
+    }
+    val candidates = listOf(
+        File("src/main/res/drawable-nodpi/$filename"),
+        File("app/src/main/res/drawable-nodpi/$filename"),
+    )
+    return candidates.firstOrNull { it.isFile }
+        ?: error("Expected app/src/main/res/drawable-nodpi/$filename")
+}
 
 /**
  * Custom shadow intercepting [BitmapFactory.decodeResource] so tests exercise the real
  * [PaperTexture.ensureLoaded] decoding path, verify exact drawable resource IDs/options/bytes,
- * and simulate decode failures without touching production logic.
+ * and simulate decode failures without touching production logic or build configuration.
  */
 @Implements(BitmapFactory::class)
 class RecordingBitmapFactoryShadow {
-    data class DecodedCall(
-        val resId: Int,
-        val inScaled: Boolean?,
-        val inPreferredConfig: Bitmap.Config?,
-        val sha256: String?,
-    )
-
     companion object {
-        val decodedCalls = mutableListOf<DecodedCall>()
+        val decodedCalls = mutableListOf<DecodedResourceCall>()
         var failWithNull = false
         var failWithException: RuntimeException? = null
 
@@ -75,18 +90,18 @@ class RecordingBitmapFactoryShadow {
         @Implementation
         fun decodeResource(res: Resources, id: Int, options: BitmapFactory.Options?): Bitmap? {
             failWithException?.let { ex ->
-                decodedCalls += DecodedCall(id, options?.inScaled, options?.inPreferredConfig, null)
+                decodedCalls += DecodedResourceCall(id, options?.inScaled, options?.inPreferredConfig, null)
                 throw ex
             }
             if (failWithNull) {
-                decodedCalls += DecodedCall(id, options?.inScaled, options?.inPreferredConfig, null)
+                decodedCalls += DecodedResourceCall(id, options?.inScaled, options?.inPreferredConfig, null)
                 return null
             }
-            val bytes = res.openRawResource(id).use { it.readBytes() }
-            decodedCalls += DecodedCall(id, options?.inScaled, options?.inPreferredConfig, sha256Hex(bytes))
+            val bytes = resolveDrawableFile(id).readBytes()
+            decodedCalls += DecodedResourceCall(id, options?.inScaled, options?.inPreferredConfig, sha256Hex(bytes))
             // Encode the real raw resource's SHA-256 prefix into a 2x2 ARGB_8888 bitmap so tests avoid
-            // javax.imageio (absent from Android unit-test compile bootclasspath) while still verifying
-            // distinct decoded assets end-to-end.
+            // javax.imageio (absent from Android unit-test compile bootclasspath) and openRawResource
+            // (isIncludeAndroidResources is off in Gradle) while verifying distinct assets end-to-end.
             val marker = fingerprintArgb(bytes)
             return Bitmap.createBitmap(IntArray(4) { marker }, 2, 2, Bitmap.Config.ARGB_8888)
         }
@@ -124,8 +139,7 @@ class PaperTextureLoadingTest {
         RecordingBitmapFactoryShadow.reset()
     }
 
-    private fun readRawBytes(resId: Int): ByteArray =
-        RuntimeEnvironment.getApplication().resources.openRawResource(resId).use { it.readBytes() }
+    private fun readRawBytes(resId: Int): ByteArray = resolveDrawableFile(resId).readBytes()
 
     private fun assertLoadedBitmapMatches(
         theme: ReaderTheme,
