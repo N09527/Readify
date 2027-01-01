@@ -142,7 +142,7 @@ val ReadifyPaperScheme: ColorScheme = lightColorScheme(
     surface = Color(0xFFECE7DB),
     onSurface = Color(0xFF26211B),
     surfaceVariant = Color(0xFFE2DBCD),
-    onSurfaceVariant = Color(0xFF635A4E),
+    onSurfaceVariant = Color(0xFF5E5549),
     surfaceContainerLowest = Color(0xFFF6F3EB),
     surfaceContainerLow = Color(0xFFEEE9DE),
     surfaceContainer = Color(0xFFE5DFD2),
@@ -150,6 +150,10 @@ val ReadifyPaperScheme: ColorScheme = lightColorScheme(
     surfaceContainerHighest = Color(0xFFD4CCBC),
     outline = Color(0xFFB3A996),
     outlineVariant = Color(0xFFCFC7B6)
+)
+
+val ReadifyPaperSepiaScheme: ColorScheme = ReadifySepiaScheme.copy(
+    onSurfaceVariant = Color(0xFF6A5948)
 )
 
 val ReadifyEInkScheme: ColorScheme = lightColorScheme(
@@ -253,8 +257,9 @@ fun ReadifyReaderTheme(
     val animationsEnabled = ReadifyMotionTokens.isMotionAllowed(isEInk, reducedMotion)
     val scheme = when {
         isEInk -> ReadifyEInkScheme
-        resolvedTheme == ReaderTheme.SEPIA || resolvedTheme == ReaderTheme.PAPER_SEPIA -> ReadifySepiaScheme
+        resolvedTheme == ReaderTheme.SEPIA -> ReadifySepiaScheme
         resolvedTheme == ReaderTheme.PAPER -> ReadifyPaperScheme
+        resolvedTheme == ReaderTheme.PAPER_SEPIA -> ReadifyPaperSepiaScheme
         resolvedTheme == ReaderTheme.NIGHT -> ReadifyDarkScheme
         else -> ReadifyLightScheme
     }

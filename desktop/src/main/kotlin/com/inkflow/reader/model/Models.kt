@@ -287,14 +287,14 @@ enum class ReaderTheme(
         label = "紙質米白",
         bgColor = 0xFFF1EDE3.toInt(),
         textColor = 0xFF26211B.toInt(),
-        subTextColor = 0xFF635A4E.toInt(),
+        subTextColor = 0xFF5E5549.toInt(),
         pageBackColor = 0xFFE5DFD2.toInt()
     ),
     PAPER_SEPIA(
         label = "紙質米黃",
         bgColor = 0xFFF5EFE0.toInt(),
         textColor = 0xFF3B2F23.toInt(),
-        subTextColor = 0xFF756452.toInt(),
+        subTextColor = 0xFF6A5948.toInt(),
         pageBackColor = 0xFFEAE0CA.toInt()
     ),
     EINK(

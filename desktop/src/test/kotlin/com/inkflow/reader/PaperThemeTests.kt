@@ -50,7 +50,7 @@ class PaperThemeTests {
         assertEquals("紙質米白", ReaderTheme.PAPER.label)
         assertEquals(0xFFF1EDE3.toInt(), ReaderTheme.PAPER.bgColor)
         assertEquals(0xFF26211B.toInt(), ReaderTheme.PAPER.textColor)
-        assertEquals(0xFF635A4E.toInt(), ReaderTheme.PAPER.subTextColor)
+        assertEquals(0xFF5E5549.toInt(), ReaderTheme.PAPER.subTextColor)
         assertEquals(0xFFE5DFD2.toInt(), ReaderTheme.PAPER.pageBackColor)
         assertTrue(ReaderTheme.PAPER.isPaper)
 
@@ -59,7 +59,7 @@ class PaperThemeTests {
         assertEquals("紙質米黃", ReaderTheme.PAPER_SEPIA.label)
         assertEquals(0xFFF5EFE0.toInt(), ReaderTheme.PAPER_SEPIA.bgColor)
         assertEquals(0xFF3B2F23.toInt(), ReaderTheme.PAPER_SEPIA.textColor)
-        assertEquals(0xFF756452.toInt(), ReaderTheme.PAPER_SEPIA.subTextColor)
+        assertEquals(0xFF6A5948.toInt(), ReaderTheme.PAPER_SEPIA.subTextColor)
         assertEquals(0xFFEAE0CA.toInt(), ReaderTheme.PAPER_SEPIA.pageBackColor)
         assertTrue(ReaderTheme.PAPER_SEPIA.isPaper)
 
@@ -135,8 +135,10 @@ class PaperThemeTests {
         for (theme in listOf(ReaderTheme.PAPER, ReaderTheme.PAPER_SEPIA)) {
             val bodyContrast = contrastRatio(theme.bgColor, theme.textColor)
             val subContrast = contrastRatio(theme.bgColor, theme.subTextColor)
+            val backSubContrast = contrastRatio(theme.pageBackColor, theme.subTextColor)
             assertTrue(bodyContrast >= 7.0, "Expected WCAG AAA body contrast >= 7.0 for $theme, got $bodyContrast")
             assertTrue(subContrast >= 4.5, "Expected WCAG AA subtext contrast >= 4.5 for $theme, got $subContrast")
+            assertTrue(backSubContrast >= 4.5, "Expected WCAG AA page-back subtext contrast >= 4.5 for $theme, got $backSubContrast")
 
             val settings = ReaderSettings(appThemeMode = AppThemeMode.DARK, theme = theme, eInkMode = false)
             assertEquals(theme, settings.resolveReaderTheme(systemDark = true))
