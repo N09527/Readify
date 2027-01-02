@@ -114,6 +114,10 @@ internal object PaperTexture {
         canvas.drawRect(0f, 0f, width, height, paint)
     }
 
+    internal fun loadedBitmapForTest(theme: ReaderTheme): Bitmap? = entryFor(theme)?.bitmap
+
+    internal fun loadedShaderForTest(theme: ReaderTheme): BitmapShader? = entryFor(theme)?.androidShader
+
     internal fun installShaderForTest(shader: BitmapShader?, theme: ReaderTheme = ReaderTheme.PAPER) {
         val entry = entryFor(theme) ?: return
         synchronized(lock) {
