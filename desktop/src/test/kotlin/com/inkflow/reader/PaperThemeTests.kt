@@ -1,11 +1,19 @@
 package com.inkflow.reader
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.unit.Density
 import com.inkflow.reader.data.AppRepository
 import com.inkflow.reader.desktop.ui.PaperTexture
 import com.inkflow.reader.desktop.ui.applyAppThemeChangeToSettings
+import com.inkflow.reader.desktop.ui.readerThemeBackground
 import com.inkflow.reader.model.AppThemeMode
 import com.inkflow.reader.model.ReaderSettings
 import com.inkflow.reader.model.ReaderTheme
+import org.jetbrains.skia.Image as SkiaImage
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -184,5 +192,146 @@ class PaperThemeTests {
             obj = org.json.JSONObject().put("theme", "PAPER_UNKNOWN_FUTURE"),
         )
         assertEquals(ReaderTheme.DAY, unknownSynced.theme)
+    }
+
+    private fun renderBackgroundPixels(theme: ReaderTheme, width: Int, height: Int): IntArray {
+        val scene = ImageComposeScene(
+            width = width,
+            height = height,
+            density = Density(1f),
+            content = {
+                Box(modifier = Modifier.fillMaxSize().readerThemeBackground(theme))
+            },
+        )
+        val rendered = try {
+            scene.render()
+        } finally {
+            scene.close()
+        }
+        val bitmap = rendered.toComposeImageBitmap()
+        assertEquals(width, bitmap.width)
+        assertEquals(height, bitmap.height)
+        return IntArray(width * height).also { bitmap.readPixels(it, 0, 0, width, height) }
+    }
+
+    private fun loadVerifiedTilePixels(resourceName: String, expectedSha: String): Triple<Int, Int, IntArray> {
+        val bytes = PaperTexture.loadBytes(resourceName)
+            ?: error("Missing desktop texture resource: $resourceName")
+        assertEquals(expectedSha, sha256(bytes), "Unexpected SHA-256 for reference tile $resourceName")
+        val bitmap = SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap()
+        val pixels = IntArray(bitmap.width * bitmap.height)
+        bitmap.readPixels(pixels, 0, 0, bitmap.width, bitmap.height)
+        return Triple(bitmap.width, bitmap.height, pixels)
+    }
+
+    private fun channelMeanAbsAndMaxDiff(
+        rendered: IntArray,
+        renderW: Int,
+        renderH: Int,
+        tile: IntArray,
+        tileW: Int,
+        tileH: Int,
+    ): Pair<Double, Int> {
+        var diffSum = 0L
+        var maxDiff = 0
+        for (y in 0 until renderH) {
+            val ty = y % tileH
+            val rowOffset = y * renderW
+            val tileRowOffset = ty * tileW
+            for (x in 0 until renderW) {
+                val p = rendered[rowOffset + x]
+                val q = tile[tileRowOffset + (x % tileW)]
+                val dr = abs(((p shr 16) and 0xFF) - ((q shr 16) and 0xFF))
+                val dg = abs(((p shr 8) and 0xFF) - ((q shr 8) and 0xFF))
+                val db = abs((p and 0xFF) - (q and 0xFF))
+                diffSum += dr + dg + db
+                val localMax = maxOf(dr, maxOf(dg, db))
+                if (localMax > maxDiff) maxDiff = localMax
+            }
+        }
+        val mae = diffSum.toDouble() / (renderW.toLong() * renderH * 3)
+        return mae to maxDiff
+    }
+
+    private fun assertRenderedMatchesPaperTile(
+        theme: ReaderTheme,
+        expectedResource: String,
+        expectedSha: String,
+        wrongResource: String,
+        wrongSha: String,
+    ) {
+        val renderW = 600
+        val renderH = 600
+        val rendered = renderBackgroundPixels(theme, renderW, renderH)
+
+        val distinctRgb = HashSet<Int>(2048)
+        var solidDiffSum = 0L
+        val solidR = (theme.bgColor shr 16) and 0xFF
+        val solidG = (theme.bgColor shr 8) and 0xFF
+        val solidB = theme.bgColor and 0xFF
+        for (px in rendered) {
+            distinctRgb.add(px and 0xFFFFFF)
+            solidDiffSum += abs(((px shr 16) and 0xFF) - solidR) +
+                abs(((px shr 8) and 0xFF) - solidG) +
+                abs((px and 0xFF) - solidB)
+        }
+        val solidMae = solidDiffSum.toDouble() / (renderW.toLong() * renderH * 3)
+        assertTrue(
+            distinctRgb.size > 100,
+            "Expected $theme background to render textured pixels (> 100 distinct colors), got ${distinctRgb.size}",
+        )
+        assertTrue(
+            solidMae >= 3.0,
+            "Expected $theme background to differ from solid fill (MAE >= 3.0), got $solidMae",
+        )
+
+        val (ew, eh, expectedTile) = loadVerifiedTilePixels(expectedResource, expectedSha)
+        val (ownMae, ownMax) = channelMeanAbsAndMaxDiff(rendered, renderW, renderH, expectedTile, ew, eh)
+        assertTrue(
+            ownMae <= 1.0 && ownMax <= 2,
+            "Expected $theme rendered background to match repeating $expectedResource (MAE <= 1.0, max <= 2), got MAE=$ownMae, max=$ownMax",
+        )
+
+        val (ww, wh, wrongTile) = loadVerifiedTilePixels(wrongResource, wrongSha)
+        val (wrongMae, _) = channelMeanAbsAndMaxDiff(rendered, renderW, renderH, wrongTile, ww, wh)
+        assertTrue(
+            wrongMae >= 2.0,
+            "Expected $theme rendered background not to match wrong tile $wrongResource (MAE >= 2.0), got $wrongMae",
+        )
+    }
+
+    @Test
+    fun `paper offwhite background renders repeating offwhite texture and rejects sepia`() {
+        assertRenderedMatchesPaperTile(
+            theme = ReaderTheme.PAPER,
+            expectedResource = "paper_texture.jpg",
+            expectedSha = expectedOffwhiteSha,
+            wrongResource = "paper_texture_sepia.jpg",
+            wrongSha = expectedSepiaSha,
+        )
+    }
+
+    @Test
+    fun `paper sepia background renders repeating sepia texture and rejects offwhite`() {
+        assertRenderedMatchesPaperTile(
+            theme = ReaderTheme.PAPER_SEPIA,
+            expectedResource = "paper_texture_sepia.jpg",
+            expectedSha = expectedSepiaSha,
+            wrongResource = "paper_texture.jpg",
+            wrongSha = expectedOffwhiteSha,
+        )
+    }
+
+    @Test
+    fun `non-paper themes render solid background color without paper texture`() {
+        for (theme in listOf(ReaderTheme.DAY, ReaderTheme.NIGHT, ReaderTheme.SEPIA, ReaderTheme.EINK)) {
+            val rendered = renderBackgroundPixels(theme, 128, 128)
+            val distinctRgb = rendered.mapTo(HashSet()) { it and 0xFFFFFF }
+            assertEquals(
+                setOf(theme.bgColor and 0xFFFFFF),
+                distinctRgb,
+                "Expected $theme to render strictly solid color without paper texture",
+            )
+        }
     }
 }
