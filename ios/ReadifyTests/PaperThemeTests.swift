@@ -185,13 +185,227 @@ final class PaperThemeTests: XCTestCase {
         XCTAssertEqual(unknownSynced.theme, .DAY)
     }
 
-    func testSpreadRendererRendersBothPaperBackgroundsUnderSystemDark() throws {
-        for theme in [ReaderTheme.PAPER, .PAPER_SEPIA] {
+    private func loadRawBundledAssetData(named name: String, expectedSha256: String) throws -> Data {
+        let url = try XCTUnwrap(
+            Bundle.main.url(forResource: name, withExtension: "jpg")
+                ?? Bundle.main.url(forResource: name, withExtension: "jpg", subdirectory: "Resources"),
+            "Expected bundled asset \(name).jpg"
+        )
+        let data = try Data(contentsOf: url)
+        let digestHex = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(digestHex, expectedSha256, "Unexpected SHA-256 for reference asset \(name).jpg")
+        return data
+    }
+
+    private func uiColorFromHex(_ hex: UInt32) -> UIColor {
+        UIColor(
+            red: CGFloat((hex >> 16) & 0xFF) / 255.0,
+            green: CGFloat((hex >> 8) & 0xFF) / 255.0,
+            blue: CGFloat(hex & 0xFF) / 255.0,
+            alpha: 1.0
+        )
+    }
+
+    private func renderExpectedTiledBackground(
+        size: CGSize,
+        scale: CGFloat,
+        baseHex: UInt32,
+        assetName: String,
+        expectedSha256: String
+    ) throws -> [UInt8] {
+        let data = try loadRawBundledAssetData(named: assetName, expectedSha256: expectedSha256)
+        let uiImage = try XCTUnwrap(UIImage(data: data))
+        let tileCG = try XCTUnwrap(uiImage.cgImage)
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        let image = renderer.image { rendererCtx in
+            let ctx = rendererCtx.cgContext
+            let rect = CGRect(origin: .zero, size: size)
+            ctx.setFillColor(uiColorFromHex(baseHex).cgColor)
+            ctx.fill(rect)
+            ctx.saveGState()
+            ctx.clip(to: rect)
+            ctx.draw(tileCG, in: CGRect(origin: .zero, size: CGSize(width: 256, height: 256)), byTiling: true)
+            ctx.restoreGState()
+        }
+        let cgImage = try XCTUnwrap(image.cgImage)
+        return try rgbaPixels(of: cgImage)
+    }
+
+    private func regionChannelMeanAbsAndMaxDiff(
+        lhs: [UInt8],
+        rhs: [UInt8],
+        width: Int,
+        xRange: Range<Int>,
+        yRange: Range<Int>
+    ) -> (Double, Int) {
+        var diffSum = 0
+        var maxDiff = 0
+        var count = 0
+        for y in yRange {
+            for x in xRange {
+                let idx = (y * width + x) * 4
+                let dr = abs(Int(lhs[idx]) - Int(rhs[idx]))
+                let dg = abs(Int(lhs[idx + 1]) - Int(rhs[idx + 1]))
+                let db = abs(Int(lhs[idx + 2]) - Int(rhs[idx + 2]))
+                diffSum += dr + dg + db
+                maxDiff = max(maxDiff, max(dr, max(dg, db)))
+                count += 1
+            }
+        }
+        return (Double(diffSum) / Double(count * 3), maxDiff)
+    }
+
+    private func assertSpreadBackgroundMatchesTile(
+        theme: ReaderTheme,
+        expectedAsset: String,
+        expectedSha256: String,
+        expectedBaseHex: UInt32,
+        wrongAsset: String,
+        wrongSha256: String,
+        wrongBaseHex: UInt32
+    ) throws {
+        let size = CGSize(width: 320, height: 480)
+        let scale: CGFloat = 2.0
+        let image = try XCTUnwrap(SpreadRenderer.renderSpreadImage(
+            size: size,
+            scale: scale,
+            settings: ReaderSettings(dualPageMode: .SINGLE, eInkMode: false, theme: theme),
+            bookTitle: "紙質測試",
+            chapterTitle: "第一章",
+            firstPage: nil,
+            secondPage: nil,
+            totalPagesInChapter: 1,
+            chapterIndex: 0,
+            totalChapters: 1,
+            font: UIFont.systemFont(ofSize: 18),
+            needsSyntheticBold: false,
+            systemDark: true,
+            overallProgressPercent: 0
+        ))
+        let cgImage = try XCTUnwrap(image.cgImage)
+        XCTAssertEqual(cgImage.width, 640)
+        XCTAssertEqual(cgImage.height, 960)
+        let rendered = try rgbaPixels(of: cgImage)
+
+        // Clean interior rect spanning both x=512px and y=512px tile boundaries, clear of header/footer.
+        let xRange = 80..<560
+        let yRange = 240..<720
+        var distinctRgb = Set<UInt32>()
+        var solidDiffSum = 0
+        let baseR = Int((expectedBaseHex >> 16) & 0xFF)
+        let baseG = Int((expectedBaseHex >> 8) & 0xFF)
+        let baseB = Int(expectedBaseHex & 0xFF)
+        var pixelCount = 0
+        for y in yRange {
+            for x in xRange {
+                let idx = (y * cgImage.width + x) * 4
+                let r = rendered[idx]
+                let g = rendered[idx + 1]
+                let b = rendered[idx + 2]
+                distinctRgb.insert((UInt32(r) << 16) | (UInt32(g) << 8) | UInt32(b))
+                solidDiffSum += abs(Int(r) - baseR) + abs(Int(g) - baseG) + abs(Int(b) - baseB)
+                pixelCount += 1
+            }
+        }
+        let solidMae = Double(solidDiffSum) / Double(pixelCount * 3)
+        XCTAssertGreaterThan(
+            distinctRgb.count,
+            100,
+            "Expected \(theme) spread background to contain textured pixels (> 100 distinct colors)"
+        )
+        XCTAssertGreaterThanOrEqual(
+            solidMae,
+            3.0,
+            "Expected \(theme) spread background to differ from solid fill (MAE >= 3.0), got \(solidMae)"
+        )
+
+        let expectedRef = try renderExpectedTiledBackground(
+            size: size,
+            scale: scale,
+            baseHex: expectedBaseHex,
+            assetName: expectedAsset,
+            expectedSha256: expectedSha256
+        )
+        let (ownMae, ownMax) = regionChannelMeanAbsAndMaxDiff(
+            lhs: rendered,
+            rhs: expectedRef,
+            width: cgImage.width,
+            xRange: xRange,
+            yRange: yRange
+        )
+        XCTAssertLessThanOrEqual(
+            ownMae,
+            1.0,
+            "Expected \(theme) spread background to match \(expectedAsset) (MAE <= 1.0), got \(ownMae)"
+        )
+        XCTAssertLessThanOrEqual(
+            ownMax,
+            2,
+            "Expected \(theme) spread background max channel diff <= 2 vs \(expectedAsset), got \(ownMax)"
+        )
+
+        let wrongRef = try renderExpectedTiledBackground(
+            size: size,
+            scale: scale,
+            baseHex: wrongBaseHex,
+            assetName: wrongAsset,
+            expectedSha256: wrongSha256
+        )
+        let (wrongMae, _) = regionChannelMeanAbsAndMaxDiff(
+            lhs: rendered,
+            rhs: wrongRef,
+            width: cgImage.width,
+            xRange: xRange,
+            yRange: yRange
+        )
+        XCTAssertGreaterThanOrEqual(
+            wrongMae,
+            2.0,
+            "Expected \(theme) spread background not to match wrong asset \(wrongAsset) (MAE >= 2.0), got \(wrongMae)"
+        )
+    }
+
+    func testSpreadRendererRendersOffwhiteTextureUnderSystemDark() throws {
+        try assertSpreadBackgroundMatchesTile(
+            theme: .PAPER,
+            expectedAsset: "paper_texture",
+            expectedSha256: expectedOffwhiteSha256,
+            expectedBaseHex: 0xF1EDE3,
+            wrongAsset: "paper_texture_sepia",
+            wrongSha256: expectedSepiaSha256,
+            wrongBaseHex: 0xF5EFE0
+        )
+    }
+
+    func testSpreadRendererRendersSepiaTextureUnderSystemDark() throws {
+        try assertSpreadBackgroundMatchesTile(
+            theme: .PAPER_SEPIA,
+            expectedAsset: "paper_texture_sepia",
+            expectedSha256: expectedSepiaSha256,
+            expectedBaseHex: 0xF5EFE0,
+            wrongAsset: "paper_texture",
+            wrongSha256: expectedOffwhiteSha256,
+            wrongBaseHex: 0xF1EDE3
+        )
+    }
+
+    func testSpreadRendererNonPaperThemesStaySolidColor() throws {
+        let cases: [(ReaderSettings, UInt32)] = [
+            (ReaderSettings(dualPageMode: .SINGLE, eInkMode: false, appThemeMode: .LIGHT, theme: .DAY), 0xFAF8F5),
+            (ReaderSettings(dualPageMode: .SINGLE, eInkMode: false, appThemeMode: .DARK, theme: .NIGHT), 0x111415),
+            (ReaderSettings(dualPageMode: .SINGLE, eInkMode: false, appThemeMode: .LIGHT, theme: .SEPIA), 0xF5EFE0),
+            (ReaderSettings(dualPageMode: .SINGLE, eInkMode: true, appThemeMode: .LIGHT, theme: .PAPER), 0xFFFFFF),
+        ]
+        for (settings, expectedHex) in cases {
             let image = try XCTUnwrap(SpreadRenderer.renderSpreadImage(
                 size: CGSize(width: 320, height: 480),
-                scale: 1.0,
-                settings: ReaderSettings(eInkMode: false, theme: theme),
-                bookTitle: "紙質測試",
+                scale: 2.0,
+                settings: settings,
+                bookTitle: "測試",
                 chapterTitle: "第一章",
                 firstPage: nil,
                 secondPage: nil,
@@ -200,16 +414,24 @@ final class PaperThemeTests: XCTestCase {
                 totalChapters: 1,
                 font: UIFont.systemFont(ofSize: 18),
                 needsSyntheticBold: false,
-                systemDark: true,
+                systemDark: false,
                 overallProgressPercent: 0
             ))
             let cgImage = try XCTUnwrap(image.cgImage)
             let pixels = try rgbaPixels(of: cgImage)
-            let centerIdx = ((cgImage.height / 2) * cgImage.width + (cgImage.width / 2)) * 4
-            // Center pixel must stay warm paper, never dark #111415.
-            XCTAssertGreaterThan(pixels[centerIdx], 200)
-            XCTAssertGreaterThan(pixels[centerIdx + 1], 195)
-            XCTAssertGreaterThan(pixels[centerIdx + 2], 180)
+            var distinctRgb = Set<UInt32>()
+            for y in 240..<720 {
+                for x in 80..<560 {
+                    let idx = (y * cgImage.width + x) * 4
+                    let rgb = (UInt32(pixels[idx]) << 16) | (UInt32(pixels[idx + 1]) << 8) | UInt32(pixels[idx + 2])
+                    distinctRgb.insert(rgb)
+                }
+            }
+            XCTAssertEqual(distinctRgb.count, 1, "Expected non-paper spread background to stay strictly solid")
+            let onlyRgb = try XCTUnwrap(distinctRgb.first)
+            XCTAssertLessThanOrEqual(abs(Int((onlyRgb >> 16) & 0xFF) - Int((expectedHex >> 16) & 0xFF)), 1)
+            XCTAssertLessThanOrEqual(abs(Int((onlyRgb >> 8) & 0xFF) - Int((expectedHex >> 8) & 0xFF)), 1)
+            XCTAssertLessThanOrEqual(abs(Int(onlyRgb & 0xFF) - Int(expectedHex & 0xFF)), 1)
         }
     }
 }
